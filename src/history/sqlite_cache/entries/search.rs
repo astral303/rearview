@@ -7,9 +7,11 @@
 use super::parts;
 use crate::history::parser::{normalize_full_text, search_parts_of_entry};
 use crate::history::sqlite_cache::SearchField;
-use crate::log_entry::{ContentBlock, LogEntry};
+use crate::log_entry::{ContentBlock, LogEntry, SourcedText, TextSource, Tool};
+use crate::search::SearchOrigin;
 use serde_json::Value;
 use std::borrow::Cow;
+use std::collections::HashMap;
 
 /// One entry's search texts.
 pub(super) struct EntrySearch {
@@ -17,6 +19,10 @@ pub(super) struct EntrySearch {
     pub(super) blocks: Vec<Option<TextPlace>>,
     /// The search texts stored beside the entry, each with its place.
     pub(super) derived: Vec<DerivedText>,
+    /// The id and tool of each call whose text the entry holds.
+    pub(super) calls: Vec<(String, Tool)>,
+    /// The call each result's text answers, by [`TextPlace::answers`].
+    pub(super) result_calls: Vec<String>,
 }
 
 /// The place of one of an entry's search texts: its field, and its position
@@ -30,6 +36,36 @@ pub(super) struct TextPlace {
     /// [`field_position_bits`]): a text appended to one field leaves the
     /// texts of a later field where they are.
     pub(super) position: i64,
+    pub(super) origin: TextOrigin,
+    /// For a result's text, the index in [`EntrySearch::result_calls`] of
+    /// the call it answers.
+    pub(super) answers: Option<usize>,
+}
+
+/// A search text's origin, or for a result whose call's tool is unknown,
+/// the lookup of that call among the session's stored calls.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum TextOrigin {
+    Known(SearchOrigin),
+    OfStoredCall,
+}
+
+impl EntrySearch {
+    /// Gives each result answering a call in `calls` its origin.
+    pub(super) fn resolve_results(&mut self, calls: &HashMap<String, Tool>) {
+        let places = self
+            .blocks
+            .iter_mut()
+            .flatten()
+            .chain(self.derived.iter_mut().map(|derived| &mut derived.place));
+        for place in places {
+            if let (TextOrigin::OfStoredCall, Some(index)) = (place.origin, place.answers)
+                && let Some(&tool) = calls.get(self.result_calls[index].as_str())
+            {
+                place.origin = TextOrigin::Known(SearchOrigin::of_result(Some(tool)));
+            }
+        }
+    }
 }
 
 /// The fields of an entry's search texts, in the order the parse lays them
@@ -40,7 +76,7 @@ pub(super) const ENTRY_SEARCH_FIELDS: [SearchField; 3] =
 /// The bits of a [`TextPlace::position`] holding a text's index in its field,
 /// for an entry whose fields hold `texts`: 16, so a position fits SQLite's
 /// 3-byte integer, or 32 when a field holds more than 65,536 texts.
-fn field_position_bits(texts: &[Vec<String>]) -> u32 {
+fn field_position_bits<T>(texts: &[Vec<T>]) -> u32 {
     const NARROW: u32 = 16;
     if texts.iter().all(|field| field.len() <= 1 << NARROW) {
         NARROW
@@ -65,6 +101,8 @@ pub(super) fn entry_search(
     let mut search = EntrySearch {
         blocks: vec![None; blocks.len()],
         derived: Vec::new(),
+        calls: Vec::new(),
+        result_calls: Vec::new(),
     };
     let parts = search_parts_of_entry(entry, spliced);
     if parts.iter().all(Vec::is_empty) {
@@ -80,12 +118,31 @@ pub(super) fn entry_search(
                 .zip(texts)
                 .map(move |(index, text)| (field, (rank << bits) | index, text))
         });
-    for (field, position, text) in texts {
+    for (field, position, SourcedText { text, source }) in texts {
+        let (origin, answers) = match source {
+            TextSource::Said => (TextOrigin::Known(SearchOrigin::Said), None),
+            TextSource::Call { call_id, tool } => {
+                search.calls.push((call_id, tool));
+                (TextOrigin::Known(SearchOrigin::of_call(tool)), None)
+            }
+            TextSource::Result { call_id } => {
+                search.result_calls.push(call_id);
+                (
+                    TextOrigin::OfStoredCall,
+                    Some(search.result_calls.len() - 1),
+                )
+            }
+        };
         let searched = searched_text(&text, &block_texts);
         if searched.is_empty() {
             continue;
         }
-        let place = TextPlace { field, position };
+        let place = TextPlace {
+            field,
+            position,
+            origin,
+            answers,
+        };
         let holder = block_texts
             .iter()
             .zip(&search.blocks)

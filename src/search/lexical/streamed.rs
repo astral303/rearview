@@ -2,28 +2,15 @@
 //! in memory, without normalising them.
 
 use super::hit_messages::MessageTerms;
+use super::origin_counts::OriginCounts;
 use super::raw::{ADJACENCY_LIMIT, Counts, PREFIX_LIMIT, RawMatcher, RawQuery};
 use super::*;
 use crate::error::Result;
 use crate::history::sqlite_cache::{
     CachedSession, HeldCopy, ScannedCopy, ScannedRow, TextVisitor, found, scan_search_texts,
 };
+use crate::search::SearchOrigin;
 use std::collections::{HashMap, HashSet};
-
-impl Counts {
-    pub(super) fn matches_literals(&self) -> bool {
-        self.literals.iter().all(|found| *found)
-    }
-
-    /// Resets every count to not found, keeping the lengths.
-    fn clear(&mut self) {
-        self.contains.fill(false);
-        self.prefixes.fill(0);
-        self.adjacency = 0;
-        self.literals.fill(false);
-        self.has_text = false;
-    }
-}
 
 /// `query`'s counts over the search texts of each conversation at `indices`,
 /// each of which the session cache holds, by index: for the session list,
@@ -57,7 +44,11 @@ pub(super) fn collect_all<C: Borrow<Conversation> + Sync>(
     let mut stored = match surface {
         SearchSurface::List(_) => {
             let matcher = query.matcher();
-            counts.extend(stored.iter().map(|&index| (index, matcher.counts())));
+            counts.extend(
+                stored
+                    .iter()
+                    .map(|&index| (index, OriginCounts::new(&matcher))),
+            );
             StoredCounts {
                 counts,
                 hit_messages: HitMessages::default(),
@@ -76,10 +67,10 @@ pub(super) fn collect_all<C: Borrow<Conversation> + Sync>(
         for (index, counts) in &mut stored.counts {
             let conversation = conversations[*index].borrow();
             for text in conversation.title_and_summary_texts() {
-                matcher.count(text, counts);
+                matcher.count(text, counts.of_mut(SearchOrigin::Said));
             }
             let project = conversation.project_name.as_deref().unwrap_or_default();
-            for (found, literal) in counts.literals.iter_mut().zip(query.literals()) {
+            for (found, literal) in counts.project_literals.iter_mut().zip(query.literals()) {
                 *found |= literal.matches(project);
             }
         }
@@ -90,7 +81,7 @@ pub(super) fn collect_all<C: Borrow<Conversation> + Sync>(
 /// The results of a count of sessions' stored search texts, by the index of
 /// each conversation counted.
 pub(super) struct StoredCounts {
-    pub(super) counts: HashMap<usize, Counts>,
+    pub(super) counts: HashMap<usize, OriginCounts>,
     pub(super) hit_messages: HitMessages,
     /// The conversations whose session was no longer in the session cache,
     /// or whose cached copy was not ready, while it was counted: another
@@ -130,7 +121,7 @@ fn count_stored<C: Borrow<Conversation>>(
     let mut stored = StoredCounts {
         counts: indices
             .iter()
-            .map(|&index| (index, matcher.counts()))
+            .map(|&index| (index, OriginCounts::new(&matcher)))
             .collect(),
         hit_messages: HitMessages::default(),
         no_longer_cached: HashSet::new(),
@@ -213,10 +204,10 @@ fn count_alone(
     held: &HeldCopy<'_>,
     window: &TimeFilter,
     query: &RawQuery<'_>,
-) -> Result<(Counts, HashMap<usize, MessageTerms>)> {
+) -> Result<(OriginCounts, HashMap<usize, MessageTerms>)> {
     let mut counter = BodyCounter::new(query);
     held.visit_search_texts(window, |text| {
-        counter.count(ALONE, text.ordinal, text.text);
+        counter.count(ALONE, text.ordinal, text.origin, text.text);
         std::ops::ControlFlow::Continue(())
     })?;
     Ok(counter.into_session(ALONE))
@@ -245,7 +236,7 @@ pub(crate) fn hit_messages_of_texts<'t>(
     let query = RawQuery::new(&words, &[], &terms.literals);
     let mut counter = BodyCounter::new(&query);
     for (ordinal, text) in texts {
-        counter.count(ALONE, ordinal, text);
+        counter.count(ALONE, ordinal, SearchOrigin::Said, text);
     }
     let (_, messages) = counter.into_session(ALONE);
     SessionHitMessages::holding(0, &messages, query.required_terms(retrieval)).ordinals
@@ -277,9 +268,11 @@ struct BodyCounter<'q> {
     matcher: RawMatcher<'q>,
     /// The counts of the text examined last.
     text: Counts,
+    /// The counts of the line the line check examined last.
+    line: Counts,
     /// The terms the text examined last holds as a message's part.
     text_terms: MessageTerms,
-    bodies: HashMap<usize, Counts>,
+    bodies: HashMap<usize, OriginCounts>,
     /// The terms each message's kept texts hold, by the position of its
     /// session and its number.
     messages: HashMap<(usize, usize), MessageTerms>,
@@ -289,30 +282,44 @@ impl<'q> BodyCounter<'q> {
     fn new(query: &'q RawQuery<'q>) -> Self {
         let matcher = query.matcher();
         let text = matcher.counts();
+        let line = matcher.counts();
         Self {
             matcher,
             text,
+            line,
             text_terms: MessageTerms::default(),
             bodies: HashMap::new(),
             messages: HashMap::new(),
         }
     }
 
-    /// Counts `text` of the session at `copy`, in the message `ordinal`, as
-    /// a scan counts each text it reads.
-    fn count(&mut self, copy: usize, ordinal: Option<usize>, text: &str) {
+    /// Counts `text`, of `origin`, of the session at `copy`, in the message
+    /// `ordinal`, as a scan counts each text it reads.
+    fn count(&mut self, copy: usize, ordinal: Option<usize>, origin: SearchOrigin, text: &str) {
         if !text.trim().is_empty() {
             self.holds_text(copy);
         }
         if self.examine(text) {
-            self.keep_examined(copy, ordinal);
+            self.keep_examined(copy, ordinal, origin, text);
         }
     }
 
-    /// Adds the text examined last to the session at `copy`, in the message
-    /// `ordinal`.
-    fn keep_examined(&mut self, copy: usize, ordinal: Option<usize>) {
-        body_of(&mut self.bodies, &self.matcher, copy).add(&self.text);
+    /// Adds `text`, the text examined last, of `origin`, to the session at
+    /// `copy`, in the message `ordinal`.
+    fn keep_examined(
+        &mut self,
+        copy: usize,
+        ordinal: Option<usize>,
+        origin: SearchOrigin,
+        text: &str,
+    ) {
+        body_of(&mut self.bodies, &self.matcher, copy).add_text(
+            origin,
+            text,
+            &self.text,
+            &mut self.matcher,
+            &mut self.line,
+        );
         if let Some(ordinal) = ordinal {
             self.messages
                 .entry((copy, ordinal))
@@ -323,11 +330,11 @@ impl<'q> BodyCounter<'q> {
 
     /// The counts of the session at `copy`, and the terms each of its
     /// messages holds.
-    fn into_session(mut self, copy: usize) -> (Counts, HashMap<usize, MessageTerms>) {
+    fn into_session(mut self, copy: usize) -> (OriginCounts, HashMap<usize, MessageTerms>) {
         let counts = self
             .bodies
             .remove(&copy)
-            .unwrap_or_else(|| self.matcher.counts());
+            .unwrap_or_else(|| OriginCounts::new(&self.matcher));
         let messages = self
             .messages
             .into_iter()
@@ -344,16 +351,12 @@ impl TextVisitor for BodyCounter<'_> {
         self.matcher.count(text, &mut self.text);
         self.text_terms = self.matcher.message_terms(text, &self.text);
         self.text_terms.literals != 0
-            || self
-                .text
-                .contains
-                .iter()
-                .chain(&self.text.literals)
-                .any(|found| *found)
+            || self.text.contains.iter().any(|found| *found)
+            || self.text.literals.iter().any(|texts| *texts > 0)
     }
 
-    fn keep(&mut self, row: &ScannedRow, _text: &str) {
-        self.keep_examined(row.copy, row.ordinal);
+    fn keep(&mut self, row: &ScannedRow, text: &str) {
+        self.keep_examined(row.copy, row.ordinal, row.origin, text);
     }
 
     fn holds_text(&mut self, copy: usize) {
@@ -363,25 +366,28 @@ impl TextVisitor for BodyCounter<'_> {
 
 /// The counts in `bodies` of the session at `copy` in the scanned copies.
 fn body_of<'b>(
-    bodies: &'b mut HashMap<usize, Counts>,
+    bodies: &'b mut HashMap<usize, OriginCounts>,
     matcher: &RawMatcher<'_>,
     copy: usize,
-) -> &'b mut Counts {
-    bodies.entry(copy).or_insert_with(|| matcher.counts())
+) -> &'b mut OriginCounts {
+    bodies
+        .entry(copy)
+        .or_insert_with(|| OriginCounts::new(matcher))
 }
 
-/// `searchable`'s score from `body`, its counts; `None` when it does not
-/// match. The body field scores only when `body` holds text.
+/// `searchable`'s score from `counts`, its body's counts; `None` when it
+/// does not match. The body field scores only when the body contains text.
 pub(super) fn score(
     searchable: &SearchableConversation,
-    body: &Counts,
+    counts: &OriginCounts,
     words: &[&str],
     pairs: &[String],
     time: DateTime<Local>,
     now: DateTime<Local>,
     include_project: bool,
 ) -> Option<ScoreDebug> {
-    if !body.matches_literals() {
+    let body = counts.union();
+    if !body.contains_every_literal() {
         return None;
     }
     let project = &searchable.project_lower;
@@ -429,23 +435,119 @@ pub(super) fn score(
         }
     }
     if body.has_text {
-        fields.push(field_score(
-            "body",
-            WEIGHT_BODY,
-            words,
-            &body.prefixes,
-            body.adjacency,
-        ));
+        fields.push(body_field(words, counts, |counts| &counts.prefixes));
     }
+    Some(scored(fields, time, now))
+}
+
+/// The score of a session matching a query of `literals` alone, from its
+/// body's counts, `counts`; `None` when it doesn't contain every literal.
+/// Each literal scores in the body as a word does, counting the texts
+/// containing it. The title, summary and project don't score as fields; a
+/// literal in the title or summary counts in the body as a said text.
+pub(super) fn score_literals(
+    counts: &OriginCounts,
+    literals: &[Literal],
+    time: DateTime<Local>,
+    now: DateTime<Local>,
+) -> Option<ScoreDebug> {
+    let body = counts.union();
+    if !body.contains_every_literal() {
+        return None;
+    }
+    let mut fields = Vec::new();
+    if body.has_text {
+        let terms = literals.iter().map(Literal::text).collect::<Vec<_>>();
+        fields.push(body_field(&terms, counts, |counts| &counts.literals));
+    }
+    Some(scored(fields, time, now))
+}
+
+/// The score of `fields` with the freshness bonus of `time`.
+fn scored(fields: Vec<FieldDebug>, time: DateTime<Local>, now: DateTime<Local>) -> ScoreDebug {
     let fresh = freshness_bonus(time, now);
     let total = fields.iter().fold(0.0, |total, field| {
-        total + field.tf_score + field.adjacency_score
+        total + field.tf_score + field.adjacency_score + field.line_bonus
     }) + fresh;
-    Some(ScoreDebug {
+    ScoreDebug {
         total,
         freshness: fresh,
         fields,
-    })
+    }
+}
+
+/// The body field of a session whose body's counts are `counts`: the sum
+/// over origins of each origin's term and pair score by its weight, and the
+/// line bonus by its line's origin. `term_counts` gives an origin's count of
+/// each of `terms`. Each term's count and score add up its origins'; each
+/// origin's score is also kept apart.
+fn body_field(
+    terms: &[&str],
+    counts: &OriginCounts,
+    term_counts: impl Fn(&Counts) -> &[usize],
+) -> FieldDebug {
+    let mut term_details = terms
+        .iter()
+        .map(|term| ((*term).to_owned(), 0, 0.0))
+        .collect::<Vec<_>>();
+    let line = counts.best_line_origin.map(|origin| {
+        let bonus = WEIGHT_BODY * origin.weight() * line_bonus(terms.len());
+        (origin, bonus)
+    });
+    let mut adjacency_score = 0.0;
+    let mut origins = Vec::with_capacity(SearchOrigin::ALL.len());
+    for origin in SearchOrigin::ALL {
+        let of_origin = counts.of(origin);
+        let weight = WEIGHT_BODY * origin.weight();
+        let word_details = terms
+            .iter()
+            .zip(term_counts(of_origin))
+            .map(|(term, &count)| ((*term).to_owned(), count, count_score(count)))
+            .collect::<Vec<_>>();
+        for ((_, count, score), (_, found, ln_score)) in term_details.iter_mut().zip(&word_details)
+        {
+            *count += found;
+            *score += weight * ln_score;
+        }
+        let origin_adjacency = weight * PAIR_SCORE * of_origin.adjacency as f64;
+        adjacency_score += origin_adjacency;
+        origins.push(OriginDebug {
+            origin,
+            tf_score: weight * word_details.iter().map(|(_, _, score)| score).sum::<f64>(),
+            adjacency_score: origin_adjacency,
+            line_bonus: line
+                .filter(|(line_origin, _)| *line_origin == origin)
+                .map_or(0.0, |(_, bonus)| bonus),
+            word_details,
+        });
+    }
+    FieldDebug {
+        name: "body",
+        weight: WEIGHT_BODY,
+        tf_score: term_details.iter().map(|(_, _, score)| score).sum(),
+        adjacency_score,
+        line_bonus: line.map_or(0.0, |(_, bonus)| bonus),
+        word_details: term_details,
+        origins,
+    }
+}
+
+/// The score of a word matched `count` times: `ln(1 + count)`, 0 when it
+/// isn't matched.
+fn count_score(count: usize) -> f64 {
+    if count > 0 {
+        ((1 + count) as f64).ln()
+    } else {
+        0.0
+    }
+}
+
+/// The bonus a session gets once for a line containing every one of `terms`
+/// query terms, before the weight of the line's origin: the body score of
+/// the query found once as a phrase, each term matched once and each pair
+/// adjacent.
+pub(super) fn line_bonus(terms: usize) -> f64 {
+    terms as f64 * count_score(1) + PAIR_SCORE * terms.saturating_sub(1) as f64
 }
 
 fn field_score(
@@ -458,22 +560,17 @@ fn field_score(
     let word_details = words
         .iter()
         .zip(counts)
-        .map(|(word, &count)| {
-            let score = if count > 0 {
-                ((1 + count) as f64).ln()
-            } else {
-                0.0
-            };
-            ((*word).to_owned(), count, score)
-        })
+        .map(|(word, &count)| ((*word).to_owned(), count, count_score(count)))
         .collect::<Vec<_>>();
     let tf_score = weight * word_details.iter().map(|(_, _, score)| score).sum::<f64>();
     FieldDebug {
         name,
         weight,
         tf_score,
-        adjacency_score: weight * 2.0 * adjacency as f64,
+        adjacency_score: weight * PAIR_SCORE * adjacency as f64,
+        line_bonus: 0.0,
         word_details,
+        origins: Vec::new(),
     }
 }
 
@@ -485,7 +582,14 @@ mod tests {
     use crate::search::evidence::{LexicalEvidence, build_lexical_evidence};
 
     #[test]
-    fn cache_and_memory_preserve_scores_evidence_literals_and_windows_for_every_provider() {
+    fn line_bonus_is_query_found_once_as_phrase() {
+        assert_eq!(line_bonus(1), std::f64::consts::LN_2);
+        assert_eq!(line_bonus(2), 2.0 * std::f64::consts::LN_2 + 2.0);
+        assert_eq!(line_bonus(3), 3.0 * std::f64::consts::LN_2 + 4.0);
+    }
+
+    #[test]
+    fn cache_and_memory_preserve_matches_evidence_literals_and_windows_for_every_provider() {
         let now = chrono::DateTime::parse_from_rfc3339("2026-10-01T16:00:00Z")
             .unwrap()
             .with_timezone(&Local);
@@ -566,9 +670,10 @@ mod tests {
                         )
                         .unwrap();
                         assert_eq!(
-                            scores_and_word_counts(actual.results),
-                            scores_and_word_counts(expected.results),
-                            "{} {query:?}, window {window:?}",
+                            matched_counts(actual.results, query),
+                            matched_counts(expected.results, query),
+                            "{} {query:?}, window {window:?}: the cached copy matches as the \
+                             parsed row does, as often",
                             session.row.source.label()
                         );
                     }
@@ -602,28 +707,50 @@ mod tests {
     /// score and adjacency score.
     type ResultScores = (usize, u64, Vec<(&'static str, u64, u64)>);
 
-    /// [`ResultScores`], with each field's per-word counts and scores.
-    type ResultScoresAndWordCounts = (
+    /// A result's index and, for each of its fields, its name, each word's
+    /// count within [`PREFIX_LIMIT`], whether it scores adjacent pairs, and
+    /// outside the body its term and adjacency scores.
+    type MatchedCounts = (
         usize,
-        u64,
-        Vec<(&'static str, u64, u64, Vec<(String, usize, f64)>)>,
+        Vec<(&'static str, Vec<(String, usize)>, bool, Option<(u64, u64)>)>,
     );
 
-    fn scores_and_word_counts(results: Vec<(usize, ScoreDebug)>) -> Vec<ResultScoresAndWordCounts> {
-        results
+    /// The matches and their counts in `results` of `query`, by index. A
+    /// body's word counts add up the counts of each origin within its limit;
+    /// they equal a parsed row's count within the limit. A row outside the
+    /// cache scores its body without origins, so the body's scores are left
+    /// out, and doesn't score its body for a query without words, so such a
+    /// query's body is left out. The other fields' scores don't depend on
+    /// origins and are kept.
+    fn matched_counts(results: Vec<(usize, ScoreDebug)>, query: &str) -> Vec<MatchedCounts> {
+        let without_words = CountedTerms::of(
+            &ParsedQuery::parse(query),
+            SearchSurface::List(&SearchTextsInMemory::default()),
+        )
+        .words()
+        .is_empty();
+        let mut matched = results
             .into_iter()
             .map(|(index, score)| {
-                let fields = score.fields.into_iter().map(|field| {
-                    (
-                        field.name,
-                        field.tf_score.to_bits(),
-                        field.adjacency_score.to_bits(),
-                        field.word_details,
-                    )
-                });
-                (index, score.total.to_bits(), fields.collect())
+                let fields = score
+                    .fields
+                    .into_iter()
+                    .filter(|field| !(without_words && field.name == "body"))
+                    .map(|field| {
+                        let counts = field
+                            .word_details
+                            .into_iter()
+                            .map(|(word, count, _)| (word, count.min(PREFIX_LIMIT)))
+                            .collect();
+                        let scores = (field.name != "body")
+                            .then(|| (field.tf_score.to_bits(), field.adjacency_score.to_bits()));
+                        (field.name, counts, field.adjacency_score > 0.0, scores)
+                    });
+                (index, fields.collect())
             })
-            .collect()
+            .collect::<Vec<_>>();
+        matched.sort_by_key(|(index, _)| *index);
+        matched
     }
 
     fn scores(results: Vec<(usize, ScoreDebug)>) -> Vec<ResultScores> {
@@ -1042,11 +1169,10 @@ mod tests {
         );
     }
 
-    /// A row parsed in this process and its cached copy give each query the
-    /// same score, and each field the same counts of words and adjacent
-    /// pairs, when runs of whitespace separate the words: on the
-    /// session list's texts in memory and on `agent search`'s texts in the
-    /// cache. The order of results follows the scores.
+    /// A row parsed in this process and its cached copy match each query,
+    /// each field counts words as often and finds adjacent pairs alike, when
+    /// runs of whitespace separate the words: on the session list's texts in
+    /// memory and on `agent search`'s texts in the cache.
     #[test]
     fn parsed_row_and_its_cached_copy_score_runs_of_whitespace_alike() {
         let (mut parsed, cached, _directories) = parsed_and_cached_rows(&whitespace_runs_records());
@@ -1061,7 +1187,7 @@ mod tests {
             let searchable = precompute_search_text(rows);
             let searched =
                 debug_search_with_surface(rows, &searchable, query, now, surface, |_| true);
-            scores_and_word_counts(searched.unwrap().results)
+            matched_counts(searched.unwrap().results, query)
         };
         let mut pairs_scored = 0;
         for query in [
@@ -1076,10 +1202,10 @@ mod tests {
         ] {
             let from_parse = ranked(&parsed, query, SearchSurface::List(&without_texts));
             assert!(!from_parse.is_empty(), "{query:?} finds the parsed row");
-            pairs_scored += usize::from(from_parse.iter().any(|(_, _, fields)| {
-                fields.iter().any(|(name, _, adjacency, _)| {
-                    *name == "body" && f64::from_bits(*adjacency) > 0.0
-                })
+            pairs_scored += usize::from(from_parse.iter().any(|(_, fields)| {
+                fields
+                    .iter()
+                    .any(|(name, _, has_pairs, _)| *name == "body" && *has_pairs)
             }));
             for (surface, name) in [
                 (
@@ -1098,7 +1224,8 @@ mod tests {
                 assert_eq!(
                     ranked(&cached, query, surface),
                     from_parse,
-                    "{query:?}: {name} score the cached copy as the parse scores its row"
+                    "{query:?}: {name} match the cached copy as the parse matches its row, \
+                     words and pairs as often"
                 );
             }
         }

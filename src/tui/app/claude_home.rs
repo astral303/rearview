@@ -94,6 +94,19 @@ impl ClaudeHome {
         path
     }
 
+    /// Write session `name` in the project directory, one line per record.
+    /// Returns its transcript.
+    pub(crate) fn write_records(&self, name: &str, records: &[serde_json::Value]) -> PathBuf {
+        std::fs::create_dir_all(self.project()).unwrap();
+        let path = self.transcript(name);
+        let lines = records
+            .iter()
+            .map(serde_json::Value::to_string)
+            .collect::<Vec<_>>();
+        std::fs::write(&path, lines.join("\n") + "\n").unwrap();
+        path
+    }
+
     /// Write the transcript of sub-agent `agent` of the session at
     /// `transcript`, in that session's `subagents/` directory: one user
     /// message per text, as [`Self::write`] writes them. Returns its path.

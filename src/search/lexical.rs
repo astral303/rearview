@@ -17,6 +17,9 @@ use std::sync::Arc;
 mod chunked;
 mod hit_messages;
 mod in_memory;
+mod origin_counts;
+#[cfg(test)]
+mod origin_tests;
 mod raw;
 mod streamed;
 #[cfg(test)]
@@ -276,12 +279,23 @@ pub fn agent_search(
     )
     .expect("in-memory search")
     .ranked
+    .into_iter()
+    .map(|session| session.index)
+    .collect()
+}
+
+/// A conversation matching the query: its index in the conversations, and
+/// its score, the total `--debug-search` prints for it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct RankedSession {
+    pub index: usize,
+    pub score: f64,
 }
 
 /// `agent search`'s ranking of the conversations a scope keeps.
 pub struct AgentRanking {
     /// The conversations matching the query, best first.
-    pub ranked: Vec<usize>,
+    pub ranked: Vec<RankedSession>,
     /// Each cached conversation's messages holding every term `retrieval`
     /// requires.
     pub hit_messages: HitMessages,
@@ -352,7 +366,10 @@ pub fn try_agent_search(
         ranked: searched
             .results
             .into_iter()
-            .map(|(index, _)| index)
+            .map(|(index, score)| RankedSession {
+                index,
+                score: score.total,
+            })
             .collect(),
         hit_messages: searched.hit_messages,
         no_longer_cached,
@@ -512,8 +529,9 @@ struct Searched {
     failed_reads: Vec<(usize, crate::error::AppError)>,
 }
 
-/// Results matching every literal, and on `agent search`'s surface, the hit
-/// messages.
+/// Results matching every literal, best first, and on `agent search`'s
+/// surface, the hit messages. A row outside the cache scores its freshness
+/// alone.
 fn exact_debug_results<C: Borrow<Conversation> + Sync>(
     conversations: &[C],
     literals: &[Literal],
@@ -522,7 +540,6 @@ fn exact_debug_results<C: Borrow<Conversation> + Sync>(
     scope: impl Fn(usize) -> bool + Sync,
 ) -> Result<Searched> {
     let corpus = surface.literal_corpus(conversations);
-    let ranked_time = |index: usize| surface.ranked_time(conversations[index].borrow());
     let query = RawQuery::new(&[], &[], literals);
     let in_scope = (0..conversations.len())
         .filter(|index| scope(*index))
@@ -533,25 +550,40 @@ fn exact_debug_results<C: Borrow<Conversation> + Sync>(
         surface,
         &query,
     )?;
-    let mut matching = in_scope
+    let scored = in_scope
         .into_par_iter()
         .filter(|index| !stored.leaves_out(*index))
-        .filter(|index| match stored.counts.get(index) {
-            Some(body) => body.matches_literals(),
-            None => matches_all_literals(&corpus[*index].text, literals),
+        .filter_map(|index| {
+            let time = surface.ranked_time(conversations[index].borrow());
+            let score = match stored.counts.get(&index) {
+                Some(body) => streamed::score_literals(body, literals, time, now),
+                None => matches_all_literals(&corpus[index].text, literals)
+                    .then(|| freshness_only(time, now)),
+            };
+            score.map(|score| (index, score, time))
         })
-        .collect::<Vec<_>>();
-    matching.sort_unstable_by_key(|index| std::cmp::Reverse(ranked_time(*index)));
-    let results = matching
-        .into_iter()
-        .map(|index| (index, freshness_only(ranked_time(index), now)))
         .collect();
     Ok(Searched {
-        results,
+        results: best_first(scored),
         hit_messages: stored.hit_messages,
         no_longer_cached: stored.no_longer_cached,
         failed_reads: stored.failed,
     })
+}
+
+/// `scored` results, each with the time it ranks by, best first: by score,
+/// then newest first.
+fn best_first(mut scored: Vec<(usize, ScoreDebug, DateTime<Local>)>) -> Vec<(usize, ScoreDebug)> {
+    scored.sort_unstable_by(|a, b| {
+        b.1.total
+            .partial_cmp(&a.1.total)
+            .unwrap_or(std::cmp::Ordering::Equal)
+            .then_with(|| b.2.cmp(&a.2))
+    });
+    scored
+        .into_iter()
+        .map(|(index, score, _)| (index, score))
+        .collect()
 }
 
 /// Those of `indices` whose conversation the session cache holds.
@@ -713,7 +745,7 @@ fn search_debug_with_query<C: Borrow<Conversation> + Sync>(
         &raw_query,
     )?;
 
-    let mut scored: Vec<(usize, ScoreDebug, DateTime<Local>)> = searchable
+    let scored: Vec<(usize, ScoreDebug, DateTime<Local>)> = searchable
         .par_iter()
         .map(|s| -> Result<_> {
             if !scope(s.index) || stored.leaves_out(s.index) {
@@ -751,20 +783,8 @@ fn search_debug_with_query<C: Borrow<Conversation> + Sync>(
         .into_iter()
         .flatten()
         .collect();
-
-    scored.sort_unstable_by(|a, b| {
-        b.1.total
-            .partial_cmp(&a.1.total)
-            .unwrap_or(std::cmp::Ordering::Equal)
-            .then_with(|| b.2.cmp(&a.2))
-    });
-
-    let results = scored
-        .into_iter()
-        .map(|(idx, debug, _)| (idx, debug))
-        .collect();
     Ok(Searched {
-        results,
+        results: best_first(scored),
         hit_messages: stored.hit_messages,
         no_longer_cached: stored.no_longer_cached,
         failed_reads: stored.failed,
@@ -776,6 +796,9 @@ const WEIGHT_TITLE: f64 = 5.0;
 const WEIGHT_SUMMARY: f64 = 3.0;
 const WEIGHT_PROJECT: f64 = 4.0;
 const WEIGHT_BODY: f64 = 1.0;
+/// The score of each adjacent pair of query words, before its field's
+/// weight.
+const PAIR_SCORE: f64 = 2.0;
 
 /// Debug breakdown of a search score
 pub struct ScoreDebug {
@@ -789,8 +812,36 @@ pub struct FieldDebug {
     pub weight: f64,
     pub tf_score: f64,
     pub adjacency_score: f64,
-    /// Per query-word: (word, tf_count, ln_score)
+    /// The body's bonus for a line containing every query term, weighted by
+    /// the line's origin; 0 for any other field.
+    pub line_bonus: f64,
+    /// Per query word, or per literal of a query without words: (term,
+    /// tf_count, ln_score). For a cached session's body, the count summed
+    /// over origins and the score weighted by each origin.
     pub word_details: Vec<(String, usize, f64)>,
+    /// A cached session's body score from the texts of each origin, in
+    /// [`SearchOrigin::ALL`] order; empty for any other field, and for the
+    /// body of a row outside the cache.
+    pub origins: Vec<OriginDebug>,
+}
+
+/// A body's score from the texts of one origin: its term and adjacency
+/// scores by the origin's weight, and the line bonus when a line of this
+/// origin earned it.
+pub struct OriginDebug {
+    pub origin: crate::search::SearchOrigin,
+    pub tf_score: f64,
+    pub adjacency_score: f64,
+    pub line_bonus: f64,
+    /// Per term, as [`FieldDebug::word_details`], before the weight.
+    pub word_details: Vec<(String, usize, f64)>,
+}
+
+impl OriginDebug {
+    /// True when a term or an adjacent pair was found in this origin's texts.
+    pub fn has_count(&self) -> bool {
+        self.adjacency_score > 0.0 || self.word_details.iter().any(|(_, count, _)| *count > 0)
+    }
 }
 
 /// Core scoring implementation used by both score_text and score_text_debug.
@@ -872,7 +923,7 @@ fn score_impl(
         } else {
             0
         };
-        let weighted_adj = weight * 2.0 * adj_count as f64;
+        let weighted_adj = weight * PAIR_SCORE * adj_count as f64;
         base_score += weighted_adj;
 
         field_debugs.push(FieldDebug {
@@ -880,7 +931,9 @@ fn score_impl(
             weight,
             tf_score: weighted_tf,
             adjacency_score: weighted_adj,
+            line_bonus: 0.0,
             word_details,
+            origins: Vec::new(),
         });
     }
 

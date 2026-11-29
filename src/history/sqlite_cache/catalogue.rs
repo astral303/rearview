@@ -594,6 +594,7 @@ impl CatalogueRow {
                     values: vec![
                         kind.to_owned().into(),
                         super::SearchField::Supplement.code().into(),
+                        crate::search::SearchOrigin::Said.code().into(),
                         (part.file_position as i64).into(),
                         text.into_owned().into(),
                     ],

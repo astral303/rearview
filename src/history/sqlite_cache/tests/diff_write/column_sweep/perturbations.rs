@@ -63,9 +63,17 @@ pub(super) const NOT_PERTURBED: &[(&str, &[&str], &str)] = &[
     ),
     (
         "parts",
+        &["search_origin"],
+        "the part's block sets it, or for a result the call it answers: it changes with the \
+         block's kind, tool or call id, which the part's digest hashes, and a write gives a \
+         kept result the origin of a call it changed",
+    ),
+    (
+        "parts",
         &["digest"],
         "a hash of the part's columns besides `entry`, `part`, `entry_sequence`, \
-         `message_ordinal`, `search_position` and `file_position`, and of its result items",
+         `message_ordinal`, `search_position`, `search_origin` and `file_position`, and of its \
+         result items",
     ),
     (
         "result_items",

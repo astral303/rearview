@@ -543,17 +543,7 @@ fn run_with(
             );
 
             for field in &debug.fields {
-                if field.tf_score > 0.0 || field.adjacency_score > 0.0 {
-                    eprintln!(
-                        "     {}: tf={:.2} adj={:.2} (w={:.1})",
-                        field.name, field.tf_score, field.adjacency_score, field.weight
-                    );
-                    for (word, tf, ln_score) in &field.word_details {
-                        if *tf > 0 {
-                            eprintln!("       \"{}\" tf={} ln={:.2}", word, tf, ln_score);
-                        }
-                    }
-                }
+                eprint!("{}", debug_search_field(field));
             }
             eprintln!();
         }
@@ -979,6 +969,53 @@ fn format_debug_age(age: chrono::Duration) -> String {
     } else {
         format!("{}d", hours / 24)
     }
+}
+
+/// The lines `--debug-search` prints for a result's `field`; none when it
+/// doesn't score. A cached session's body prints its total, then each
+/// origin with a count above zero; the line bonus prints with the origin
+/// whose line earned it.
+fn debug_search_field(field: &search::lexical::FieldDebug) -> String {
+    use std::fmt::Write;
+    let mut lines = String::new();
+    if field.tf_score <= 0.0 && field.adjacency_score <= 0.0 && field.line_bonus <= 0.0 {
+        return lines;
+    }
+    let write_terms = |lines: &mut String, indent: &str, terms: &[(String, usize, f64)]| {
+        for (term, tf, ln_score) in terms.iter().filter(|(_, tf, _)| *tf > 0) {
+            let _ = writeln!(lines, "{indent}\"{term}\" tf={tf} ln={ln_score:.2}");
+        }
+    };
+    if field.origins.is_empty() {
+        let _ = writeln!(
+            lines,
+            "     {}: tf={:.2} adj={:.2} (w={:.1})",
+            field.name, field.tf_score, field.adjacency_score, field.weight
+        );
+        write_terms(&mut lines, "       ", &field.word_details);
+        return lines;
+    }
+    let _ = writeln!(
+        lines,
+        "     {}: tf={:.2} adj={:.2} line={:.2}",
+        field.name, field.tf_score, field.adjacency_score, field.line_bonus
+    );
+    for origin in field.origins.iter().filter(|origin| origin.has_count()) {
+        let _ = write!(
+            lines,
+            "       {} (w={:.1}): tf={:.2} adj={:.2}",
+            origin.origin.name(),
+            origin.origin.weight(),
+            origin.tf_score,
+            origin.adjacency_score
+        );
+        if origin.line_bonus > 0.0 {
+            let _ = write!(lines, " line={:.2}", origin.line_bonus);
+        }
+        lines.push('\n');
+        write_terms(&mut lines, "         ", &origin.word_details);
+    }
+    lines
 }
 
 /// Replace this process with `command`; the error when it cannot start.
@@ -2776,6 +2813,7 @@ mod agent_command_tests {
         let hybrid_search = with_addresses(agent::search::run_global_hybrid_search(
             &search_request(SearchMode::Hybrid),
             lexical_search(SearchMode::Lexical),
+            &[resolved.reference.canonical()],
             &ranked,
             &inputs,
         ));

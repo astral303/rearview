@@ -163,6 +163,8 @@ the protocol adds it here, in the same pull request:
   memorise). A flag shows `hidden` content; a larger `--budget` shows
   `over-budget` content.
 - **An address names its container first:** `s3:m5`, not `m5 s3`.
+- **`agent search` lists sessions in the order the session list shows them
+  for the same query** (consistency).
 - **Fill the grid before adding an address form or a flag.** List each
   agent command against each address form and each flag. A rejected cell
   is a decision the pull request states, not a default of the parser.

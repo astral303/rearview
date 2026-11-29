@@ -285,6 +285,69 @@ fn hook_message_whose_call_is_answered_in_next_update_resumes() {
     );
 }
 
+/// The update reads on after the call's reply, so it writes the result
+/// without its call: the write reads the call's tool from the cache.
+#[test]
+fn result_appended_after_its_stored_call_gets_origin_of_calls_tool() {
+    let reading = with(
+        &opening(),
+        &[
+            call(
+                "10:01:01",
+                "msg_b1",
+                "toolu_read",
+                "Read",
+                json!({"file_path": "notes.md"}),
+            ),
+            reply("10:01:02", "msg_b2", "Reading the notes."),
+            prompt("10:01:03", "Go on"),
+        ],
+    );
+    let mut session = ClaudeSession::stored(&reading, &[(SCOUT, scout(&[]))]);
+    let stored_parts = |session: &ClaudeSession| -> Vec<(i64, Option<i64>)> {
+        session
+            .cache
+            .connection
+            .prepare(
+                "SELECT id, search_origin FROM parts WHERE search_field IS NOT NULL ORDER BY id",
+            )
+            .unwrap()
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap()
+    };
+    let before = stored_parts(&session);
+    write_lines(
+        &session.own.clone(),
+        &with(
+            &reading,
+            &[result("10:01:04", "toolu_read", "notes in full")],
+        ),
+    );
+
+    assert_eq!(session.update().outcome, Ok(()), "the session resumes");
+    let result_origin: i64 = session
+        .cache
+        .connection
+        .query_row(
+            "SELECT search_origin FROM parts WHERE call_id = 'toolu_read' AND kind = 'result'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(
+        result_origin,
+        crate::search::SearchOrigin::Read.code(),
+        "the result of the stored `Read` call is read"
+    );
+    let after = stored_parts(&session);
+    assert!(
+        before.iter().all(|part| after.contains(part)),
+        "the parts stored before keep their rows and origins: {before:?} {after:?}"
+    );
+}
+
 #[test]
 fn delivered_handback_in_next_update_folds_its_call() {
     let handback = call(

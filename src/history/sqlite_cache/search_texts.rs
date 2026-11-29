@@ -10,6 +10,7 @@ use super::text_scan::{
     LayoutGroup, MessagesInWindow, ReadOrder, StoredPlace, StoredWindow, text_at,
 };
 use crate::error::Result;
+use crate::search::SearchOrigin;
 use crate::time_filter::TimeFilter;
 use rusqlite::Connection;
 use rusqlite::types::{FromSql, FromSqlError, FromSqlResult, ValueRef};
@@ -45,6 +46,14 @@ impl FromSql for SearchField {
     }
 }
 
+/// A `search_origin` column's origin.
+impl FromSql for SearchOrigin {
+    fn column_result(value: ValueRef<'_>) -> FromSqlResult<Self> {
+        let code = value.as_i64()?;
+        SearchOrigin::of_code(code).ok_or(FromSqlError::OutOfRange(code))
+    }
+}
+
 /// The fields lexical search reads in the `search_field` column of an
 /// entry's parts: the dialogue, sub-agents' text, thinking and tool calls.
 /// The session list's search and `agent search` read the same fields. The
@@ -70,6 +79,7 @@ pub(crate) struct SearchText<'a> {
     /// The text's place in its session.
     pub(crate) order: ReadOrder,
     pub(crate) field: SearchField,
+    pub(crate) origin: SearchOrigin,
     /// A text, or the text items of one tool result joined by line breaks.
     pub(crate) text: &'a str,
 }
@@ -110,12 +120,12 @@ pub(super) fn visit_appended_texts(
 /// `ORDER BY part` makes SQLite read them through `parts_outside_entries`,
 /// the index of those parts alone, not through the index of every part of
 /// the session.
-const SUBAGENT_METADATA_READ: &str =
-    "SELECT part, text FROM parts WHERE session = ?1 AND entry IS NULL ORDER BY part";
+const SUBAGENT_METADATA_READ: &str = "SELECT part, search_origin, text FROM parts \
+     WHERE session = ?1 AND entry IS NULL ORDER BY part";
 
 /// The columns a session's read takes of each part holding search text.
 const READ_PART_COLUMNS: &str =
-    "entry_sequence, message_ordinal, search_position, search_field, text";
+    "entry_sequence, message_ordinal, search_position, search_field, search_origin, text";
 
 /// The session `?1`'s entries' parts holding search text.
 fn parts_query() -> String {
@@ -140,7 +150,8 @@ fn parts_of_messages_query() -> String {
 fn parts_outside_messages_from_entry_query() -> String {
     format!(
         "SELECT parts.entry_sequence, parts.message_ordinal, parts.search_position, \
-         parts.search_field, parts.text FROM entries JOIN parts ON parts.entry = entries.id \
+         parts.search_field, parts.search_origin, parts.text \
+         FROM entries JOIN parts ON parts.entry = entries.id \
          WHERE entries.session = ?1 AND entries.sequence >= ?2 \
          AND parts.message_ordinal IS NULL AND parts.search_field IN ({})",
         searched_part_field_codes()
@@ -234,7 +245,8 @@ impl<'c> SessionRead<'c> {
                 ordinal: place.message(),
                 order: place.order(),
                 field: row.get(3)?,
-                text: text_at(row, 4)?,
+                origin: row.get(4)?,
+                text: text_at(row, 5)?,
             };
             if visit(text).is_break() {
                 return Ok(ControlFlow::Break(()));
@@ -258,7 +270,8 @@ impl<'c> SessionRead<'c> {
                     position: row.get(0)?,
                 },
                 field: SearchField::Supplement,
-                text: text_at(row, 1)?,
+                origin: row.get(1)?,
+                text: text_at(row, 2)?,
             };
             if visit(text).is_break() {
                 return Ok(ControlFlow::Break(()));

@@ -4,7 +4,8 @@
 //! the others wait.
 
 use super::in_memory::SessionSearchTexts;
-use super::raw::{ADJACENCY_LIMIT, Counts, PREFIX_LIMIT, RawQuery};
+use super::origin_counts::OriginCounts;
+use super::raw::RawQuery;
 use rayon::prelude::*;
 use std::collections::HashMap;
 use std::ops::Range;
@@ -28,30 +29,12 @@ fn text_cost(length: usize) -> usize {
     length + COST_PER_TEXT
 }
 
-impl Counts {
-    /// Adds `other`, the counts of other texts of the same session, as
-    /// counting those texts after these would.
-    pub(super) fn add(&mut self, other: &Counts) {
-        for (found, other) in self.contains.iter_mut().zip(&other.contains) {
-            *found |= *other;
-        }
-        for (count, other) in self.prefixes.iter_mut().zip(&other.prefixes) {
-            *count = (*count + other).min(PREFIX_LIMIT);
-        }
-        self.adjacency = (self.adjacency + other.adjacency).min(ADJACENCY_LIMIT);
-        for (found, other) in self.literals.iter_mut().zip(&other.literals) {
-            *found |= *other;
-        }
-        self.has_text |= other.has_text;
-    }
-}
-
 /// `query`'s counts over the texts of each of `sessions`, by the index each
 /// is paired with.
 pub(super) fn count_held(
     sessions: &[(usize, &SessionSearchTexts)],
     query: &RawQuery<'_>,
-) -> HashMap<usize, Counts> {
+) -> HashMap<usize, OriginCounts> {
     let total_cost: usize = sessions
         .iter()
         .flat_map(|(_, texts)| texts.text_lengths())
@@ -68,25 +51,30 @@ fn count_in_chunks(
     sessions: &[(usize, &SessionSearchTexts)],
     query: &RawQuery<'_>,
     chunk_cost: usize,
-) -> HashMap<usize, Counts> {
+) -> HashMap<usize, OriginCounts> {
     let matcher = query.matcher();
-    let mut counts: HashMap<usize, Counts> = sessions
+    let mut counts: HashMap<usize, OriginCounts> = sessions
         .iter()
-        .map(|(index, _)| (*index, matcher.counts()))
+        .map(|(index, _)| (*index, OriginCounts::new(&matcher)))
         .collect();
     let chunk_counts = chunks(sessions, chunk_cost)
         .into_par_iter()
         .map(|chunk| {
             let mut matcher = query.matcher();
+            let mut scratch = matcher.counts();
             chunk
                 .into_iter()
                 .map(|run| {
-                    let mut counts = matcher.counts();
-                    for text in run.texts.texts_at(run.positions) {
-                        matcher.count(text, &mut counts);
-                        if matcher.is_complete(&counts) {
-                            break;
-                        }
+                    let mut counts = OriginCounts::new(&matcher);
+                    for position in run.positions {
+                        let (text, origin) = run.texts.searched_at(position);
+                        counts.count_text(
+                            origin,
+                            text,
+                            &mut matcher,
+                            || run.texts.line_at(position),
+                            &mut scratch,
+                        );
                     }
                     (run.index, counts)
                 })
@@ -151,19 +139,29 @@ fn chunks<'t>(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::search::SearchOrigin;
+    use crate::search::lexical::raw::{ADJACENCY_LIMIT, PREFIX_LIMIT};
     use crate::search::literal::Literal;
     use crate::search::test_fixtures::{cached_claude_sessions, claude_user_record, october};
 
-    type CountsSummary = (Vec<bool>, Vec<usize>, usize, Vec<bool>, bool);
+    type CountsSummary = (Vec<bool>, Vec<usize>, usize, Vec<usize>, bool);
 
-    fn summary(counts: &Counts) -> CountsSummary {
-        (
-            counts.contains.clone(),
-            counts.prefixes.clone(),
-            counts.adjacency,
-            counts.literals.clone(),
-            counts.has_text,
-        )
+    /// Each origin's counts, in [`SearchOrigin::ALL`] order, then the origin
+    /// of the line earning the line bonus.
+    fn summary(counts: &OriginCounts) -> (Vec<CountsSummary>, Option<SearchOrigin>) {
+        let by_origin = SearchOrigin::ALL
+            .map(|origin| {
+                let counts = counts.of(origin);
+                (
+                    counts.contains.clone(),
+                    counts.prefixes.clone(),
+                    counts.adjacency,
+                    counts.literals.clone(),
+                    counts.has_text,
+                )
+            })
+            .to_vec();
+        (by_origin, counts.best_line_origin)
     }
 
     #[test]
@@ -193,10 +191,11 @@ mod tests {
         let sessions = [(7, &held)];
 
         let one_thread = summary(&count_in_chunks(&sessions, &query, usize::MAX)[&7]);
+        let said = &one_thread.0[SearchOrigin::Said.index()];
         assert_eq!(
-            (&one_thread.1, one_thread.2),
+            (&said.1, said.2),
             (&vec![PREFIX_LIMIT, 1, 0], ADJACENCY_LIMIT),
-            "the session's counts reach their limits"
+            "the session's counts of the user's texts reach their limits"
         );
         for chunk_cost in [1, 5, 12, 30, COST_PER_TEXT + 30, 3 * COST_PER_TEXT] {
             assert!(
@@ -242,6 +241,11 @@ mod tests {
             RawQuery::new(&[], &[], &literals),
         ] {
             let one_thread = count_in_chunks(&sessions, &query, usize::MAX);
+            assert_eq!(
+                one_thread[&1].best_line_origin,
+                Some(SearchOrigin::Said),
+                "the second session has a line containing every term"
+            );
             let spread = count_in_chunks(&sessions, &query, chunk_cost);
             for index in [0, 1] {
                 assert_eq!(

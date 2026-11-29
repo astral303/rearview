@@ -12,9 +12,9 @@ use crate::history::user_text::user_block_text;
 use crate::history::{TaskReport, blocks_task_report, parse_task_report, user_task_report};
 use crate::log_entry::{
     AgentContent, AgentMessage as ProgressMessage, AgentProgressData, AssistantMessage,
-    ContentBlock, LogEntry, SubagentIdentity, Tool, UserContent, UserMessage,
-    agent_progress_identity, image_placeholder, labeled_metadata_text, parse_agent_progress,
-    progress_launch_call, progress_timestamp, tool_reference_placeholder,
+    ContentBlock, LogEntry, SourcedText, SubagentIdentity, TextSource, Tool, UserContent,
+    UserMessage, agent_progress_identity, image_placeholder, labeled_metadata_text,
+    parse_agent_progress, progress_launch_call, progress_timestamp, tool_reference_placeholder,
 };
 use crate::tool_format::{
     ToolCallBody, ToolCallHeader, launch_prompt, tool_call_body, tool_call_header,
@@ -1013,6 +1013,14 @@ pub(crate) fn agent_search_parts_from_blocks(
     role: AgentMessageRole,
     blocks: &[ContentBlock],
 ) -> Vec<String> {
+    SourcedText::texts(sourced_agent_search_parts_from_blocks(role, blocks))
+}
+
+/// [`agent_search_parts_from_blocks`], each text with its block's source.
+pub(crate) fn sourced_agent_search_parts_from_blocks(
+    role: AgentMessageRole,
+    blocks: &[ContentBlock],
+) -> Vec<SourcedText> {
     let visibility = ContentVisibility::SEARCH;
     blocks
         .iter()
@@ -1023,17 +1031,30 @@ pub(crate) fn agent_search_parts_from_blocks(
             ContentBlock::Thinking { .. } => visibility.thinking,
             ContentBlock::Image { .. } | ContentBlock::Other => false,
         })
-        .filter_map(|block| agent_search_text_from_block(role, block))
+        .filter_map(|block| sourced(block, agent_search_text_from_block(role, block)?))
         .collect()
 }
 
 /// Each thinking block's whole text and each call's [`tool_call_text`], one
 /// entry per block.
 pub(crate) fn thinking_and_tool_call_parts(blocks: &[ContentBlock]) -> Vec<String> {
+    SourcedText::texts(sourced_thinking_and_tool_call_parts(blocks))
+}
+
+/// [`thinking_and_tool_call_parts`], each text with its block's source.
+pub(crate) fn sourced_thinking_and_tool_call_parts(blocks: &[ContentBlock]) -> Vec<SourcedText> {
     blocks
         .iter()
-        .filter_map(thinking_or_tool_call_text)
+        .filter_map(|block| sourced(block, thinking_or_tool_call_text(block)?))
         .collect()
+}
+
+/// `text`, the search text of `block`, with the block's source.
+fn sourced(block: &ContentBlock, text: String) -> Option<SourcedText> {
+    Some(SourcedText {
+        text,
+        source: TextSource::of_block(block),
+    })
 }
 
 /// The text of a user block as the agent sees it: a task report as its

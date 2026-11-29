@@ -44,6 +44,76 @@ fn debug_search_reports_each_stage_and_evidence_row_count() {
     );
 }
 
+#[test]
+fn debug_search_prints_body_score_of_each_origin_with_count() {
+    let config = tempfile::tempdir().expect("config");
+    let home = tempfile::tempdir().expect("home");
+    let project = config.path().join("projects").join("-tmp-debug-search");
+    std::fs::create_dir_all(&project).expect("create project");
+    let at = |second: u32| format!("2026-07-20T00:00:{second:02}Z");
+    let assistant = |second: u32, block: serde_json::Value| {
+        serde_json::json!({"type": "assistant", "timestamp": at(second), "cwd": "/tmp/debug-search",
+            "message": {"role": "assistant", "content": [block]}})
+    };
+    let result = |second: u32, id: &str, content: &str| {
+        serde_json::json!({"type": "user", "timestamp": at(second), "cwd": "/tmp/debug-search",
+            "message": {"role": "user", "content": [
+                {"type": "tool_result", "tool_use_id": id, "content": content}]}})
+    };
+    let records = [
+        serde_json::json!({"type": "user", "timestamp": at(0), "cwd": "/tmp/debug-search",
+            "message": {"role": "user", "content": "update the notes"}}),
+        assistant(
+            1,
+            serde_json::json!({"type": "tool_use", "id": "toolu_edit", "name": "Edit",
+                "input": {"file_path": "notes.md", "old_string": "pass",
+                    "new_string": "quillwort marsh"}}),
+        ),
+        result(2, "toolu_edit", "The file notes.md has been updated."),
+        assistant(
+            3,
+            serde_json::json!({"type": "tool_use", "id": "toolu_read", "name": "Read",
+                "input": {"file_path": "notes.md"}}),
+        ),
+        result(4, "toolu_read", "a quillwort note"),
+    ];
+    let transcript = records
+        .iter()
+        .map(|record| format!("{record}\n"))
+        .collect::<String>();
+    std::fs::write(project.join("edited.jsonl"), transcript).expect("write transcript");
+
+    let output = common::isolated_rearview(config.path())
+        .env("CLAUDE_CONFIG_DIR", config.path())
+        .env("HOME", home.path())
+        .env("USERPROFILE", home.path())
+        .args(["--debug-search", "quillwort marsh"])
+        .output()
+        .expect("run rearview");
+
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "the search succeeds: {stderr}");
+    let fields = stderr
+        .lines()
+        .skip_while(|line| !line.starts_with("# 1 "))
+        .skip(1)
+        .take_while(|line| !line.is_empty())
+        .collect::<Vec<_>>();
+    assert_eq!(
+        fields,
+        [
+            "     body: tf=5.89 adj=8.00 line=13.55",
+            "       wrote (w=4.0): tf=5.55 adj=8.00 line=13.55",
+            "         \"quillwort\" tf=1 ln=0.69",
+            "         \"marsh\" tf=1 ln=0.69",
+            "       read (w=0.5): tf=0.35 adj=0.00",
+            "         \"quillwort\" tf=1 ln=0.69",
+        ],
+        "the body's total, then the edit's origin with the line bonus and the read's, each \
+         with its terms; the origins without a count don't print:\n{stderr}"
+    );
+}
+
 /// `record` with a whole number of milliseconds after `ms=` replaced by
 /// `<n>`. Any other value after `ms=` stays, so the comparison shows it.
 fn mask_milliseconds(record: &str) -> String {

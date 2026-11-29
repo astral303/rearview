@@ -1917,6 +1917,7 @@ impl AgentService {
                                 agent::search::run_global_hybrid_search(
                                     &request,
                                     lexical.output.clone(),
+                                    &lexical.session_order,
                                     semantic,
                                     inputs,
                                 )
@@ -4524,7 +4525,9 @@ pub(crate) fn run_agent_outline(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::agent::test_support::{agent_command, assistant_jsonl_line, user_jsonl_line};
+    use crate::agent::test_support::{
+        agent_command, assistant_jsonl_line, ranked_indices, user_jsonl_line,
+    };
     use crate::cli::AgentOutputFlags;
     use crate::clock::TestClock;
     use crate::history::environment::test_support::{test_environment, waiting_operation};
@@ -7673,7 +7676,7 @@ mod tests {
         let reads = ranking
             .ranked
             .iter()
-            .map(|&index| {
+            .map(|&search::RankedSession { index, .. }| {
                 let hits = ranking
                     .hit_messages
                     .of(index)
@@ -10205,19 +10208,20 @@ mod tests {
         ];
 
         let rank = |mode| {
-            lexically_rank_scoped(
-                &conversations,
-                "--isolated",
-                ScopedSessions {
-                    indices: &[0, 1],
-                    scope: agent::search::AgentSearchScope::Global,
-                },
-                mode,
-                &TimeFilter::default(),
-                &clock,
+            ranked_indices(
+                &lexically_rank_scoped(
+                    &conversations,
+                    "--isolated",
+                    ScopedSessions {
+                        indices: &[0, 1],
+                        scope: agent::search::AgentSearchScope::Global,
+                    },
+                    mode,
+                    &TimeFilter::default(),
+                    &clock,
+                )
+                .unwrap(),
             )
-            .unwrap()
-            .ranked
         };
         let exact = rank(SearchMode::Exact);
         let lexical = rank(SearchMode::Lexical);
@@ -10240,19 +10244,20 @@ mod tests {
         let window_on_october_10 = search::test_fixtures::window_on_october_10();
         let clock = TestClock::default();
         let rank = |mode, window: &TimeFilter| {
-            lexically_rank_scoped(
-                &conversations,
-                "flaky test",
-                ScopedSessions {
-                    indices: &[0],
-                    scope: agent::search::AgentSearchScope::Global,
-                },
-                mode,
-                window,
-                &clock,
+            ranked_indices(
+                &lexically_rank_scoped(
+                    &conversations,
+                    "flaky test",
+                    ScopedSessions {
+                        indices: &[0],
+                        scope: agent::search::AgentSearchScope::Global,
+                    },
+                    mode,
+                    window,
+                    &clock,
+                )
+                .unwrap(),
             )
-            .unwrap()
-            .ranked
         };
 
         assert_eq!(rank(SearchMode::Exact, &TimeFilter::default()), [0]);
@@ -10291,19 +10296,20 @@ mod tests {
         let holding_phrase = [0, 2];
         let clock = TestClock::default();
         let rank = |query, mode| {
-            lexically_rank_scoped(
-                conversations,
-                query,
-                ScopedSessions {
-                    indices: &[0, 1, 2],
-                    scope: agent::search::AgentSearchScope::Global,
-                },
-                mode,
-                &TimeFilter::default(),
-                &clock,
+            ranked_indices(
+                &lexically_rank_scoped(
+                    conversations,
+                    query,
+                    ScopedSessions {
+                        indices: &[0, 1, 2],
+                        scope: agent::search::AgentSearchScope::Global,
+                    },
+                    mode,
+                    &TimeFilter::default(),
+                    &clock,
+                )
+                .unwrap(),
             )
-            .unwrap()
-            .ranked
         };
         for query in ["alpha \"beta", "\"alpha\" beta", "\"alpha beta\""] {
             let expected = rank(query, SearchMode::Lexical)
@@ -10385,19 +10391,20 @@ mod tests {
                 session_offset: 0,
                 window: TimeFilter::default(),
             };
-            let ranked = lexically_rank_scoped(
-                &conversations,
-                query,
-                ScopedSessions {
-                    indices: &[0],
-                    scope: agent::search::AgentSearchScope::Global,
-                },
-                mode,
-                &request.window,
-                &clock,
-            )
-            .unwrap()
-            .ranked;
+            let ranked = ranked_indices(
+                &lexically_rank_scoped(
+                    &conversations,
+                    query,
+                    ScopedSessions {
+                        indices: &[0],
+                        scope: agent::search::AgentSearchScope::Global,
+                    },
+                    mode,
+                    &request.window,
+                    &clock,
+                )
+                .unwrap(),
+            );
             let output = agent::search::run_global_lexical_search(
                 &request,
                 &conversations,

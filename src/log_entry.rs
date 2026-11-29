@@ -480,20 +480,82 @@ pub fn extract_text_from_blocks(blocks: &[ContentBlock]) -> String {
         .join(" ")
 }
 
+/// The block a search text comes from, as search ranks it (see
+/// [`crate::search::SearchOrigin`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum TextSource {
+    /// Text of the conversation itself: a prompt, a reply, thinking, a
+    /// sub-agent's report, a metadata row.
+    Said,
+    /// The tool call `call_id` of `tool`.
+    Call { call_id: String, tool: Tool },
+    /// The result answering the call `call_id`. A standalone result's
+    /// `call_id` doesn't match any call of the session.
+    Result { call_id: String },
+}
+
+impl TextSource {
+    /// The source of a text `block` holds: said for text and thinking.
+    pub fn of_block(block: &ContentBlock) -> Self {
+        match block {
+            ContentBlock::ToolUse { id, tool, .. } => Self::Call {
+                call_id: id.clone(),
+                tool: *tool,
+            },
+            ContentBlock::ToolResult { tool_use_id, .. } => Self::Result {
+                call_id: tool_use_id.clone(),
+            },
+            _ => Self::Said,
+        }
+    }
+}
+
+/// A search text with its source.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SourcedText {
+    pub text: String,
+    pub source: TextSource,
+}
+
+impl SourcedText {
+    pub fn said(text: String) -> Self {
+        Self {
+            text,
+            source: TextSource::Said,
+        }
+    }
+
+    /// The texts of `sourced`, in order.
+    pub fn texts(sourced: Vec<Self>) -> Vec<String> {
+        sourced.into_iter().map(|sourced| sourced.text).collect()
+    }
+}
+
 /// The search text of each Text block and each ToolResult's content, one
 /// entry per block, without empty ones.
 pub fn search_texts_of_blocks(blocks: &[ContentBlock]) -> Vec<String> {
+    SourcedText::texts(sourced_search_texts_of_blocks(blocks))
+}
+
+/// [`search_texts_of_blocks`], each text with its block's source.
+pub fn sourced_search_texts_of_blocks(blocks: &[ContentBlock]) -> Vec<SourcedText> {
     blocks
         .iter()
-        .filter_map(|block| match block {
-            ContentBlock::Text { text } => Some(text.clone()),
-            ContentBlock::ToolResult {
-                content: Some(content),
-                ..
-            } => tool_result_search_text(content),
-            _ => None,
+        .filter_map(|block| {
+            let text = match block {
+                ContentBlock::Text { text } => Some(text.clone()),
+                ContentBlock::ToolResult {
+                    content: Some(content),
+                    ..
+                } => tool_result_search_text(content),
+                _ => None,
+            }?;
+            Some(SourcedText {
+                text,
+                source: TextSource::of_block(block),
+            })
         })
-        .filter(|text| !text.is_empty())
+        .filter(|sourced| !sourced.text.is_empty())
         .collect()
 }
 

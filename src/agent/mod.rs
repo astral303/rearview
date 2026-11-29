@@ -30,6 +30,8 @@ mod rewritten_sessions;
 pub mod sanitize;
 pub mod search;
 #[cfg(test)]
+mod search_order_coverage;
+#[cfg(test)]
 mod search_text_coverage;
 #[cfg(test)]
 mod semantic_symmetry_coverage;

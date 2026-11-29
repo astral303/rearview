@@ -57,14 +57,14 @@
 │ ▌ KIMI · kimi-project · kimi title                                                                                              31 msgs · 3m · Aug 06, 06:03 │
 │ ▌ …kimi answer searchable kimi tool output searchable steer follow-up q…ENTINEL: check the build. SHELL_OUTPUT_SENTINEL /mcp-config SLASH_ARG…               │
 │──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────│
+│ ▌ CC   · claude-every-record-fixture                                                                                           51 msgs · 34m · Sep 01, 06:34 │
+│ ▌ …ing the files first. TOOL_RESULT_SENTINEL plugi…MAND_SENTINEL SLASH_OUTPUT_SENTINEL: set model…ge; switched model. [Tool: Read] NUMBERED_REP…             │
+│──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────│
 │ ▌ GROK · grok-project · summary text                                                                                                 23 msgs · Dec 31, 19:00 │
 │ ▌ summary text active grok question grok answer searchable grok tool output searchable a.rs b.rs NUMBERED_REPLY_SENTINEL: the command printe…                │
 │──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────│
 │ ▌ Pi   · pi-v3 · Final Pi title                                                                                                19 msgs · 19m · Feb 29, 19:20 │
 │ ▌ …e active root question root answer Error: tool output searchable [Image: image/jpeg] bash output searchable Exit code: 1 [notice] visible cus…            │
-│──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────│
-│ ▌ CC   · claude-every-record-fixture                                                                                           51 msgs · 34m · Sep 01, 06:34 │
-│ ▌ …ing the files first. TOOL_RESULT_SENTINEL plugi…MAND_SENTINEL SLASH_OUTPUT_SENTINEL: set model…ge; switched model. [Tool: Read] NUMBERED_REP…             │
 │──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────│
 │                                                                                                                                                              │
 │                                                                                                                                                              │
@@ -108,12 +108,12 @@
 │ ▌ active codex question codex answer searchable tool output searchable function output searchable follow-up…                                                 │
 │ ▌                                                                                                                                                            │
 │──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────│
-│ ▌ OMP  · omp-project · Updated OMP title                                                                                             25 msgs · Jan 01, 22:04 │
-│ ▌ …w [Image: image/png] OMP sub-agent task question OMP sub-agent answer searchable OMP private reasoning SUBAGENT_THINKING_SENTINEL: read the no…           │
-│ ▌                                                                                                                                                            │
-│──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────│
 │ ▌ GROK · grok-project · summary text                                                                                                 23 msgs · Dec 31, 19:00 │
 │ ▌ summary text active grok question grok answer searchable grok tool output searchable a.rs b.rs NUMBERED_REPLY_SENTIN…                                      │
+│ ▌                                                                                                                                                            │
+│──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────│
+│ ▌ OMP  · omp-project · Updated OMP title                                                                                             25 msgs · Jan 01, 22:04 │
+│ ▌ …w [Image: image/png] OMP sub-agent task question OMP sub-agent answer searchable OMP private reasoning SUBAGENT_THINKING_SENTINEL: read the no…           │
 │ ▌                                                                                                                                                            │
 │──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────│
 │                                                                                                                                                              │
