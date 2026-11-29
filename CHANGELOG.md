@@ -269,6 +269,9 @@
 - Fix a write call showing only its header. It now shows the content it
   wrote below the header, and search finds that content.
   - Kimi Code's `Write` in append mode now shows as `Append: notes.md`.
+- Fix a Grok Build edit showing its diff twice, in the call and in its
+  result. The result of an edit or a write now shows Grok Build's message,
+  such as `The file notes.md has been updated successfully.`
 
 #### `rearview agent` commands
 

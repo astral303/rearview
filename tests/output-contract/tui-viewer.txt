@@ -1046,7 +1046,5 @@ Scheduled │ SCHEDULED_SENTINEL: check the build.
           │
    ┌──────┘ WRITTEN_CONTENT_SENTINEL: the dated release steps
    ↓
-   Result ┐ +# Release notes
-          │ +
-          │ +WRITTEN_CONTENT_SENTINEL: the dated release steps
+   Result ┐ The file /tmp/grok-project/RELEASE.md has been created.
 

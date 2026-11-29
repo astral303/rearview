@@ -1104,7 +1104,7 @@ pub(super) mod tests {
                 json!({"type": "SearchReplace", "EditsApplied": {
                     "old_string": "",
                     "new_string": written,
-                    "tool_output_for_prompt": "File created: /tmp/grok-project/RELEASE.md",
+                    "tool_output_for_prompt": "The file /tmp/grok-project/RELEASE.md has been created.",
                     "absolute_path": "/tmp/grok-project/RELEASE.md",
                 }}),
             ));

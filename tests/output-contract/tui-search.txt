@@ -214,7 +214,7 @@
 │ ▌ …k sub-agent answer read: /tmp/opencode-project/README.md SUBAGENT_THINKING_SENTINEL: read the notes first considering the fixture layout read…            │
 │──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────│
 │ ▌ GROK · grok-project · summary text                                                                                                 26 msgs · Dec 31, 19:00 │
-│ ▌ …ease steps the spawn prompt grok child answer searchable SUBAGENT_THINKING_SENTINEL: read the notes first GROK_THINKING_VISIBLE read_file: /t…            │
+│ ▌ …n created. the spawn prompt grok child answer searchable SUBAGENT_THINKING_SENTINEL: read the notes first GROK_THINKING_VISIBLE read_file: /t…            │
 │──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────│
 │                                                                                                                                                              │
 │                                                                                                                                                              │

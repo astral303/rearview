@@ -495,7 +495,7 @@ query text=Sentinel hits=0
 conversation project=pr_189d5258b8d193e6 uuid=019a0000-0000-7000-8000-000000000001 ref=ch_982349c13ee4
 $ rearview agent within ch_982349c13ee4 the --budget 400
 --- stdout
-protocol agent-within mode=lexical cut=tail chars=400 full=4191 policy=per-hit hits=11 tz=-05:00 over-budget-lines=23
+protocol agent-within mode=lexical cut=tail chars=400 full=4177 policy=per-hit hits=11 tz=-05:00 over-budget-lines=23
 query text=the hits=11
 conversation project=pr_189d5258b8d193e6 uuid=019a0000-0000-7000-8000-000000000001 ref=ch_982349c13ee4
 continue within ref=ch_982349c13ee4 action=narrow-query-or-increase-budget

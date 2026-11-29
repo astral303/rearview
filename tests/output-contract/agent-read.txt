@@ -2696,9 +2696,7 @@ m21 user 19:00:02
 m22.1 19:00:02 result=m23
 | write: /tmp/grok-project/RELEASE.md (+3 lines)
 m23 19:00:02 call=m22.1
-| +# Release notes
-| +
-| +WRITTEN_CONTENT_SENTINEL: the dated release steps
+| The file /tmp/grok-project/RELEASE.md has been created.
 $ rearview agent read ch_982349c13ee4:m2..m4
 --- stdout
 protocol agent-read cut=none chars=20000 policy=text over-budget=none tz=-05:00 hidden-tools=1 hidden-thinking=1
