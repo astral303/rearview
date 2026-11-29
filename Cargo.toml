@@ -19,6 +19,17 @@ pre-release-replacements = [
   { file = "CHANGELOG.md", search = "(?m)^## Unreleased$", replace = "## v{{version}} ({{date}})", exactly = 1 },
 ]
 
+# Remove `doctest = false` before adding a code example to a doc comment, and
+# `test = false` before adding a test to src/main.rs: neither runs otherwise.
+# With them, `cargo test` skips the doc-test run and does not link a test
+# binary for main.rs, which calls `rearview::run` and has no tests.
+[lib]
+doctest = false
+
+[[bin]]
+name = "rearview"
+test = false
+
 [profile.release]
 strip = true
 
