@@ -1122,6 +1122,33 @@ pub(super) mod tests {
                         },
                     }),
                 ),
+                (
+                    "prt_more_0009",
+                    1755000390000i64,
+                    json!({
+                        "type": "text",
+                        "text": "Writing the release notes.",
+                        "time": { "start": 1755000390000i64, "end": 1755000391000i64 },
+                    }),
+                ),
+                (
+                    "prt_more_0010",
+                    1755000400000i64,
+                    json!({
+                        "type": "tool",
+                        "tool": "write",
+                        "callID": "call_write",
+                        "state": {
+                            "status": "completed",
+                            "input": {
+                                "filePath": "/tmp/opencode-project/RELEASE.md",
+                                "content": "# Release notes\n\nWRITTEN_CONTENT_SENTINEL: the dated release steps\n",
+                            },
+                            "output": "Wrote file successfully.",
+                            "time": { "start": 1755000400000i64, "end": 1755000401000i64 },
+                        },
+                    }),
+                ),
             ] {
                 fixture::insert_part(
                     &connection,

@@ -451,6 +451,9 @@ pub(super) mod tests {
                     r#"{"type":"message","id":"image-u","parentId":"task-r","timestamp":"2026-01-02T03:04:30.000Z","message":{"role":"user","content":[{"type":"text","text":"Show the window"}]}}"#,
                     r#"{"type":"message","id":"image-a","parentId":"image-u","timestamp":"2026-01-02T03:04:31.000Z","message":{"role":"assistant","content":[{"type":"toolCall","id":"call_image","name":"read","arguments":{"path":"window.png"}}]}}"#,
                     r#"{"type":"message","id":"image-t","parentId":"image-a","timestamp":"2026-01-02T03:04:32.000Z","message":{"role":"toolResult","toolCallId":"call_image","toolName":"read","content":[{"type":"text","text":"IMAGE_RESULT_SENTINEL: the window"},{"type":"image","data":"OMP_IMAGE_DATA_SENTINEL","mimeType":"image/png"}]}}"#,
+                    r#"{"type":"message","id":"write-u","parentId":"image-t","timestamp":"2026-01-02T03:04:33.000Z","message":{"role":"user","content":[{"type":"text","text":"Write the release notes"}]}}"#,
+                    r##"{"type":"message","id":"write-a","parentId":"write-u","timestamp":"2026-01-02T03:04:34.000Z","message":{"role":"assistant","content":[{"type":"toolCall","id":"call_write","name":"write","arguments":{"path":"RELEASE.md","content":"# Release notes\n\nWRITTEN_CONTENT_SENTINEL: the dated release steps\n","i":"write the release notes"}}]}}"##,
+                    r#"{"type":"message","id":"write-t","parentId":"write-a","timestamp":"2026-01-02T03:04:35.000Z","message":{"role":"toolResult","toolCallId":"call_write","toolName":"write","content":[{"type":"text","text":"Wrote RELEASE.md"}]}}"#,
                 ]
                 .map(str::to_owned),
             );

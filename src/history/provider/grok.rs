@@ -1092,6 +1092,22 @@ pub(super) mod tests {
                 {"type": "content", "content": {"type": "image", "data": "iVBORw0KGgo=", "mimeType": "image/png"}}
             ]);
             records.extend(image_read);
+            records.push(user(2_200, "Write the release notes", 2));
+            let written = "# Release notes\n\nWRITTEN_CONTENT_SENTINEL: the dated release steps\n";
+            records.extend(call(
+                2_300,
+                "write-1",
+                "write",
+                "write",
+                json!({"file_path": "/tmp/grok-project/RELEASE.md", "content": written}),
+                "completed",
+                json!({"type": "SearchReplace", "EditsApplied": {
+                    "old_string": "",
+                    "new_string": written,
+                    "tool_output_for_prompt": "File created: /tmp/grok-project/RELEASE.md",
+                    "absolute_path": "/tmp/grok-project/RELEASE.md",
+                }}),
+            ));
             let session = write_grok_session(
                 &sessions,
                 PROJECT_DIR,

@@ -1057,6 +1057,18 @@ pub(super) mod tests {
                             "note": "<system>Read image file. Mime type: image/png.</system>"
                         }
                     })),
+                    appended("user", "Write the release notes", json!({"kind": "user"})),
+                    event(json!({
+                        "type": "tool.call", "toolCallId": "Write_9", "name": "Write",
+                        "args": {
+                            "path": "RELEASE.md",
+                            "content": "# Release notes\n\nWRITTEN_CONTENT_SENTINEL: the dated release steps\n"
+                        }
+                    })),
+                    event(json!({
+                        "type": "tool.result", "toolCallId": "Write_9",
+                        "result": {"output": "Wrote RELEASE.md"}
+                    })),
                 ],
             );
             AgentSession::new(
