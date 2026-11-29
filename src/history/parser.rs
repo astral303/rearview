@@ -16,22 +16,22 @@ use crate::agent::message_numbering::{ThreadIdentity, has_visible_block};
 use crate::agent::refs::MessageRange;
 use crate::agent::sanitize::{sanitize_agent_text, without_terminal_codes};
 use crate::agent::transcript::{
-    AgentMessageRole, agent_search_parts_from_blocks, thinking_and_tool_call_parts,
+    AgentMessageRole, agent_search_parts_from_blocks, sourced_agent_search_parts_from_blocks,
+    sourced_thinking_and_tool_call_parts, thinking_and_tool_call_parts,
 };
 use crate::cli::DebugLevel;
 use crate::clock::Clock;
 use crate::debug;
 use crate::error::{AppError, Result};
 use crate::log_entry::{
-    AgentContent, ContentBlock, LogEntry, UserContent, extract_text_from_assistant,
+    AgentContent, ContentBlock, LogEntry, SourcedText, UserContent, extract_text_from_assistant,
     extract_text_from_blocks, extract_text_from_user, labeled_metadata_text, parse_agent_progress,
-    progress_timestamp, search_texts_of_blocks,
+    progress_timestamp, search_texts_of_blocks, sourced_search_texts_of_blocks,
 };
 use crate::search::normalize_for_search;
 use crate::semantic::filter::{SemanticTurnRole, filter_turn};
 use chrono::{DateTime, Local};
 use rayon::prelude::*;
-use std::borrow::Cow;
 use std::collections::{BTreeSet, HashMap};
 
 use std::path::{Path, PathBuf};
@@ -688,7 +688,9 @@ fn subagent_marks(turns: &[SubagentTurn]) -> Vec<SubagentMark> {
         .iter()
         .map(|turn| {
             let search_parts = match turn.role {
-                AgentMessageRole::User => user_blocks_text(&turn.blocks).search_parts,
+                AgentMessageRole::User => {
+                    SourcedText::texts(user_blocks_text(&turn.blocks).search_parts)
+                }
                 AgentMessageRole::Assistant => search_texts_of_blocks(&turn.blocks),
             };
             SubagentMark {
@@ -1254,7 +1256,7 @@ struct ConversationBuilder {
 struct UserTurnText {
     preview: String,
     /// The search text of each part, one entry per part.
-    search_parts: Vec<String>,
+    search_parts: Vec<SourcedText>,
     /// The text [`semantic_turn`] embeds: a task report's summary and body,
     /// any other turn's own text.
     semantic_text: String,
@@ -1263,7 +1265,10 @@ struct UserTurnText {
     skill_preview: Option<String>,
 }
 
-pub(crate) fn search_parts_of_entry(entry: &LogEntry, spliced: bool) -> [Vec<String>; 3] {
+/// The search texts of `entry` in each of its three search fields: the
+/// dialogue, sub-agents' text, thinking and tool calls. Each text carries
+/// the source search ranks it by.
+pub(crate) fn search_parts_of_entry(entry: &LogEntry, spliced: bool) -> [Vec<SourcedText>; 3] {
     let mut full = Vec::new();
     let mut agent = Vec::new();
     let mut thinking = Vec::new();
@@ -1271,38 +1276,41 @@ pub(crate) fn search_parts_of_entry(entry: &LogEntry, spliced: bool) -> [Vec<Str
         LogEntry::User { message, .. } => {
             full = user_turn_text(&message.content).search_parts;
             if let UserContent::Blocks(blocks) = &message.content {
-                thinking = thinking_and_tool_call_parts(blocks);
+                thinking = sourced_thinking_and_tool_call_parts(blocks);
             }
         }
         LogEntry::Assistant { message, .. } => {
-            full = search_texts_of_blocks(&message.content);
-            thinking = thinking_and_tool_call_parts(&message.content);
+            full = sourced_search_texts_of_blocks(&message.content);
+            thinking = sourced_thinking_and_tool_call_parts(&message.content);
         }
         LogEntry::PiMetadata {
             label,
             text,
             searchable: true,
             ..
-        } => full.push(labeled_metadata_text(label, text)),
+        } => full.push(SourcedText::said(labeled_metadata_text(label, text))),
         LogEntry::Progress { data, .. } => {
             if let Some(progress) = parse_agent_progress(data)
                 && let Some(role) = AgentMessageRole::of_progress(&progress.message.message_type)
             {
                 let AgentContent::Blocks(blocks) = progress.message.message.content;
                 if spliced {
-                    thinking = thinking_and_tool_call_parts(&blocks);
+                    thinking = sourced_thinking_and_tool_call_parts(&blocks);
                     let parts = match role {
                         AgentMessageRole::User => {
                             user_turn_text(&UserContent::Blocks(blocks)).search_parts
                         }
-                        AgentMessageRole::Assistant => search_texts_of_blocks(&blocks),
+                        AgentMessageRole::Assistant => sourced_search_texts_of_blocks(&blocks),
                     };
                     agent = parts
                         .into_iter()
-                        .map(|part| sanitize_agent_text(&part))
+                        .map(|part| SourcedText {
+                            text: sanitize_agent_text(&part.text),
+                            source: part.source,
+                        })
                         .collect();
                 } else {
-                    agent = agent_search_parts_from_blocks(role, &blocks);
+                    agent = sourced_agent_search_parts_from_blocks(role, &blocks);
                 }
             }
         }
@@ -1427,7 +1435,7 @@ fn user_blocks_text(blocks: &[ContentBlock]) -> UserTurnText {
             .iter()
             .flat_map(|block| match block {
                 ContentBlock::Text { text } => text_block_search_part(text).into_iter().collect(),
-                _ => search_texts_of_blocks(std::slice::from_ref(block)),
+                _ => sourced_search_texts_of_blocks(std::slice::from_ref(block)),
             })
             .collect()
     })
@@ -1435,19 +1443,26 @@ fn user_blocks_text(blocks: &[ContentBlock]) -> UserTurnText {
 
 /// The search part of a user text block: the text it shows. `None` when it
 /// shows nothing or an empty text.
-fn text_block_search_part(text: &str) -> Option<String> {
+fn text_block_search_part(text: &str) -> Option<SourcedText> {
     user_block_text(text)
         .filter(|shown| !shown.is_empty())
-        .map(Cow::into_owned)
+        .map(|shown| SourcedText::said(shown.into_owned()))
 }
 
 /// [`user_turn_text`] for a turn whose text is `text`; `search_texts` gives
 /// the search text of each of its parts.
-fn user_turn_text_of(text: String, search_texts: impl FnOnce() -> Vec<String>) -> UserTurnText {
+fn user_turn_text_of(
+    text: String,
+    search_texts: impl FnOnce() -> Vec<SourcedText>,
+) -> UserTurnText {
     let (preview, search_parts, semantic_text) = match parse_task_report(&text) {
         Some(report) => {
             let search = report.search_text();
-            (report.summary, vec![search.clone()], search)
+            (
+                report.summary,
+                vec![SourcedText::said(search.clone())],
+                search,
+            )
         }
         None => (text.clone(), search_texts(), text),
     };
@@ -1562,7 +1577,7 @@ impl ConversationBuilder {
                     skill_preview,
                 } = user_turn_text(&message.content);
 
-                if preview_text.is_empty() && search_parts.iter().all(String::is_empty) {
+                if preview_text.is_empty() && search_parts.iter().all(|part| part.text.is_empty()) {
                     return;
                 }
 
@@ -1570,7 +1585,7 @@ impl ConversationBuilder {
                     self.fold.add_user_message(&preview_text);
                 }
 
-                self.push_turn_search_parts(ordinal, search_parts);
+                self.push_turn_search_parts(ordinal, SourcedText::texts(search_parts));
                 let Some(numbered) = numbered else {
                     return;
                 };
@@ -1947,6 +1962,30 @@ pub(crate) fn normalize_whitespace(s: &str) -> String {
 /// once: the list's first read normalises every text the cache stores, and
 /// most runs are one space already.
 pub(crate) fn push_whitespace_normalized(normalized: &mut String, text: &str) {
+    push_normalized_noting_line_breaks(normalized, text, None);
+}
+
+/// [`push_whitespace_normalized`], adding to `line_breaks` the offset, from
+/// the start of the text pushed, of each space that replaced a run of
+/// whitespace containing a line break.
+pub(crate) fn push_whitespace_normalized_with_line_breaks(
+    normalized: &mut String,
+    text: &str,
+    line_breaks: &mut Vec<u32>,
+) {
+    push_normalized_noting_line_breaks(normalized, text, Some(line_breaks));
+}
+
+/// [`push_whitespace_normalized`], adding each line break's offset to
+/// `line_breaks` when it is a list. Keep one function for both callers: with
+/// a copy of the loop for each, the compiler stops inlining the searches for
+/// whitespace, and the list's first read normalises its texts slower.
+fn push_normalized_noting_line_breaks(
+    normalized: &mut String,
+    text: &str,
+    mut line_breaks: Option<&mut Vec<u32>>,
+) {
+    let start = normalized.len();
     let bytes = text.as_bytes();
     let mut unchanged_from = whitespace_run_end(bytes, 0);
     let mut searched_from = unchanged_from;
@@ -1958,6 +1997,13 @@ pub(crate) fn push_whitespace_normalized(normalized: &mut String, text: &str) {
         }
         if run_end - run_start > 1 || bytes[run_start] != b' ' {
             normalized.push_str(&text[unchanged_from..run_start]);
+            if let Some(line_breaks) = &mut line_breaks
+                && bytes[run_start..run_end].contains(&b'\n')
+            {
+                let offset = u32::try_from(normalized.len() - start)
+                    .expect("SQLite limits a text to less than 4 GiB");
+                line_breaks.push(offset);
+            }
             normalized.push(' ');
             unchanged_from = run_end;
         }

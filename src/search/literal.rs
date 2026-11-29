@@ -192,6 +192,16 @@ impl Literal {
         found
     }
 
+    /// The byte where the first match in `text` starts.
+    pub fn first_match_start(&self, text: &str) -> Option<usize> {
+        let mut first = None;
+        self.scan(text, |start, _| {
+            first = Some(start);
+            ControlFlow::Break(())
+        });
+        first
+    }
+
     pub fn match_ranges(&self, text: &str) -> Vec<(usize, usize)> {
         let mut ranges = Vec::new();
         self.scan(text, |start, end| {

@@ -5,7 +5,7 @@ use crate::semantic::filter::SEMANTIC_TURN_VERSION;
 
 /// The version of the tables below, stored in `meta` under
 /// [`SCHEMA_VERSION_KEY`].
-pub(super) const SCHEMA_VERSION: u32 = 43;
+pub(super) const SCHEMA_VERSION: u32 = 44;
 pub(super) const SCHEMA_VERSION_KEY: &str = "schema_version";
 /// The `meta` key holding the [`SEMANTIC_TURN_VERSION`] of the stored
 /// `semantic_turns`. A database holding another is emptied and rebuilt, as
@@ -423,6 +423,11 @@ CREATE TABLE IF NOT EXISTS parts (
     -- its search place: a changed entry keeps each part that hashes the
     -- same. Null for a part outside every entry.
     digest INTEGER,
+    -- Set with `search_field`: the origin lexical search weighs a match in
+    -- `text` by, `SearchOrigin::code`. A result's origin is its call's
+    -- tool's, from the call a write looks up when the result is written,
+    -- and again when a write changes or deletes that call.
+    search_origin INTEGER,
     -- The fields of an `Agent` or `AgentMessage` call's input that link
     -- sub-agents to the calls launching and addressing them, as a JSON
     -- object of the fields the input holds; null for any other call and
@@ -450,6 +455,10 @@ CREATE INDEX IF NOT EXISTS parts_by_session ON parts (session);
 -- every column that read needs from `parts`.
 CREATE INDEX IF NOT EXISTS parts_launching_calls ON parts (session, entry, part, call_id)
     WHERE kind = 'call' AND tool = 'agent';
+-- A write of a result whose call an earlier write stored reads the call's
+-- tool through this index.
+CREATE INDEX IF NOT EXISTS parts_calls ON parts (session, call_id, tool)
+    WHERE kind = 'call';
 -- A write of a session's parts outside every entry matches them by `part`.
 CREATE UNIQUE INDEX IF NOT EXISTS parts_outside_entries ON parts (session, part)
     WHERE entry IS NULL;
@@ -489,8 +498,8 @@ mod tests {
     /// with. A change to either fails `schema_text_matches_its_version`
     /// until both are set again.
     const PINNED_SCHEMA: (u32, &str) = (
-        43,
-        "c8546bbac3b4444e90194f0e7877129d07033cfb2a6f6b9fec95ca10872c7a4a",
+        44,
+        "d54dcfff6cd2920287fd07f9c064bb2e4d1411600ef59711ff812cf840e6ee5b",
     );
 
     /// [`CREATE`] without its `--` comments and with its whitespace

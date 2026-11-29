@@ -67,9 +67,9 @@ pub(crate) fn add_texts_outside_messages(copy: &super::CachedSession, text: &str
         .unwrap()
         .connection
         .execute(
-            "INSERT INTO parts (session, entry, part, kind, search_field, entry_sequence, \
-             search_position, text) SELECT session, id, 1000, 'text', 0, sequence, 1000, ?2 \
-             FROM entries WHERE message IS NULL \
+            "INSERT INTO parts (session, entry, part, kind, search_field, search_origin, \
+             entry_sequence, search_position, text) SELECT session, id, 1000, 'text', 0, 1, \
+             sequence, 1000, ?2 FROM entries WHERE message IS NULL \
              AND session = (SELECT id FROM sessions WHERE generation = ?1)",
             rusqlite::params![copy.generation, text],
         )

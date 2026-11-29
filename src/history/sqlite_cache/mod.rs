@@ -525,7 +525,7 @@ impl<'a> WindowRows<'a> {
             positions: fold.positions(),
             sequence: update.checkpoint.sequence,
         };
-        Self {
+        let mut rows = Self {
             leading: entries::SessionRows::from(
                 &update.leading,
                 subagents,
@@ -542,7 +542,11 @@ impl<'a> WindowRows<'a> {
                 .iter()
                 .map(|row| (row.id, row.message, row.digest))
                 .collect(),
-        }
+        };
+        rows.leading.resolve_results(&[&rows.tail, &rows.in_place]);
+        rows.tail.resolve_results(&[&rows.leading, &rows.in_place]);
+        rows.in_place.resolve_results(&[&rows.leading, &rows.tail]);
+        rows
     }
 }
 
@@ -841,11 +845,11 @@ impl CacheWriter {
                     .execute(params![session, place.root, place.path, launch_call])?;
             }
             let leading_changed = entries::replace_leading(batch, session, places, &leading)?;
-            entries::update_tail(batch, session, places, &tail)?;
+            let kept_result_changed_origin = entries::update_tail(batch, session, places, &tail)?;
             let in_place_changed =
                 entries::rewrite_in_place(batch, session, places, &in_place, &stored_in_place)?;
             write_malformed_lines(batch, session, entries)?;
-            if !leading_changed && !in_place_changed {
+            if !leading_changed && !in_place_changed && !kept_result_changed_origin {
                 append.record(batch, tail.least_ordinal())?;
             }
             Ok(generation)

@@ -1,12 +1,13 @@
 use super::digest::Digest;
-use super::search::{ENTRY_SEARCH_FIELDS, EntrySearch, TextPlace};
+use super::search::{ENTRY_SEARCH_FIELDS, EntrySearch, TextOrigin, TextPlace};
 use super::write::SearchPlace;
 use super::{Selection, text_with_codes};
 use crate::agent::sanitize::{split_terminal_codes, without_terminal_codes};
 use crate::agent::transcript::tool_result_item_text;
 use crate::log_entry::{ContentBlock, Tool};
+use crate::search::SearchOrigin;
 use rusqlite::types::{ToSqlOutput, Value as SqlValue, ValueRef};
-use rusqlite::{Connection, Row, Statement, ToSql, params};
+use rusqlite::{Connection, OptionalExtension, Row, Statement, ToSql, params};
 use serde_json::{Value, json};
 use std::borrow::Cow;
 use std::collections::HashMap;
@@ -16,7 +17,20 @@ pub(super) struct Writer<'connection> {
     insert: Statement<'connection>,
     update: Statement<'connection>,
     item: Statement<'connection>,
+    stored_call_tool: Statement<'connection>,
+    /// The ids of the stored calls this writer changed or deleted.
+    changed_calls: Vec<String>,
 }
+
+/// The tool of the session `?1`'s stored call `?2`, read through
+/// `parts_calls`.
+const STORED_CALL_TOOL: &str =
+    "SELECT tool FROM parts WHERE session = ?1 AND call_id = ?2 AND kind = 'call' LIMIT 1";
+
+/// The id, call id and origin of each searched text of the session `?1`
+/// that answers a call.
+const SEARCHED_RESULTS: &str = "SELECT id, call_id, search_origin FROM parts \
+     WHERE session = ?1 AND kind <> 'call' AND search_field IS NOT NULL AND call_id IS NOT NULL";
 
 /// The ids of the session and the entry row a write's parts belong to.
 #[derive(Clone, Copy)]
@@ -25,13 +39,15 @@ pub(super) struct EntryIds {
     pub(super) entry: i64,
 }
 
-/// The columns [`bind_row`] binds: a part's search place and digest, then
-/// [`StoredValues::values`], then the text and its terminal codes.
-const ROW_COLUMNS: [&str; 14] = [
+/// The columns [`bind_row`] binds: a part's search place, digest and search
+/// origin, then [`StoredValues::values`], then the text and its terminal
+/// codes.
+const ROW_COLUMNS: [&str; 15] = [
     "entry_sequence",
     "message_ordinal",
     "search_position",
     "digest",
+    "search_origin",
     "kind",
     "search_field",
     "call_id",
@@ -77,7 +93,95 @@ impl<'connection> Writer<'connection> {
                 "INSERT INTO result_items (part, position, kind, item_type, text, text_codes) \
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
             )?,
+            stored_call_tool: connection.prepare(STORED_CALL_TOOL)?,
+            changed_calls: Vec::new(),
         })
+    }
+
+    /// The `search_origin` of `row` in the session `session`: for a result
+    /// whose call the written rows don't contain, from the stored call, or
+    /// output when the session doesn't have the call.
+    fn origin_code(&mut self, session: i64, row: &PartRow<'_>) -> rusqlite::Result<Option<i64>> {
+        let Some(place) = row.searched else {
+            return Ok(None);
+        };
+        let origin = match place.origin {
+            TextOrigin::Known(origin) => origin,
+            TextOrigin::OfStoredCall => self.result_origin(session, row.result_call)?,
+        };
+        Ok(Some(origin.code()))
+    }
+
+    /// The origin of a result answering `call_id` in the session `session`,
+    /// from the call the session stores.
+    fn result_origin(
+        &mut self,
+        session: i64,
+        call_id: Option<&str>,
+    ) -> rusqlite::Result<SearchOrigin> {
+        let tool: Option<String> = self
+            .stored_call_tool
+            .query_row(params![session, call_id], |stored| stored.get(0))
+            .optional()?
+            .flatten();
+        Ok(SearchOrigin::of_result(tool.and_then(tool_of_text)))
+    }
+
+    /// Notes the calls of the stored entry `entry` before a write deletes it.
+    pub(super) fn note_deleted_calls(&mut self, entry: i64) -> rusqlite::Result<()> {
+        let calls = self
+            .connection
+            .prepare_cached("SELECT call_id FROM parts WHERE entry = ?1 AND kind = 'call'")?
+            .query_map([entry], |row| row.get::<_, Option<String>>(0))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        self.changed_calls.extend(calls.into_iter().flatten());
+        Ok(())
+    }
+
+    /// Sets the origin of each stored result text answering a call this
+    /// writer changed, deleted or gave another id or tool, from the call the
+    /// session now stores. A write of a result looks its call up as it
+    /// writes it; this covers the results the write kept. Returns true when
+    /// a stored result's origin changed.
+    ///
+    /// The session's results are read once, whatever the number of calls:
+    /// `parts` doesn't have an index of results by call id.
+    pub(super) fn resolve_changed_calls(&mut self, session: i64) -> rusqlite::Result<bool> {
+        let changed = std::mem::take(&mut self.changed_calls);
+        if changed.is_empty() {
+            return Ok(false);
+        }
+        let mut origins: HashMap<String, i64> = HashMap::with_capacity(changed.len());
+        for call_id in changed {
+            if let std::collections::hash_map::Entry::Vacant(vacant) = origins.entry(call_id) {
+                let origin = self.result_origin(session, Some(vacant.key()))?;
+                vacant.insert(origin.code());
+            }
+        }
+        let stale: Vec<(i64, i64)> = self
+            .connection
+            .prepare_cached(SEARCHED_RESULTS)?
+            .query_map([session], |row| {
+                Ok((
+                    row.get::<_, i64>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, Option<i64>>(2)?,
+                ))
+            })?
+            .filter_map(|result| match result {
+                Ok((id, call_id, stored)) => origins
+                    .get(&call_id)
+                    .filter(|&&origin| stored != Some(origin))
+                    .map(|&origin| Ok((id, origin))),
+                Err(error) => Some(Err(error)),
+            })
+            .collect::<rusqlite::Result<_>>()?;
+        for &(id, origin) in &stale {
+            self.connection
+                .prepare_cached("UPDATE parts SET search_origin = ?2 WHERE id = ?1")?
+                .execute(params![id, origin])?;
+        }
+        Ok(!stale.is_empty())
     }
 
     pub(super) fn write(
@@ -106,7 +210,10 @@ impl<'connection> Writer<'connection> {
     ) -> rusqlite::Result<()> {
         let mut stored: HashMap<i64, StoredPart> = self
             .connection
-            .prepare_cached("SELECT part, id, digest, search_position FROM parts WHERE entry = ?1")?
+            .prepare_cached(
+                "SELECT part, id, digest, search_position, \
+                 CASE WHEN kind = 'call' THEN call_id END, tool FROM parts WHERE entry = ?1",
+            )?
             .query_map([ids.entry], |row| {
                 Ok((
                     row.get(0)?,
@@ -114,12 +221,24 @@ impl<'connection> Writer<'connection> {
                         id: row.get(1)?,
                         digest: row.get(2)?,
                         position: row.get(3)?,
+                        call: row
+                            .get::<_, Option<String>>(4)?
+                            .map(|call_id| Ok::<_, rusqlite::Error>((call_id, row.get(5)?)))
+                            .transpose()?,
                     },
                 ))
             })?
             .collect::<rusqlite::Result<_>>()?;
         for part in parts.rows() {
-            match stored.remove(&part.row.number) {
+            let stored_part = stored.remove(&part.row.number);
+            if let Some((call_id, tool)) = stored_part.as_ref().and_then(|part| part.call.clone())
+                && (part.row.stored.kind != "call"
+                    || part.row.stored.call_id != Some(call_id.as_str())
+                    || part.row.stored.tool != tool)
+            {
+                self.changed_calls.push(call_id);
+            }
+            match stored_part {
                 Some(kept) if kept.digest == part.digest => {
                     if kept.position != part.row.position() {
                         self.connection
@@ -131,8 +250,9 @@ impl<'connection> Writer<'connection> {
                     self.connection
                         .prepare_cached("DELETE FROM result_items WHERE part = ?1")?
                         .execute([changed.id])?;
+                    let origin = self.origin_code(ids.session, part.row)?;
                     self.update.raw_bind_parameter(1, changed.id)?;
-                    bind_row(&mut self.update, 2, part, place)?;
+                    bind_row(&mut self.update, 2, part, place, origin)?;
                     self.update.raw_execute()?;
                     self.insert_items(changed.id, part.row)?;
                 }
@@ -140,6 +260,8 @@ impl<'connection> Writer<'connection> {
             }
         }
         for gone in stored.into_values() {
+            self.changed_calls
+                .extend(gone.call.map(|(call_id, _)| call_id));
             self.connection
                 .prepare_cached("DELETE FROM parts WHERE id = ?1")?
                 .execute([gone.id])?;
@@ -153,10 +275,11 @@ impl<'connection> Writer<'connection> {
         part: WrittenPart<'_, '_>,
         place: SearchPlace,
     ) -> rusqlite::Result<()> {
+        let origin = self.origin_code(ids.session, part.row)?;
         self.insert.raw_bind_parameter(1, ids.session)?;
         self.insert.raw_bind_parameter(2, ids.entry)?;
         self.insert.raw_bind_parameter(3, part.row.number)?;
-        bind_row(&mut self.insert, 4, part, place)?;
+        bind_row(&mut self.insert, 4, part, place, origin)?;
         self.insert.raw_execute()?;
         self.insert_items(self.connection.last_insert_rowid(), part.row)
     }
@@ -179,14 +302,18 @@ struct StoredPart {
     id: i64,
     digest: i64,
     position: Option<i64>,
+    /// A call's id and tool.
+    call: Option<(String, Option<String>)>,
 }
 
-/// Binds `part`'s [`ROW_COLUMNS`] at `place` from parameter `first` on.
+/// Binds `part`'s [`ROW_COLUMNS`] at `place`, with the search origin
+/// `origin`, from parameter `first` on.
 fn bind_row(
     statement: &mut Statement<'_>,
     first: usize,
     part: WrittenPart<'_, '_>,
     place: SearchPlace,
+    origin: Option<i64>,
 ) -> rusqlite::Result<()> {
     let row = part.row;
     let searched = row.searched;
@@ -195,6 +322,7 @@ fn bind_row(
         ColumnValue::Integer(searched.and(place.ordinal)),
         ColumnValue::Integer(row.position()),
         ColumnValue::Integer(Some(part.digest)),
+        ColumnValue::Integer(origin),
     ];
     let text = row.stored.text.map(PartText::stored);
     let text = [
@@ -325,6 +453,10 @@ struct PartRow<'a> {
     number: i64,
     /// The place search reads the part's text at.
     searched: Option<TextPlace>,
+    /// The call a result's text answers. A search-only part stores it as
+    /// its `call_id`: a change to the call updates the origin of every text
+    /// of its result.
+    result_call: Option<&'a str>,
     stored: StoredValues<'a>,
     items: Vec<ItemValues<'a>>,
 }
@@ -375,6 +507,7 @@ impl<'a> PartRow<'a> {
         Self {
             number: index as i64,
             searched,
+            result_call: None,
             stored,
             items,
         }
@@ -402,6 +535,7 @@ impl<'a> PartRow<'a> {
         Self {
             number,
             searched: Some(place),
+            result_call: None,
             stored,
             items: Vec::new(),
         }
@@ -588,6 +722,13 @@ fn part_rows<'a>(blocks: &'a [ContentBlock], search: &'a EntrySearch) -> Vec<Par
             PartText::Searched(&derived.text),
         ));
     }
+    for row in &mut rows {
+        if let Some(index) = row.searched.and_then(|place| place.answers) {
+            let call_id = search.result_calls[index].as_str();
+            row.result_call = Some(call_id);
+            row.stored.call_id.get_or_insert(call_id);
+        }
+    }
     rows
 }
 
@@ -759,6 +900,11 @@ fn tool_text(tool: Tool) -> String {
     }
 }
 
+/// The tool [`tool_text`] stored as `text`; `None` for any other text.
+fn tool_of_text(text: String) -> Option<Tool> {
+    serde_json::from_value(Value::String(text)).ok()
+}
+
 pub(super) type Blocks = HashMap<i64, Vec<ContentBlock>>;
 
 pub(super) fn read(connection: &Connection, selected: &Selection) -> rusqlite::Result<Blocks> {
@@ -829,7 +975,7 @@ fn block_of(
             name: row.get::<_, Option<String>>(6)?.unwrap_or_default(),
             tool: row
                 .get::<_, Option<String>>(7)?
-                .and_then(|tool| serde_json::from_value(Value::String(tool)).ok())
+                .and_then(tool_of_text)
                 .unwrap_or_default(),
             input: super::json_value(row.get::<_, Option<String>>(8)?.as_deref())?
                 .unwrap_or(Value::Null),
@@ -853,4 +999,33 @@ fn block_of(
         },
         _ => ContentBlock::Other,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::STORED_CALL_TOOL;
+
+    /// A write's lookup of a stored call costs one index search, whatever
+    /// the session's size.
+    #[test]
+    fn stored_call_lookup_reads_through_calls_index_alone() {
+        let connection = rusqlite::Connection::open_in_memory().unwrap();
+        connection
+            .execute_batch(crate::history::sqlite_cache::schema::CREATE)
+            .unwrap();
+        let plan = connection
+            .prepare(&format!("EXPLAIN QUERY PLAN {STORED_CALL_TOOL}"))
+            .unwrap()
+            .query_map([1, 1], |row| row.get::<_, String>(3))
+            .unwrap()
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .unwrap()
+            .join("\n");
+
+        assert!(
+            plan.contains("SEARCH parts USING COVERING INDEX parts_calls ")
+                && !plan.contains("SCAN"),
+            "the lookup reads the calls index alone: {plan}"
+        );
+    }
 }

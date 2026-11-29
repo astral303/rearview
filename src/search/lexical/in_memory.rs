@@ -3,15 +3,17 @@
 //! cache. The read normalises each text's whitespace as the parse does: a
 //! row read from the cache then shows the context line a parsed row shows.
 
+use super::raw::{SearchedText, holds_character_lowercasing_to_ascii};
 use crate::error::Result;
 use crate::history::Conversation;
 use crate::history::message_texts::PADDED_MESSAGE_SEPARATOR;
-use crate::history::parser::push_whitespace_normalized;
+use crate::history::parser::push_whitespace_normalized_with_line_breaks;
 use crate::history::sqlite_cache::{
     CachedSession, CopyKey, CopyMiss, CopyRead, HeldCopy, ReadOrder, ScannedCopy, ScannedRow,
     SearchField, SessionKey, StoredAppend, TextVisitor, is_one_numbering,
     scan_search_texts_in_waves,
 };
+use crate::search::SearchOrigin;
 use crate::time_filter::TimeFilter;
 use rayon::prelude::*;
 use std::borrow::Borrow;
@@ -35,10 +37,28 @@ pub struct SessionSearchTexts {
     copy_generation: i64,
     /// Each text's placement in its field group, by its position in `texts`.
     placements: Box<[Placement]>,
+    /// Each text's origin, by its position in `texts`.
+    origins: Box<[SearchOrigin]>,
+    /// For each text, by its position in `texts`, whether its words follow
+    /// the exact path ([`holds_character_lowercasing_to_ascii`]), computed
+    /// when the texts are read, not at each search.
+    words_need_exact_path: Box<[bool]>,
+    /// The line breaks whitespace normalisation turned into spaces: each
+    /// space's offset from its text's start, the texts' breaks in their
+    /// order.
+    line_breaks: Box<[u32]>,
+    /// The position in `texts` of each text containing a line break, with
+    /// the index of its first break in `line_breaks`, in position order. A
+    /// text without a line break doesn't have an entry.
+    broken_texts: Box<[(u32, u32)]>,
     /// The position in `texts` after the last text of each of
     /// [`LAID_OUT_GROUPS`].
     group_ends: [usize; LAID_OUT_GROUPS.len()],
 }
+
+/// A text as a layout places it: its text, placement, origin and line
+/// breaks ([`SessionSearchTexts::line_breaks`]).
+type LaidText<'t> = (&'t str, Placement, SearchOrigin, &'t [u32]);
 
 impl SessionSearchTexts {
     /// The texts of `cached`'s copy as the cache holds it, whether or not its
@@ -98,27 +118,23 @@ impl SessionSearchTexts {
     /// messages, then the added ones. Every write rewrites the sub-agent
     /// metadata: `added` alone contains it.
     fn with_append(&self, generation: i64, append: &StoredAppend, added: TextsInReadOrder) -> Self {
-        let mut added_in_order = added
-            .texts
-            .iter()
-            .map(|(key, range)| (*key, &added.text[range.clone()]))
-            .collect::<Vec<_>>();
+        let mut added_in_order = added.texts().collect::<Vec<_>>();
         added_in_order.sort_by_key(|(key, _)| *key);
         let mut added_in_order = added_in_order.into_iter().peekable();
-        let mut texts = Vec::with_capacity(self.texts.len() + added.texts.len());
+        let mut texts: Vec<LaidText> = Vec::with_capacity(self.texts.len() + added.texts.len());
         let mut group_ends = [0; LAID_OUT_GROUPS.len()];
         let mut group_start = 0;
         for (index, group) in LAID_OUT_GROUPS.into_iter().enumerate() {
             let held = group_start..self.group_ends[index];
             group_start = held.end;
             let mut added_to_group = Vec::new();
-            while let Some(((_, placement, _), text)) =
+            while let Some(((_, placement, _), (text, origin, breaks))) =
                 added_in_order.next_if(|((added, ..), _)| *added == group)
             {
-                added_to_group.push((text, placement));
+                added_to_group.push((text, placement, origin, breaks));
             }
-            let added_outside =
-                added_to_group.partition_point(|(_, placement)| placement.is_outside_messages());
+            let added_outside = added_to_group
+                .partition_point(|(_, placement, ..)| placement.is_outside_messages());
             let held_outside = held.start
                 + self.placements[held.clone()]
                     .partition_point(|placement| placement.is_outside_messages());
@@ -129,6 +145,8 @@ impl SessionSearchTexts {
                         (
                             &self.joined[self.texts[position].clone()],
                             self.placements[position],
+                            self.origins[position],
+                            self.line_breaks_of(position),
                         )
                     })
             };
@@ -141,31 +159,93 @@ impl SessionSearchTexts {
         Self::of_texts(generation, &texts, group_ends)
     }
 
-    /// `texts`, in their layout order, each with its placement: the texts of
-    /// the copy `generation`, the last text of each of [`LAID_OUT_GROUPS`]
-    /// before its `group_ends`.
+    /// `texts`, in their layout order: the texts of the copy `generation`,
+    /// the last text of each of [`LAID_OUT_GROUPS`] before its `group_ends`.
     fn of_texts(
         generation: i64,
-        texts: &[(&str, Placement)],
+        texts: &[LaidText],
         group_ends: [usize; LAID_OUT_GROUPS.len()],
     ) -> Self {
-        let (texts, placements): (Vec<&str>, Vec<Placement>) = texts.iter().copied().unzip();
+        let placements = texts.iter().map(|&(_, placement, ..)| placement).collect();
+        let origins = texts.iter().map(|&(_, _, origin, _)| origin).collect();
+        let mut line_breaks = Vec::new();
+        let mut broken_texts = Vec::new();
+        for (position, &(.., breaks)) in texts.iter().enumerate() {
+            if !breaks.is_empty() {
+                broken_texts.push((
+                    u32::try_from(position).expect("a session holds fewer than 4 billion texts"),
+                    u32::try_from(line_breaks.len())
+                        .expect("a session holds fewer than 4 billion line breaks"),
+                ));
+                line_breaks.extend_from_slice(breaks);
+            }
+        }
+        let texts = texts.iter().map(|&(text, ..)| text).collect::<Vec<_>>();
+        let words_need_exact_path = texts
+            .iter()
+            .map(|text| holds_character_lowercasing_to_ascii(text))
+            .collect();
         let (joined, ranges) = joined(&texts);
         Self {
             joined,
+            words_need_exact_path,
             dialogue_len: ranges[..group_ends[0]].last().map_or(0, |range| range.end),
             texts: ranges,
             copy_generation: generation,
-            placements: placements.into_boxed_slice(),
+            placements,
+            origins,
+            line_breaks: line_breaks.into_boxed_slice(),
+            broken_texts: broken_texts.into_boxed_slice(),
             group_ends,
         }
     }
 
-    /// The texts at `positions` in layout order.
-    pub(super) fn texts_at(&self, positions: Range<usize>) -> impl Iterator<Item = &str> {
-        self.texts[positions]
-            .iter()
-            .map(|range| &self.joined[range.clone()])
+    /// The text at `position` in layout order.
+    fn text_at(&self, position: usize) -> &str {
+        &self.joined[self.texts[position].clone()]
+    }
+
+    /// The text at `position` in layout order, as search counts it, with its
+    /// origin.
+    pub(super) fn searched_at(&self, position: usize) -> (SearchedText<'_>, SearchOrigin) {
+        let text =
+            SearchedText::known(self.text_at(position), self.words_need_exact_path[position]);
+        (text, self.origins[position])
+    }
+
+    /// The function giving the byte range, in the text at `position`, of the
+    /// line containing a byte, as the stored text breaks its lines. The space
+    /// in place of a line break ends the line before it.
+    pub(super) fn line_at(&self, position: usize) -> impl Fn(usize) -> Range<usize> + '_ {
+        let length = self.texts[position].len();
+        let breaks = self.line_breaks_of(position);
+        move |byte| {
+            let next = breaks.partition_point(|&line_break| (line_break as usize) < byte);
+            let start = next
+                .checked_sub(1)
+                .map_or(0, |previous| breaks[previous] as usize + 1);
+            let end = breaks
+                .get(next)
+                .map_or(length, |&line_break| line_break as usize);
+            start..end
+        }
+    }
+
+    /// The line breaks of the text at `position`: empty for a text without
+    /// one.
+    fn line_breaks_of(&self, position: usize) -> &[u32] {
+        let found = self
+            .broken_texts
+            .binary_search_by_key(&position, |&(broken, _)| broken as usize);
+        let Ok(index) = found else {
+            return &[];
+        };
+        let start = self.broken_texts[index].1 as usize;
+        let end = self
+            .broken_texts
+            .get(index + 1)
+            .map_or(self.line_breaks.len(), |&(_, next)| next as usize);
+        &self.line_breaks[start..end]
     }
 
     /// The byte length of each text, in layout order.
@@ -290,7 +370,11 @@ enum CopyTexts {
 fn texts_in_read_order(held: &HeldCopy<'_>) -> Result<TextsInReadOrder> {
     let mut read = TextsInReadOrder::default();
     held.visit_search_texts(&TimeFilter::default(), |text| {
-        read.push(layout_key(text.field, text.ordinal, text.order), text.text);
+        read.push(
+            layout_key(text.field, text.ordinal, text.order),
+            text.origin,
+            text.text,
+        );
         ControlFlow::Continue(())
     })?;
     Ok(read)
@@ -306,29 +390,68 @@ fn generation_and_texts(held: &HeldCopy<'_>) -> Result<(i64, TextsInReadOrder)> 
 fn appended_texts(held: &HeldCopy<'_>, append: &StoredAppend) -> Result<TextsInReadOrder> {
     let mut read = TextsInReadOrder::default();
     held.visit_appended_search_texts(append, |text| {
-        read.push(layout_key(text.field, text.ordinal, text.order), text.text);
+        read.push(
+            layout_key(text.field, text.ordinal, text.order),
+            text.origin,
+            text.text,
+        );
         ControlFlow::Continue(())
     })?;
     Ok(read)
 }
 
-/// Texts of one session, one after another, each with its layout key.
+/// Texts of one session, one after another, each with its layout key,
+/// origin and line breaks.
 #[derive(Default)]
 struct TextsInReadOrder {
     text: String,
-    /// Each text's byte range in `text`.
-    texts: Vec<(LayoutKey, Range<usize>)>,
+    texts: Vec<ReadText>,
+    /// Each text's line breaks, as [`SessionSearchTexts::line_breaks`]
+    /// holds them.
+    line_breaks: Vec<u32>,
+}
+
+/// One of [`TextsInReadOrder`]'s texts.
+struct ReadText {
+    key: LayoutKey,
+    origin: SearchOrigin,
+    /// The text's bytes in [`TextsInReadOrder::text`].
+    bytes: Range<usize>,
+    /// The text's line breaks in [`TextsInReadOrder::line_breaks`].
+    breaks: Range<usize>,
 }
 
 impl TextsInReadOrder {
     /// Adds `text` with its whitespace normalised, as the parse lays out a
-    /// row's texts. Drops a text of whitespace alone, as the parse does.
-    fn push(&mut self, key: LayoutKey, text: &str) {
+    /// row's texts, noting its line breaks. Drops a text of whitespace
+    /// alone, as the parse does.
+    fn push(&mut self, key: LayoutKey, origin: SearchOrigin, text: &str) {
         let start = self.text.len();
-        push_whitespace_normalized(&mut self.text, text);
+        let breaks_start = self.line_breaks.len();
+        push_whitespace_normalized_with_line_breaks(&mut self.text, text, &mut self.line_breaks);
         if self.text.len() > start {
-            self.texts.push((key, start..self.text.len()));
+            self.texts.push(ReadText {
+                key,
+                origin,
+                bytes: start..self.text.len(),
+                breaks: breaks_start..self.line_breaks.len(),
+            });
         }
+    }
+
+    /// Each text with its layout key.
+    fn texts(&self) -> impl Iterator<Item = (LayoutKey, (&str, SearchOrigin, &[u32]))> {
+        (0..self.texts.len()).map(|index| (self.texts[index].key, self.text_at(index)))
+    }
+
+    /// The text pushed at `index`, with its origin and line breaks.
+    fn text_at(&self, index: usize) -> (&str, SearchOrigin, &[u32]) {
+        let read = &self.texts[index];
+        (
+            &self.text[read.bytes.clone()],
+            read.origin,
+            &self.line_breaks[read.breaks.clone()],
+        )
     }
 }
 
@@ -336,21 +459,26 @@ impl TextsInReadOrder {
 /// layout order. Texts of equal keys keep their order in `pieces`. Sorts and
 /// copies across threads.
 fn laid_out(generation: i64, pieces: Vec<TextsInReadOrder>) -> SessionSearchTexts {
+    // Sort each text's key with its piece and its place in the piece: the
+    // sort then moves these, without the text's range, origin and line
+    // breaks.
     let mut ordered = pieces
         .iter()
-        .flat_map(|piece| {
-            piece
-                .texts
-                .iter()
-                .map(|(key, range)| (*key, &piece.text[range.clone()]))
+        .enumerate()
+        .flat_map(|(piece, texts)| {
+            let keys = texts.texts.iter().enumerate();
+            keys.map(move |(text, read)| (read.key, piece, text))
         })
         .collect::<Vec<_>>();
-    ordered.par_sort_by_key(|(key, _)| *key);
+    ordered.par_sort_by_key(|(key, ..)| *key);
     let group_ends = LAID_OUT_GROUPS
-        .map(|group| ordered.partition_point(|((text_group, ..), _)| *text_group <= group));
+        .map(|group| ordered.partition_point(|((text_group, ..), ..)| *text_group <= group));
     let texts = ordered
         .iter()
-        .map(|((_, placement, _), text)| (*text, *placement))
+        .map(|&((_, placement, _), piece, text)| {
+            let (text, origin, breaks) = pieces[piece].text_at(text);
+            (text, placement, origin, breaks)
+        })
         .collect::<Vec<_>>();
     SessionSearchTexts::of_texts(generation, &texts, group_ends)
 }
@@ -654,10 +782,11 @@ impl TextVisitor for TextCollector {
     }
 
     fn keep(&mut self, row: &ScannedRow, text: &str) {
-        self.by_copy
-            .entry(row.copy)
-            .or_default()
-            .push(layout_key(row.field, row.ordinal, row.order), text);
+        self.by_copy.entry(row.copy).or_default().push(
+            layout_key(row.field, row.ordinal, row.order),
+            row.origin,
+            text,
+        );
     }
 }
 
@@ -919,7 +1048,14 @@ mod tests {
         let placed = texts
             .iter()
             .enumerate()
-            .map(|(ordinal, text)| (*text, Placement::Message(ordinal)))
+            .map(|(ordinal, text)| {
+                (
+                    *text,
+                    Placement::Message(ordinal),
+                    SearchOrigin::Said,
+                    &[][..],
+                )
+            })
             .collect::<Vec<_>>();
         let mut group_ends = [texts.len(); LAID_OUT_GROUPS.len()];
         group_ends[0] = dialogue_texts;
@@ -952,7 +1088,9 @@ mod tests {
                 texts.len()
             );
             assert_eq!(
-                joined.texts_at(0..texts.len()).collect::<Vec<_>>(),
+                (0..texts.len())
+                    .map(|position| joined.text_at(position))
+                    .collect::<Vec<_>>(),
                 texts,
                 "each text's range holds the text"
             );

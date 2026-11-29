@@ -35,6 +35,15 @@
   or `i` about 2–3x per keystroke when a result contains a Kelvin sign
   (U+212A) or a dotted capital I (`İ`) (on one example corpus). Sessions
   without either character aren't searched faster.
+- Improve search ranking by match origin: edits and replies outrank file
+  reads. In the session list's search and `agent search`, a match in an edit
+  now scores highest, then a match in a prompt, reply, thinking or command,
+  then a match in tool output, then a match in the result of a read or
+  search.
+  - A session with one line containing every query word now scores higher
+    than a session with the words on separate lines.
+  - A search made only of quoted text or of words containing `_` is now
+    ordered by score, no longer by time.
 - Open a large session about 2.5x faster (on one example corpus), and keep the
   list and its search drawing while it opens. Reading an open session again
   after a refresh no longer freezes the viewer.
@@ -260,6 +269,13 @@
 
 #### `rearview agent` commands
 
+- Fix `agent search` listing sessions in another order than the session
+  list's search for the same query. In lexical and exact mode it now lists
+  them in the list's order, and `score=` on a `conversation` record is the
+  session's score in that order. Before, it listed them by the score of each
+  session's best message.
+  - Hybrid mode now fuses each session's place in the list's order, no
+    longer its place by best message.
 - Fix a message's number in `agent` commands changing when a sub-agent writes
   one more message. A sub-agent's messages are now numbered apart from the
   session's own: `s3:m5` is sub-agent s3's fifth message, `s3:m5.2` its

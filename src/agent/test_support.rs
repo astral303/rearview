@@ -1265,6 +1265,11 @@ pub fn agent_command(args: &[&str]) -> crate::cli::AgentCommand {
     *command
 }
 
+/// The indices of the sessions `ranking` ranks, best first.
+pub fn ranked_indices(ranking: &crate::search::AgentRanking) -> Vec<usize> {
+    ranking.ranked.iter().map(|session| session.index).collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

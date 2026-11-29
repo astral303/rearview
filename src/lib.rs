@@ -2776,6 +2776,7 @@ mod agent_command_tests {
         let hybrid_search = with_addresses(agent::search::run_global_hybrid_search(
             &search_request(SearchMode::Hybrid),
             lexical_search(SearchMode::Lexical),
+            &[resolved.reference.canonical()],
             &ranked,
             &inputs,
         ));

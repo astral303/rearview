@@ -27,18 +27,21 @@ pub(in super::super) fn update(
     places: &WrittenPlaces,
     rows: &SessionRows,
 ) -> Result<()> {
-    update_scope(connection, session, places, rows, Scope::Session)
+    update_scope(connection, session, places, rows, Scope::Session)?;
+    Ok(())
 }
 
 /// Makes the stored entries of `session` from `rows`' first sequence on the
 /// rows of `rows`, inside the caller's transaction. Every entry before it
-/// keeps its row, its message, its thread and its transcript.
+/// keeps its row, its message, its thread and its transcript. Returns true
+/// when a result the write kept changed its search origin: its call changed
+/// or was deleted, and the result can be in an entry before `rows`.
 pub(in super::super) fn update_tail(
     connection: &Connection,
     session: i64,
     places: &WrittenPlaces,
     rows: &SessionRows,
-) -> Result<()> {
+) -> Result<bool> {
     update_scope(connection, session, places, rows, Scope::Tail)
 }
 
@@ -78,6 +81,7 @@ pub(in super::super) fn replace_leading(
         writer.place_entry(row, &place, search, id)?;
         changed = true;
     }
+    changed |= writer.resolve_changed_calls()?;
     Ok(changed)
 }
 
@@ -106,6 +110,7 @@ pub(in super::super) fn rewrite_in_place(
         }
         changed = true;
     }
+    changed |= writer.resolve_changed_calls()?;
     Ok(changed)
 }
 
@@ -126,7 +131,7 @@ fn update_scope(
     places: &WrittenPlaces,
     rows: &SessionRows,
     scope: Scope,
-) -> Result<()> {
+) -> Result<bool> {
     let mut ids = RowIds::new(rows);
     let mut writer = RowWriter::new(connection, session, places)?;
     let stored_transcripts = match_transcripts(connection, session, places, rows, &mut ids)?;
@@ -144,13 +149,14 @@ fn update_scope(
         writer.message(rows, &mut ids, index)?;
     }
     update_entries(connection, rows, &stored, &mut writer, &mut ids)?;
+    let kept_result_changed_origin = writer.resolve_changed_calls()?;
     for id in gone_messages {
         connection
             .prepare_cached("DELETE FROM messages WHERE id = ?1")?
             .execute([id])?;
     }
     if scope == Scope::Tail {
-        return Ok(());
+        return Ok(kept_result_changed_origin);
     }
     for id in gone_threads {
         connection
@@ -162,7 +168,7 @@ fn update_scope(
             .prepare_cached("DELETE FROM transcripts WHERE id = ?1")?
             .execute([id])?;
     }
-    Ok(())
+    Ok(kept_result_changed_origin)
 }
 
 /// The session's stored transcripts.
@@ -532,6 +538,7 @@ fn update_entries(
         .iter()
         .filter(|entry| entry.matched.is_none())
     {
+        writer.note_deleted_calls(entry.id)?;
         connection
             .prepare_cached("DELETE FROM entries WHERE id = ?1")?
             .execute([entry.id])?;

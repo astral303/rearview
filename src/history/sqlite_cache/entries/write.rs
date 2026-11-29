@@ -378,6 +378,20 @@ impl<'connection> RowWriter<'connection> {
         )
     }
 
+    /// Notes the calls of the stored entry `id`, which the write deletes:
+    /// [`Self::resolve_changed_calls`] gives their results their origin.
+    pub(super) fn note_deleted_calls(&mut self, id: i64) -> rusqlite::Result<()> {
+        self.parts.note_deleted_calls(id)
+    }
+
+    /// Gives each stored result answering a call the write changed or
+    /// deleted the origin of the call the session now stores. Call once the
+    /// write's entries are written. Returns true when a stored result's
+    /// origin changed.
+    pub(super) fn resolve_changed_calls(&mut self) -> rusqlite::Result<bool> {
+        self.parts.resolve_changed_calls(self.session)
+    }
+
     /// [`Self::update_content`] at the place the stored entry `id` and its
     /// message give. The row keeps its place and its message.
     pub(super) fn rewrite_content(&mut self, row: &EntryRow, id: i64) -> rusqlite::Result<()> {

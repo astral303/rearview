@@ -91,7 +91,13 @@ pub(super) const SUBAGENT_METADATA_PARTS: PositionalTable = PositionalTable {
     name: "parts",
     position: "part",
     numbered: Some("entry IS NULL"),
-    columns: &["kind", "search_field", "file_position", "text"],
+    columns: &[
+        "kind",
+        "search_field",
+        "search_origin",
+        "file_position",
+        "text",
+    ],
 };
 
 impl PositionalTable {

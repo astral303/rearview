@@ -13,6 +13,7 @@ use super::copies_scan::{
 use super::search_texts::searched_part_field_codes;
 use super::{CachedSession, HeldCopy, SearchField};
 use crate::error::Result;
+use crate::search::SearchOrigin;
 use crate::time_filter::TimeFilter;
 use rusqlite::Connection;
 use std::collections::{HashMap, HashSet};
@@ -27,6 +28,7 @@ pub(crate) struct ScannedRow {
     /// The text's place in its session.
     pub(crate) order: ReadOrder,
     pub(crate) field: SearchField,
+    pub(crate) origin: SearchOrigin,
 }
 
 /// A text's place in its session's order: its layout group, then its
@@ -71,7 +73,7 @@ pub(super) enum LayoutGroup {
 
 /// The columns a scan reads of each part holding search text.
 const SCANNED_PART_COLUMNS: &str =
-    "session, entry_sequence, message_ordinal, search_position, search_field, text";
+    "session, entry_sequence, message_ordinal, search_position, search_field, search_origin, text";
 
 /// The entries' parts holding search text with ids from `?1` to `?2`, of
 /// the sessions `only` keeps.
@@ -95,7 +97,8 @@ pub(super) fn parts_of_messages() -> String {
 }
 
 /// Every session's sub-agent metadata parts, outside every entry.
-const SUBAGENT_METADATA_SCAN: &str = "SELECT session, part, text FROM parts WHERE entry IS NULL";
+const SUBAGENT_METADATA_SCAN: &str =
+    "SELECT session, part, search_origin, text FROM parts WHERE entry IS NULL";
 /// The least and the greatest part id of the session `?1`, each in its own
 /// subquery, as [`KeySplit::bounds_query`] reads a table's.
 const SESSION_PART_BOUNDS: &str = "SELECT (SELECT MIN(id) FROM parts WHERE session = ?1), \
@@ -587,13 +590,13 @@ impl TaskScan<'_> {
         let mut statement = self.connection.prepare_cached(sql)?;
         let mut rows = statement.query(rusqlite::params_from_iter(parameters))?;
         while let Some(row) = rows.next()? {
-            let (session, text) = (row.get(0)?, text_at(row, 5)?);
+            let (session, text) = (row.get(0)?, text_at(row, 6)?);
             let examined = visitor.examine(text);
             if !examined && !self.is_first_text(session, text) {
                 continue;
             }
             let place = StoredPlace::at(row, (1, 2, 3))?;
-            if let Some(scanned) = self.entry_row(session, place, row.get(4)?) {
+            if let Some(scanned) = self.entry_row(session, place, row.get(4)?, row.get(5)?) {
                 self.record_first_text(visitor, session, &scanned, text);
                 if examined {
                     visitor.keep(&scanned, text);
@@ -612,7 +615,7 @@ impl TaskScan<'_> {
         ))?;
         let mut rows = statement.query([])?;
         while let Some(row) = rows.next()? {
-            let (session, text) = (row.get(0)?, text_at(row, 2)?);
+            let (session, text) = (row.get(0)?, text_at(row, 3)?);
             let examined = visitor.examine(text);
             if !examined && !self.is_first_text(session, text) {
                 continue;
@@ -627,6 +630,7 @@ impl TaskScan<'_> {
                         position: row.get(1)?,
                     },
                     field: SearchField::Supplement,
+                    origin: row.get(2)?,
                 };
                 self.record_first_text(visitor, session, &scanned, text);
                 if examined {
@@ -667,6 +671,7 @@ impl TaskScan<'_> {
         session: i64,
         place: StoredPlace,
         field: SearchField,
+        origin: SearchOrigin,
     ) -> Option<ScannedRow> {
         let copy = self.copy_of(session)?;
         Some(ScannedRow {
@@ -674,6 +679,7 @@ impl TaskScan<'_> {
             ordinal: place.message(),
             order: place.order(),
             field,
+            origin,
         })
     }
 
@@ -744,17 +750,18 @@ mod tests {
         cache
             .connection
             .execute(
-                "INSERT INTO parts (session, part, kind, search_field, file_position, text) \
-                 SELECT MIN(id), 0, 'subagent-metadata', 4, 1, 'child metadata' FROM sessions",
+                "INSERT INTO parts (session, part, kind, search_field, search_origin, \
+                 file_position, text) \
+                 SELECT MIN(id), 0, 'subagent-metadata', 4, 1, 1, 'child metadata' FROM sessions",
                 [],
             )
             .unwrap();
         cache
             .connection
             .execute(
-                "INSERT INTO parts (session, entry, part, kind, search_field, entry_sequence, \
-                 search_position, text) SELECT session, id, 1000, 'text', 0, sequence, 1000, \
-                 'outside every message' FROM entries WHERE message IS NULL",
+                "INSERT INTO parts (session, entry, part, kind, search_field, search_origin, \
+                 entry_sequence, search_position, text) SELECT session, id, 1000, 'text', 0, 1, \
+                 sequence, 1000, 'outside every message' FROM entries WHERE message IS NULL",
                 [],
             )
             .unwrap();
@@ -1084,9 +1091,9 @@ mod tests {
         admitted_cache(base)
             .connection
             .execute(
-                "INSERT INTO parts (id, session, entry, part, kind, search_field, entry_sequence, \
-                 search_position, text) \
-                 SELECT 1 << 40, session, entry, 1 << 20, 'text', ?1, 0, 0, ?2 FROM parts \
+                "INSERT INTO parts (id, session, entry, part, kind, search_field, search_origin, \
+                 entry_sequence, search_position, text) \
+                 SELECT 1 << 40, session, entry, 1 << 20, 'text', ?1, 1, 0, 0, ?2 FROM parts \
                  WHERE session = (SELECT id FROM sessions WHERE generation = ?3) \
                  AND entry IS NOT NULL LIMIT 1",
                 rusqlite::params![search_field, text, last.generation],

@@ -14,7 +14,7 @@ use crate::agent::message_numbering::NumberingCheckpoint;
 use crate::history::TranscriptEntries;
 use crate::history::format::RecordLine;
 use crate::history::parser::entry_semantic_turn;
-use crate::log_entry::{LogEntry, TokenUsage};
+use crate::log_entry::{LogEntry, TokenUsage, Tool};
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::sync::Arc;
@@ -172,12 +172,36 @@ impl<'a> SessionRows<'a> {
                 EntryDigests::of(row.columns.parts.blocks(), &row.search, row.columns_digest);
             rows.push(row);
         }
-        Self {
+        let mut rows = Self {
             transcripts: numbering.transcripts,
             threads: numbering.threads,
             messages: messages.rows,
             entries: rows,
             first_sequence: start.sequence,
+        };
+        rows.resolve_results(&[]);
+        rows
+    }
+
+    /// Gives each result answering a call among these rows or `others` its
+    /// origin. A write looks up the call of any other result among the
+    /// session's stored calls.
+    pub(in super::super) fn resolve_results(&mut self, others: &[&SessionRows<'_>]) {
+        if self
+            .entries
+            .iter()
+            .all(|row| row.search.result_calls.is_empty())
+        {
+            return;
+        }
+        let calls: HashMap<String, Tool> = std::iter::once(&*self)
+            .chain(others.iter().copied())
+            .flat_map(|rows| &rows.entries)
+            .flat_map(|row| &row.search.calls)
+            .cloned()
+            .collect();
+        for row in &mut self.entries {
+            row.search.resolve_results(&calls);
         }
     }
 

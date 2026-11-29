@@ -6,6 +6,7 @@
 use crate::agent::refs::AgentConversationKey;
 use crate::agent::search::SearchedTranscript;
 use crate::agent::service::{lexically_rank_scoped, read_hit_messages};
+use crate::agent::test_support::ranked_indices;
 use crate::agent::transcript::agent_part_text;
 use crate::clock::TestClock;
 use crate::history::WaitStatus;
@@ -149,7 +150,7 @@ fn ranking_counts_copy_cache_holds_after_rewrite_during_scan() {
         !second_reader.has_run(),
         "the session is counted again without a reader of its own"
     );
-    assert_eq!(ranking.ranked, [0], "the rewritten session ranks");
+    assert_eq!(ranked_indices(&ranking), [0], "the rewritten session ranks");
     assert_eq!(
         ranking.hit_messages.of(0).unwrap().ordinals,
         [1, 3],
@@ -178,7 +179,11 @@ fn session_removed_during_search_leaves_ranking_or_hit_read() {
     let ranking = rank(&sessions, "quagga");
 
     assert!(remove.has_run(), "the removal runs as a reader opens");
-    assert_eq!(ranking.ranked, [1], "the removed session is not ranked");
+    assert_eq!(
+        ranked_indices(&ranking),
+        [1],
+        "the removed session is not ranked"
+    );
     assert_eq!(
         ranking.no_longer_cached,
         [0],

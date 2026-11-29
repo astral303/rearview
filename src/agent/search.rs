@@ -18,6 +18,7 @@ use crate::agent::transcript::{AgentMessage, AgentTranscript};
 use crate::clock::Zone;
 use crate::error::{AppError, Result};
 use crate::history::Conversation;
+use crate::search::RankedSession;
 use crate::search::mode::{SearchMode, SearchModeResolution, resolve_search_mode};
 use crate::search::query::ParsedQuery;
 use crate::semantic::rank::RankedHits;
@@ -230,6 +231,15 @@ pub struct LexicalSearchRun {
     /// messages were read from, by conversation reference: its hits number
     /// that copy's messages. A transcript read whole is missing.
     pub copies_read: HashMap<String, i64>,
+    /// The conversation references of the searched sessions with hits, in
+    /// rank order.
+    pub session_order: Vec<String>,
+}
+
+/// A searched session with hits, and its score in the session ranking.
+struct RankedConversation {
+    conversation_ref: String,
+    score: f64,
 }
 
 /// A ranked session's transcript as a search reads it.
@@ -768,6 +778,8 @@ pub struct SessionReader<Read, Bytes> {
     pub bytes: Bytes,
 }
 
+/// [`run_global_lexical_search_reporting`] of `ranked_indices`, best first,
+/// each scored 1 below the one before it, reading each transcript whole.
 #[cfg(test)]
 pub fn run_global_lexical_search(
     request: &AgentSearchRequest,
@@ -776,11 +788,19 @@ pub fn run_global_lexical_search(
     ranked_indices: &[usize],
     load_transcript: impl Fn(&AgentConversationKey) -> Result<AgentTranscript> + Sync,
 ) -> Result<AgentSearchOutput> {
+    let ranked = ranked_indices
+        .iter()
+        .zip((1..=ranked_indices.len()).rev())
+        .map(|(&index, score)| RankedSession {
+            index,
+            score: score as f64,
+        })
+        .collect::<Vec<_>>();
     run_global_lexical_search_reporting(
         request,
         conversations,
         keys,
-        ranked_indices,
+        &ranked,
         SessionReader {
             read: |_, key: &AgentConversationKey| {
                 load_transcript(key).map(|transcript| Some(transcript.into()))
@@ -792,11 +812,13 @@ pub fn run_global_lexical_search(
     .map(|run| run.output)
 }
 
-/// Searches the transcripts of `ranked_indices`, from `request`'s offset, in
-/// rank order until `request` has enough hits or the page of sessions ends.
-/// With a window, a session without hits inside it does not take a place on
-/// the page: the next-ranked session is searched in its place. `reads`, when
-/// collecting, records the time spent matching the searched transcripts.
+/// Searches the transcripts of the `ranked` sessions, from `request`'s
+/// offset, in rank order until `request` has enough hits or the page of
+/// sessions ends. With a window, a session without hits inside it does not
+/// take a place on the page: the next-ranked session is searched in its
+/// place. Grouped, the sessions with hits keep their rank order and their
+/// ranking score. `reads`, when collecting, records the time spent matching
+/// the searched transcripts.
 ///
 /// Transcripts are read and searched on several threads, each as soon as it
 /// is read, but their hits are taken in rank order, so the stop rule and the
@@ -805,7 +827,7 @@ pub fn run_global_lexical_search_reporting(
     request: &AgentSearchRequest,
     conversations: &[Conversation],
     keys: &[AgentConversationKey],
-    ranked_indices: &[usize],
+    ranked: &[RankedSession],
     reader: SessionReader<
         impl Fn(usize, &AgentConversationKey) -> Result<Option<SearchedTranscript>> + Sync,
         impl Fn(usize, &AgentConversationKey) -> Option<u64> + Sync,
@@ -831,14 +853,14 @@ pub fn run_global_lexical_search_reporting(
     } else {
         places
     };
-    let page = ranked_indices
+    let page = ranked
         .iter()
         .skip(request.session_offset)
         .take(candidates)
-        .map(|&index| {
-            let conversation = conversations.get(index)?;
+        .map(|&session| {
+            let conversation = conversations.get(session.index)?;
             Some((
-                index,
+                session,
                 conversation,
                 resolved_by_path.get(&conversation.path)?,
             ))
@@ -849,7 +871,7 @@ pub fn run_global_lexical_search_reporting(
         .unwrap_or_else(|| lexical_per_conversation_candidate_depth(request));
 
     let mut hits = Vec::new();
-    let mut conversations_with_hits = std::collections::HashSet::new();
+    let mut ranked_with_hits = Vec::new();
     let mut failed_reads = Vec::new();
     let mut no_longer_cached = Vec::new();
     let mut copies_read = HashMap::new();
@@ -860,13 +882,13 @@ pub fn run_global_lexical_search_reporting(
         &page,
         sessions_still_wanted(request, 0, 0),
         |session| {
-            session.map_or(Some(0), |(index, _, resolved)| {
-                read_bytes(index, &resolved.key)
+            session.map_or(Some(0), |(ranked, _, resolved)| {
+                read_bytes(ranked.index, &resolved.key)
             })
         },
-        |session| session.map(|(index, _, resolved)| read_session(index, &resolved.key)),
+        |session| session.map(|(ranked, _, resolved)| read_session(ranked.index, &resolved.key)),
         |session, read| {
-            let (Some((_, conversation, resolved)), Some(read)) = (*session, read) else {
+            let (Some((ranked, conversation, resolved)), Some(read)) = (*session, read) else {
                 return SessionSearch::Unsearchable;
             };
             let searched = match read {
@@ -887,6 +909,7 @@ pub fn run_global_lexical_search_reporting(
             });
             SessionSearch::Searched {
                 resolved,
+                ranking_score: ranked.score,
                 hits,
                 retrieval_time,
                 copy_generation: searched.copy_generation,
@@ -908,6 +931,7 @@ pub fn run_global_lexical_search_reporting(
                 }
                 SessionSearch::Searched {
                     resolved,
+                    ranking_score,
                     hits: session_hits,
                     retrieval_time: session_retrieval_time,
                     copy_generation,
@@ -917,7 +941,10 @@ pub fn run_global_lexical_search_reporting(
                         copies_read.insert(resolved.reference.canonical(), generation);
                     }
                     if !session_hits.is_empty() {
-                        conversations_with_hits.insert(resolved.reference.canonical());
+                        ranked_with_hits.push(RankedConversation {
+                            conversation_ref: resolved.reference.canonical(),
+                            score: ranking_score,
+                        });
                     }
                     hits.extend(session_hits);
                 }
@@ -925,7 +952,7 @@ pub fn run_global_lexical_search_reporting(
             if places_taken >= places {
                 return ScanStep::Stop;
             }
-            match sessions_still_wanted(request, hits.len(), conversations_with_hits.len()) {
+            match sessions_still_wanted(request, hits.len(), ranked_with_hits.len()) {
                 0 => ScanStep::Stop,
                 more_wanted => ScanStep::Continue { more_wanted },
             }
@@ -936,7 +963,8 @@ pub fn run_global_lexical_search_reporting(
         reads.add_retrieval_time(retrieval_time);
     }
     sort_output_hits(&mut hits);
-    let (hits, groups) = finalize_global_hits(hits, request);
+    let (hits, groups) =
+        finalize_global_hits(hits, request, GroupOrder::Ranking(&ranked_with_hits));
 
     Ok(LexicalSearchRun {
         output: AgentSearchOutput {
@@ -949,7 +977,7 @@ pub fn run_global_lexical_search_reporting(
             flat: request.flat,
             budget: request.budget,
             coverage: Some(SessionCoverage {
-                matched: ranked_indices.len(),
+                matched: ranked.len(),
                 offset: request.session_offset,
                 searched,
                 failed,
@@ -958,6 +986,10 @@ pub fn run_global_lexical_search_reporting(
         failed_reads,
         no_longer_cached,
         copies_read,
+        session_order: ranked_with_hits
+            .into_iter()
+            .map(|session| session.conversation_ref)
+            .collect(),
     })
 }
 
@@ -999,6 +1031,8 @@ enum SessionSearch<'a> {
     NoLongerCached { resolved: &'a ResolvedConversation },
     Searched {
         resolved: &'a ResolvedConversation,
+        /// The session's score in the session ranking.
+        ranking_score: f64,
         hits: Vec<AgentOutputHit>,
         retrieval_time: std::time::Duration,
         /// As [`SearchedTranscript::copy_generation`].
@@ -1028,7 +1062,7 @@ pub fn run_global_semantic_search(
     sort_output_hits(&mut hits);
     deduplicate_hits_by_identity(&mut hits);
     apply_semantic_conversation_order(&mut hits, &semantic_order);
-    let (hits, groups) = finalize_global_hits(hits, request);
+    let (hits, groups) = finalize_global_hits(hits, request, GroupOrder::FirstHitScore);
     AgentSearchOutput {
         protocol: AgentProtocolKind::Search,
         target: None,
@@ -1042,9 +1076,12 @@ pub fn run_global_semantic_search(
     }
 }
 
+/// Fuses the hits of `lexical`, whose sessions with hits rank in
+/// `lexical_order`, with the semantic hits of `inputs`.
 pub fn run_global_hybrid_search(
     request: &AgentSearchRequest,
     lexical: AgentSearchOutput,
+    lexical_order: &[String],
     semantic: &RankedHits,
     inputs: &[AgentConversationInput<'_>],
 ) -> AgentSearchOutput {
@@ -1060,13 +1097,8 @@ pub fn run_global_hybrid_search(
     semantic_hits.retain(|hit| semantic_conversations.contains(&hit.conversation_ref));
     sort_output_hits(&mut semantic_hits);
     deduplicate_hits_by_identity(&mut semantic_hits);
-    let hits = hybrid_hits_with_semantic_order(
-        lexical.hits,
-        semantic_hits,
-        &semantic_order,
-        candidate_depth,
-    );
-    let (hits, groups) = finalize_global_hits(hits, request);
+    let hits = hybrid_hits_with_orders(lexical.hits, lexical_order, semantic_hits, &semantic_order);
+    let (hits, groups) = finalize_global_hits(hits, request, GroupOrder::FirstHitScore);
     AgentSearchOutput {
         protocol: AgentProtocolKind::Search,
         target: None,
@@ -1332,9 +1364,19 @@ fn apply_semantic_conversation_order(hits: &mut [AgentOutputHit], order: &[Strin
     }
 }
 
+/// The order of a grouped search's conversations.
+#[derive(Clone, Copy)]
+enum GroupOrder<'a> {
+    /// By the score of each conversation's first hit, highest first.
+    FirstHitScore,
+    /// The session ranking's order, each conversation scored as it ranks.
+    Ranking(&'a [RankedConversation]),
+}
+
 fn finalize_global_hits(
     mut hits: Vec<AgentOutputHit>,
     request: &AgentSearchRequest,
+    order: GroupOrder<'_>,
 ) -> (Vec<AgentOutputHit>, Vec<AgentConversationGroup>) {
     if request.flat {
         sort_output_hits(&mut hits);
@@ -1348,6 +1390,7 @@ fn finalize_global_hits(
         request.top,
         request.hits_per_conversation,
         request.all_hits,
+        order,
     );
     let output_hits = flatten_groups(&groups, request.top);
     (output_hits, groups)
@@ -1373,6 +1416,7 @@ fn build_conversation_groups(
     top: usize,
     hits_per_conversation: usize,
     all_hits: bool,
+    order: GroupOrder<'_>,
 ) -> Vec<AgentConversationGroup> {
     let mut by_ref = Vec::<AgentConversationGroup>::new();
     for hit in hits {
@@ -1407,14 +1451,33 @@ fn build_conversation_groups(
             .unwrap_or(group.score);
     }
     by_ref.retain(|group| !group.hits.is_empty());
-    by_ref.sort_by(|a, b| {
-        b.score
-            .partial_cmp(&a.score)
-            .unwrap_or(Ordering::Equal)
-            .then_with(|| a.conversation_ref.cmp(&b.conversation_ref))
-    });
-    by_ref.truncate(top);
-    by_ref
+    let mut ordered = match order {
+        GroupOrder::FirstHitScore => {
+            by_ref.sort_by(|a, b| {
+                b.score
+                    .partial_cmp(&a.score)
+                    .unwrap_or(Ordering::Equal)
+                    .then_with(|| a.conversation_ref.cmp(&b.conversation_ref))
+            });
+            by_ref
+        }
+        GroupOrder::Ranking(ranked) => {
+            let mut groups = by_ref
+                .into_iter()
+                .map(|group| (group.conversation_ref.clone(), group))
+                .collect::<HashMap<_, _>>();
+            ranked
+                .iter()
+                .filter_map(|session| {
+                    let mut group = groups.remove(&session.conversation_ref)?;
+                    group.score = session.score;
+                    Some(group)
+                })
+                .collect()
+        }
+    };
+    ordered.truncate(top);
+    ordered
 }
 
 fn push_group_hit(
@@ -1521,29 +1584,42 @@ fn hybrid_hits(
     semantic_hits: Vec<AgentOutputHit>,
     limit: usize,
 ) -> Vec<AgentOutputHit> {
-    let semantic_order = semantic_hits
-        .iter()
-        .map(|hit| hit.conversation_ref.clone())
-        .collect::<Vec<_>>();
+    let order_of = |hits: &[AgentOutputHit]| {
+        hits.iter()
+            .map(|hit| hit.conversation_ref.clone())
+            .collect::<Vec<_>>()
+    };
+    let lexical_order = order_of(&lexical_hits);
+    let semantic_order = order_of(&semantic_hits);
     let mut hits =
-        hybrid_hits_with_semantic_order(lexical_hits, semantic_hits, &semantic_order, limit);
+        hybrid_hits_with_orders(lexical_hits, &lexical_order, semantic_hits, &semantic_order);
     hits.truncate(limit);
     hits
 }
 
-fn hybrid_hits_with_semantic_order(
+/// `lexical_hits` and `semantic_hits` fused by their conversations' places
+/// in `lexical_order` and `semantic_order`. A conversation's lexical rank is
+/// its place among those of `lexical_order` with hits in `lexical_hits`.
+fn hybrid_hits_with_orders(
     lexical_hits: Vec<AgentOutputHit>,
+    lexical_order: &[String],
     semantic_hits: Vec<AgentOutputHit>,
     semantic_order: &[String],
-    _limit: usize,
 ) -> Vec<AgentOutputHit> {
     let mut conversation_ranks = std::collections::HashMap::<String, ConversationRanks>::new();
+    let with_lexical_hits = lexical_hits
+        .iter()
+        .map(|hit| hit.conversation_ref.as_str())
+        .collect::<std::collections::HashSet<_>>();
     let mut seen = std::collections::HashSet::new();
-    for hit in &lexical_hits {
-        if seen.insert(hit.conversation_ref.clone()) {
+    for reference in lexical_order
+        .iter()
+        .filter(|reference| with_lexical_hits.contains(reference.as_str()))
+    {
+        if seen.insert(reference.clone()) {
             let rank = seen.len();
             conversation_ranks
-                .entry(hit.conversation_ref.clone())
+                .entry(reference.clone())
                 .or_default()
                 .lexical = Some(rank);
         }
@@ -2069,7 +2145,13 @@ mod tests {
                             &transcript,
                             &[],
                         );
-                        run_global_hybrid_search(&global, lexical, &ranked, &inputs)
+                        run_global_hybrid_search(
+                            &global,
+                            lexical,
+                            &[resolved.reference.canonical()],
+                            &ranked,
+                            &inputs,
+                        )
                     };
                     let expected_score =
                         rrf_score((mode == SearchMode::Hybrid).then_some(1), Some(1));
@@ -2192,6 +2274,7 @@ mod tests {
                     1,
                     limit,
                     all_hits,
+                    GroupOrder::FirstHitScore,
                 );
                 let output = AgentSearchOutput {
                     protocol: AgentProtocolKind::Search,
@@ -2761,6 +2844,7 @@ mod tests {
             10,
             2,
             false,
+            GroupOrder::FirstHitScore,
         )
         .pop()
         .unwrap();
@@ -2795,6 +2879,7 @@ mod tests {
             10,
             2,
             false,
+            GroupOrder::FirstHitScore,
         )
         .pop()
         .unwrap();
@@ -2829,7 +2914,13 @@ mod tests {
             )),
         };
 
-        let groups = build_conversation_groups(vec![hit(1), hit(2)], 10, 10, false);
+        let groups = build_conversation_groups(
+            vec![hit(1), hit(2)],
+            10,
+            10,
+            false,
+            GroupOrder::FirstHitScore,
+        );
 
         assert_eq!(groups[0].hits.len(), 2);
         assert_eq!(groups[0].hits[0].hit_range, MessageRange::single(1));
@@ -2847,8 +2938,11 @@ mod tests {
             MessageRange::single(1),
         );
 
-        let deduped = build_conversation_groups(vec![hit.clone(), hit.clone()], 10, 10, false);
-        let all = build_conversation_groups(vec![hit.clone(), hit], 10, 10, true);
+        let groups = |hits, all_hits| {
+            build_conversation_groups(hits, 10, 10, all_hits, GroupOrder::FirstHitScore)
+        };
+        let deduped = groups(vec![hit.clone(), hit.clone()], false);
+        let all = groups(vec![hit.clone(), hit], true);
 
         assert_eq!(deduped[0].hits.len(), 1);
         assert_eq!(all[0].hits.len(), 2);
@@ -2936,6 +3030,7 @@ mod tests {
             2,
             2,
             false,
+            GroupOrder::FirstHitScore,
         );
 
         assert_eq!(groups[0].conversation_ref, "ch_b");
@@ -3565,16 +3660,19 @@ mod tests {
             let top = ranked_semantic_corpus(ChunkHits::TopConversations(
                 modality_candidate_depth(&request),
             ));
+            let lexical_order = [0, 59].map(|index| inputs[index].resolved.reference.canonical());
             assert_eq!(
                 format_agent_output(&run_global_hybrid_search(
                     &request,
                     lexical(&inputs),
+                    &lexical_order,
                     &top,
                     &inputs
                 )),
                 format_agent_output(&run_global_hybrid_search(
                     &request,
                     lexical(&inputs),
+                    &lexical_order,
                     &every_chunk,
                     &inputs
                 )),
@@ -3767,7 +3865,9 @@ mod tests {
     #[test]
     fn failed_read_and_session_no_longer_cached_are_reported_apart_and_count_as_failed() {
         let (conversations, keys) = numbered_sessions(60);
-        let ranked = (0..60).collect::<Vec<_>>();
+        let ranked = (0..60)
+            .map(|index| RankedSession { index, score: 1.0 })
+            .collect::<Vec<_>>();
         let request = global_request("needle", SearchMode::Lexical, 3, false);
         let unreadable = conversations[1].path.clone();
         let no_longer_cached = conversations[2].path.clone();
@@ -3962,8 +4062,18 @@ mod tests {
             |_| Ok(needle_transcript()),
         )
         .unwrap();
+        let lexical_order = crate::agent::refs::resolved_conversations_for_keys(&keys)
+            .iter()
+            .map(|resolved| resolved.reference.canonical())
+            .collect::<Vec<_>>();
 
-        let output = run_global_hybrid_search(&request, lexical, &ranked_hits(Vec::new()), &[]);
+        let output = run_global_hybrid_search(
+            &request,
+            lexical,
+            &lexical_order,
+            &ranked_hits(Vec::new()),
+            &[],
+        );
         let rendered = format_agent_output(&output);
 
         assert!(
@@ -4189,6 +4299,7 @@ mod tests {
         let output = run_global_hybrid_search(
             &request,
             lexical,
+            &[inputs[0].resolved.reference.canonical()],
             &ranked_hits(vec![semantic_hit(
                 1,
                 MessageRange::single(4),
@@ -4266,7 +4377,8 @@ mod tests {
                 )
             })
             .collect();
-        let (hits, groups) = finalize_global_hits(candidate_hits, &request);
+        let (hits, groups) =
+            finalize_global_hits(candidate_hits, &request, GroupOrder::FirstHitScore);
         let rendered = format_agent_output(&AgentSearchOutput {
             protocol: AgentProtocolKind::Search,
             target: None,

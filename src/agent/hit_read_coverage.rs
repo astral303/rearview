@@ -22,6 +22,7 @@ use crate::agent::search::{
 use crate::agent::service::{
     ScopedSessions, lexically_rank_scoped, read_hit_messages, retrieval_terms,
 };
+use crate::agent::test_support::ranked_indices;
 use crate::agent::time_span::TimeSpan;
 use crate::agent::transcript::AgentTranscript;
 use crate::clock::{Clock, TestClock};
@@ -143,7 +144,11 @@ fn literal_ending_in_space_selects_message_whose_text_ends_in_it() {
         &TestClock::default(),
     )
     .unwrap();
-    assert_eq!(ranking.ranked, [0], "the second message ranks the session");
+    assert_eq!(
+        ranked_indices(&ranking),
+        [0],
+        "the second message ranks the session"
+    );
     assert_eq!(
         ranking.hit_messages.of(0).unwrap().ordinals,
         [1, 2],

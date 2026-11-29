@@ -12,19 +12,102 @@ use super::hit_messages::{MessageTerms, RetrievalTerms};
 use crate::search::byte_search::{AsciiCaselessFinder, DOTTED_CAPITAL_I, KELVIN_SIGN};
 use crate::search::literal::Literal;
 use crate::text_match::{contains_cjk, is_word_separator};
+use std::ops::Range;
 
 /// The most prefix matches a word counts in a session's body.
 pub(super) const PREFIX_LIMIT: usize = 10;
+/// The most texts a literal counts in a query without words, where it scores
+/// as a word does.
+pub(super) const LITERAL_TEXT_LIMIT: usize = PREFIX_LIMIT;
 /// The most adjacent pairs a session's body counts.
 pub(super) const ADJACENCY_LIMIT: usize = 3;
 
 /// The query's matches in a session's body, summed over its texts.
+#[derive(Clone)]
 pub(super) struct Counts {
     pub(super) contains: Vec<bool>,
     pub(super) prefixes: Vec<usize>,
     pub(super) adjacency: usize,
-    pub(super) literals: Vec<bool>,
+    /// The number of texts containing each literal, up to `literal_limit`.
+    pub(super) literals: Vec<usize>,
     pub(super) has_text: bool,
+    /// [`LITERAL_TEXT_LIMIT`] in a query without words; 1 in a query with
+    /// words, where a literal filters.
+    literal_limit: usize,
+}
+
+impl Counts {
+    /// Resets every count to not found, keeping the lengths.
+    pub(super) fn clear(&mut self) {
+        self.contains.fill(false);
+        self.prefixes.fill(0);
+        self.adjacency = 0;
+        self.literals.fill(0);
+        self.has_text = false;
+    }
+
+    /// True when the counted text contains each word at a word start and
+    /// each literal, and the query has a word or a literal.
+    pub(super) fn contains_every_term(&self) -> bool {
+        (!self.prefixes.is_empty() || !self.literals.is_empty())
+            && self.prefixes.iter().all(|count| *count > 0)
+            && self.contains_every_literal()
+    }
+
+    /// True when the counted texts contain each literal.
+    pub(super) fn contains_every_literal(&self) -> bool {
+        self.literals.iter().all(|texts| *texts > 0)
+    }
+
+    /// Adds `other`, the counts of other texts of the same session, as
+    /// counting those texts after these would.
+    pub(super) fn add(&mut self, other: &Counts) {
+        for (found, other) in self.contains.iter_mut().zip(&other.contains) {
+            *found |= *other;
+        }
+        for (count, other) in self.prefixes.iter_mut().zip(&other.prefixes) {
+            *count = (*count + other).min(PREFIX_LIMIT);
+        }
+        self.adjacency = (self.adjacency + other.adjacency).min(ADJACENCY_LIMIT);
+        for (texts, other) in self.literals.iter_mut().zip(&other.literals) {
+            *texts = (*texts + other).min(self.literal_limit);
+        }
+        self.has_text |= other.has_text;
+    }
+}
+
+/// A search text, or a part of one, with whether its words follow the exact
+/// path.
+#[derive(Clone, Copy)]
+pub(super) struct SearchedText<'t> {
+    text: &'t str,
+    /// True when the text can contain a character outside ASCII that
+    /// lowercases to ASCII: the byte search cannot see its words.
+    words_need_exact_path: bool,
+}
+
+impl<'t> SearchedText<'t> {
+    pub(super) fn new(text: &'t str) -> Self {
+        Self::known(text, holds_character_lowercasing_to_ascii(text))
+    }
+
+    /// `text`, whose [`holds_character_lowercasing_to_ascii`] is
+    /// `words_need_exact_path`.
+    pub(super) fn known(text: &'t str, words_need_exact_path: bool) -> Self {
+        Self {
+            text,
+            words_need_exact_path,
+        }
+    }
+
+    /// The bytes `range` of the text. They follow the exact path when the
+    /// text does. The exact path and the byte search count a part alike.
+    fn part(self, range: Range<usize>) -> Self {
+        Self {
+            text: &self.text[range],
+            ..self
+        }
+    }
 }
 
 /// The query's words, adjacent pairs and literals, with their byte searches
@@ -33,16 +116,74 @@ pub(super) struct RawQuery<'q> {
     words: Vec<Pattern>,
     pairs: Vec<Pattern>,
     literals: &'q [Literal],
+    /// [`Counts::literal_limit`].
+    literal_limit: usize,
+    line_anchor: LineAnchor,
+}
+
+/// The term the line check searches a text for: it counts only the lines
+/// containing the term, because a line containing every term contains it.
+enum LineAnchor {
+    /// The longest ASCII word, by its index. A text following the exact path
+    /// has every line checked.
+    Word(usize),
+    /// The first literal, for a query without an ASCII word.
+    FirstLiteral,
+    /// Every line is checked.
+    EveryLine,
+}
+
+impl LineAnchor {
+    fn of(words: &[Pattern], literals: &[Literal]) -> Self {
+        let longest_ascii_word = words
+            .iter()
+            .enumerate()
+            .filter(|(_, word)| matches!(word.ascii, Some(AsciiForm::Word(_))))
+            .max_by_key(|(_, word)| word.chars.len());
+        match longest_ascii_word {
+            Some((index, _)) => Self::Word(index),
+            None if !literals.is_empty() => Self::FirstLiteral,
+            None => Self::EveryLine,
+        }
+    }
 }
 
 impl<'q> RawQuery<'q> {
     /// `words` are normalised query words; each of `pairs` is two of them
     /// joined by a space.
     pub(super) fn new(words: &[&str], pairs: &[String], literals: &'q [Literal]) -> Self {
+        let words = words
+            .iter()
+            .map(|word| Pattern::word(word))
+            .collect::<Vec<_>>();
         Self {
-            words: words.iter().map(|word| Pattern::word(word)).collect(),
+            line_anchor: LineAnchor::of(&words, literals),
             pairs: pairs.iter().map(|pair| Pattern::pair(pair)).collect(),
             literals,
+            literal_limit: if words.is_empty() {
+                LITERAL_TEXT_LIMIT
+            } else {
+                1
+            },
+            words,
+        }
+    }
+
+    /// The first byte at or after `from` of a line of `text` that can contain
+    /// every term: where the line anchor next occurs, or `from` when every
+    /// line is checked.
+    fn line_candidate(&self, text: SearchedText<'_>, from: usize) -> Option<usize> {
+        match self.line_anchor {
+            LineAnchor::Word(index) if !text.words_need_exact_path => {
+                match &self.words[index].ascii {
+                    Some(AsciiForm::Word(finder)) => finder.find(text.text.as_bytes(), from),
+                    _ => Some(from),
+                }
+            }
+            LineAnchor::FirstLiteral => self.literals[0]
+                .first_match_start(&text.text[from..])
+                .map(|start| from + start),
+            LineAnchor::Word(_) | LineAnchor::EveryLine => Some(from),
         }
     }
 
@@ -72,6 +213,8 @@ impl<'q> RawQuery<'q> {
             query: self,
             word_states: self.words.iter().map(PatternState::new).collect(),
             pair_states: self.pairs.iter().map(PatternState::new).collect(),
+            prefixes_before: Vec::with_capacity(self.words.len()),
+            literals_before: Vec::with_capacity(self.literals.len()),
         }
     }
 }
@@ -82,6 +225,10 @@ pub(super) struct RawMatcher<'a> {
     query: &'a RawQuery<'a>,
     word_states: Vec<PatternState>,
     pair_states: Vec<PatternState>,
+    /// Each word's and each literal's count before the text
+    /// [`Self::count_and_find_every_term`] counted last.
+    prefixes_before: Vec<usize>,
+    literals_before: Vec<usize>,
 }
 
 impl RawMatcher<'_> {
@@ -90,8 +237,9 @@ impl RawMatcher<'_> {
             contains: vec![false; self.query.words.len()],
             prefixes: vec![0; self.query.words.len()],
             adjacency: 0,
-            literals: vec![false; self.query.literals.len()],
+            literals: vec![0; self.query.literals.len()],
             has_text: false,
+            literal_limit: self.query.literal_limit,
         }
     }
 
@@ -113,12 +261,111 @@ impl RawMatcher<'_> {
                 .iter()
                 .zip(&counts.literals)
                 .map(|(literal, &in_trimmed_text)| {
-                    in_trimmed_text || (has_edge_whitespace(literal) && literal.matches(text))
+                    in_trimmed_text > 0 || (has_edge_whitespace(literal) && literal.matches(text))
                 });
         MessageTerms {
             words: MessageTerms::bits(words),
             literals: MessageTerms::bits(literals),
         }
+    }
+
+    /// True when a line of `text` contains every term of the query
+    /// ([`Counts::contains_every_term`] of the line's own counts). `line_at`
+    /// gives the byte range of the line containing a byte. Counts only the
+    /// lines containing the query's line anchor, when it has one. `scratch`
+    /// receives each counted line's counts.
+    pub(super) fn has_line_with_every_term(
+        &mut self,
+        text: SearchedText<'_>,
+        line_at: impl Fn(usize) -> Range<usize>,
+        scratch: &mut Counts,
+    ) -> bool {
+        let query = self.query;
+        let mut from = 0;
+        while from <= text.text.len() {
+            let Some(candidate) = query.line_candidate(text, from) else {
+                return false;
+            };
+            let line = line_at(candidate);
+            scratch.clear();
+            self.count_searched(text.part(line.clone()), scratch);
+            if scratch.contains_every_term() {
+                return true;
+            }
+            from = line.end + 1;
+        }
+        false
+    }
+
+    /// Adds `text` to `counts` as [`Self::count`] does. Returns true when
+    /// `text` alone contains every term of the query
+    /// ([`Counts::contains_every_term`] of its own counts). A term at its
+    /// limit in `counts` is not counted: `text` is searched for it once,
+    /// after the counted terms, and only while no term is missing. `scratch`
+    /// receives `text`'s own counts when such a word follows the exact path.
+    pub(super) fn count_and_find_every_term(
+        &mut self,
+        text: SearchedText<'_>,
+        counts: &mut Counts,
+        scratch: &mut Counts,
+    ) -> bool {
+        self.prefixes_before.clone_from(&counts.prefixes);
+        self.literals_before.clone_from(&counts.literals);
+        if !self.is_complete(counts) {
+            self.count_searched(text, counts);
+        }
+        if self.prefixes_before.is_empty() && self.literals_before.is_empty() {
+            return false;
+        }
+        let lacks_counted_term = |before: &[usize], after: &[usize], limit: usize| {
+            before
+                .iter()
+                .zip(after)
+                .any(|(before, after)| *before < limit && after == before)
+        };
+        if lacks_counted_term(&self.prefixes_before, &counts.prefixes, PREFIX_LIMIT)
+            || lacks_counted_term(
+                &self.literals_before,
+                &counts.literals,
+                counts.literal_limit,
+            )
+        {
+            return false;
+        }
+        self.contains_terms_at_limit(text, counts.literal_limit, scratch)
+    }
+
+    /// True when `text` contains each term whose count before it was at its
+    /// limit.
+    fn contains_terms_at_limit(
+        &mut self,
+        text: SearchedText<'_>,
+        literal_limit: usize,
+        scratch: &mut Counts,
+    ) -> bool {
+        let query = self.query;
+        for (index, word) in query.words.iter().enumerate() {
+            if self.prefixes_before[index] < PREFIX_LIMIT {
+                continue;
+            }
+            match &word.ascii {
+                Some(AsciiForm::Word(finder)) if !text.words_need_exact_path => {
+                    if !starts_a_word_in(text.text, finder) {
+                        return false;
+                    }
+                }
+                _ => {
+                    scratch.clear();
+                    self.count_searched(text, scratch);
+                    return scratch.contains_every_term();
+                }
+            }
+        }
+        query
+            .literals
+            .iter()
+            .zip(&self.literals_before)
+            .all(|(literal, before)| *before < literal_limit || literal.matches(text.text.trim()))
     }
 
     /// True once more text cannot change `counts`.
@@ -127,12 +374,24 @@ impl RawMatcher<'_> {
             && counts.contains.iter().all(|found| *found)
             && counts.prefixes.iter().all(|count| *count == PREFIX_LIMIT)
             && (self.query.pairs.is_empty() || counts.adjacency == ADJACENCY_LIMIT)
-            && counts.literals.iter().all(|found| *found)
+            && counts
+                .literals
+                .iter()
+                .all(|texts| *texts == counts.literal_limit)
     }
 
-    /// Adds what `text` holds of the query to `counts`.
+    /// Adds what `text` holds of the query to `counts`: one more text for
+    /// each literal it contains.
     pub(super) fn count(&mut self, text: &str, counts: &mut Counts) {
-        let words_need_exact_path = holds_character_lowercasing_to_ascii(text);
+        self.count_searched(SearchedText::new(text), counts);
+    }
+
+    /// [`Self::count`] of a text whose need of the exact path is known.
+    pub(super) fn count_searched(&mut self, text: SearchedText<'_>, counts: &mut Counts) {
+        let SearchedText {
+            text,
+            words_need_exact_path,
+        } = text;
         let mut needs_exact_path = false;
         for (index, word) in self.query.words.iter().enumerate() {
             let state = &mut self.word_states[index];
@@ -169,8 +428,8 @@ impl RawMatcher<'_> {
             }
         }
         for (index, literal) in self.query.literals.iter().enumerate() {
-            if !counts.literals[index] {
-                counts.literals[index] = literal.matches(text.trim());
+            if counts.literals[index] < counts.literal_limit && literal.matches(text.trim()) {
+                counts.literals[index] += 1;
             }
         }
         counts.has_text |= !text.trim().is_empty();
@@ -371,7 +630,7 @@ fn has_edge_whitespace(literal: &Literal) -> bool {
 
 /// True when `text` holds a character outside ASCII that lowercases to
 /// ASCII: the byte search cannot see its words.
-fn holds_character_lowercasing_to_ascii(text: &str) -> bool {
+pub(super) fn holds_character_lowercasing_to_ascii(text: &str) -> bool {
     let bytes = text.as_bytes();
     memchr::memchr2_iter(0xC4, 0xE2, bytes).any(|index| {
         bytes[index..].starts_with(DOTTED_CAPITAL_I.as_bytes())
@@ -414,6 +673,29 @@ fn count_word(text: &str, finder: &AsciiCaselessFinder, index: usize, counts: &m
         }
         from = start + finder.needle().len();
     }
+}
+
+/// The byte range of the line of `text` containing `byte`, each line ending
+/// at a line feed. A line feed ends the line before it.
+pub(super) fn line_around(text: &str, byte: usize) -> Range<usize> {
+    let bytes = text.as_bytes();
+    let start = memchr::memrchr(b'\n', &bytes[..byte]).map_or(0, |feed| feed + 1);
+    let end = memchr::memchr(b'\n', &bytes[byte..]).map_or(bytes.len(), |feed| byte + feed);
+    start..end
+}
+
+/// True when an occurrence of the lowercase ASCII word `finder` finds in
+/// `text` starts a word, among the occurrences [`count_word`] counts.
+fn starts_a_word_in(text: &str, finder: &AsciiCaselessFinder) -> bool {
+    let bytes = text.as_bytes();
+    let mut from = 0;
+    while let Some(start) = finder.find(bytes, from) {
+        if starts_word(text, start) {
+            return true;
+        }
+        from = start + finder.needle().len();
+    }
+    false
 }
 
 /// `adjacency` plus the occurrences in `text` of `first`, one space after

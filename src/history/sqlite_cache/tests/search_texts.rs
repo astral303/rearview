@@ -478,6 +478,133 @@ fn session_with_records(
     (copy, session)
 }
 
+/// Each agent's every-record session written to a cache stores the origin
+/// its calls' canonical tools give: a call's text its tool's, a result's text
+/// the tool of the call it answers, or output without one, and every other
+/// text said. The table names the origins each session stores.
+#[test]
+fn every_providers_calls_and_results_store_origin_of_their_tool() {
+    use crate::search::SearchOrigin::{self, Output, Ran, Read, Said, Wrote};
+    let expected: [(Source, &[SearchOrigin]); 7] = [
+        (Source::Claude, &[Wrote, Said, Ran, Output, Read]),
+        (Source::Codex, &[Wrote, Said, Ran, Output, Read]),
+        (Source::OpenCode, &[Wrote, Said, Ran, Output, Read]),
+        (Source::Kimi, &[Wrote, Said, Ran, Output, Read]),
+        (Source::Grok, &[Wrote, Said, Ran, Output, Read]),
+        (Source::Pi, &[Wrote, Said, Ran, Output, Read]),
+        (Source::Omp, &[Wrote, Said, Ran, Output, Read]),
+    ];
+    let mut checked = Vec::new();
+    for session in every_record_sessions() {
+        let source = session.row.source;
+        let base = tempfile::tempdir().unwrap();
+        let cache = admitted_cache(base.path());
+        let storage = storage_of(source);
+        cache.admit_storage(storage).unwrap();
+        let (record, _) = parsed_record_and_row(source, &root_of(&session), &stub_of(&session, 1));
+        cache.write(&record).unwrap();
+        let parts = stored_search_parts(&cache);
+        let calls: HashMap<&str, crate::log_entry::Tool> = parts
+            .iter()
+            .filter(|part| part.kind == "call")
+            .filter_map(|part| Some((part.call_id.as_deref()?, part.tool?)))
+            .collect();
+        let mut stored = std::collections::BTreeSet::new();
+        for part in parts.iter().filter(|part| part.origin.is_some()) {
+            let origin = part.origin.unwrap();
+            stored.insert(origin.index());
+            let answered = part.call_id.as_deref().filter(|_| part.kind != "call");
+            let allowed = match (part.kind.as_str(), answered) {
+                ("call", _) => vec![SearchOrigin::of_call(part.tool.unwrap_or_default())],
+                (_, Some(call_id)) => {
+                    vec![SearchOrigin::of_result(calls.get(call_id).copied())]
+                }
+                ("derived", None) => parts
+                    .iter()
+                    .filter(|call| call.entry == part.entry && call.kind == "call")
+                    .map(|call| SearchOrigin::of_call(call.tool.unwrap_or_default()))
+                    .chain([Said])
+                    .collect(),
+                _ => vec![Said],
+            };
+            assert!(
+                allowed.contains(&origin),
+                "{}: a {} part {:?} stores {origin:?}, one of {allowed:?}",
+                source.label(),
+                part.kind,
+                part.text
+            );
+        }
+        for call in parts.iter().filter(|part| part.kind == "call") {
+            let origin = SearchOrigin::of_call(call.tool.unwrap_or_default());
+            assert!(
+                parts
+                    .iter()
+                    .any(|part| part.entry == call.entry && part.origin == Some(origin)),
+                "{}: the entry of the call {:?} stores a text of its origin {origin:?}",
+                source.label(),
+                call.call_id
+            );
+        }
+        let (_, origins) = expected
+            .iter()
+            .find(|(expected, _)| *expected == source)
+            .unwrap();
+        assert_eq!(
+            stored.into_iter().collect::<Vec<_>>(),
+            origins
+                .iter()
+                .map(|origin| origin.index())
+                .collect::<Vec<_>>(),
+            "{}: the session stores texts of these origins",
+            source.label()
+        );
+        checked.push(source);
+    }
+    assert_eq!(
+        checked.len(),
+        expected.len(),
+        "every agent's session is checked"
+    );
+}
+
+/// One stored part, as [`every_providers_calls_and_results_store_origin_of_their_tool`]
+/// reads it.
+struct StoredSearchPart {
+    entry: Option<i64>,
+    kind: String,
+    call_id: Option<String>,
+    tool: Option<crate::log_entry::Tool>,
+    origin: Option<crate::search::SearchOrigin>,
+    text: Option<String>,
+}
+
+/// Every part `cache` stores, with the origin of each searched one.
+fn stored_search_parts(cache: &SqliteCache) -> Vec<StoredSearchPart> {
+    cache
+        .connection
+        .prepare(
+            "SELECT entry, kind, call_id, tool, \
+             CASE WHEN search_field IS NOT NULL THEN search_origin END, text FROM parts",
+        )
+        .unwrap()
+        .query_map([], |row| {
+            Ok(StoredSearchPart {
+                entry: row.get(0)?,
+                kind: row.get(1)?,
+                call_id: row.get(2)?,
+                tool: row
+                    .get::<_, Option<String>>(3)?
+                    .and_then(|tool| serde_json::from_value(serde_json::Value::String(tool)).ok()),
+                origin: row.get(4)?,
+                text: row.get(5)?,
+            })
+        })
+        .unwrap()
+        .collect::<rusqlite::Result<_>>()
+        .unwrap()
+}
+
 /// The session's title and summary are not among these texts: search reads
 /// them from the session row as the agent wrote them, and agents don't write
 /// a terminal code into one.
