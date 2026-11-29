@@ -36,6 +36,17 @@ impl SearchOrigin {
         }
     }
 
+    /// The origin's name, as `--debug-search` prints it.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Wrote => "wrote",
+            Self::Said => "said",
+            Self::Ran => "ran",
+            Self::Output => "output",
+            Self::Read => "read",
+        }
+    }
+
     /// The origin's position in [`Self::ALL`].
     pub fn index(self) -> usize {
         self as usize

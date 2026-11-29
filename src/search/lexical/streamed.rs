@@ -479,7 +479,8 @@ fn scored(fields: Vec<FieldDebug>, time: DateTime<Local>, now: DateTime<Local>) 
 /// The body field of a session whose body's counts are `counts`: the sum
 /// over origins of each origin's term and pair score by its weight, and the
 /// line bonus by its line's origin. `term_counts` gives an origin's count of
-/// each of `terms`. Each term's count and score add up its origins'.
+/// each of `terms`. Each term's count and score add up its origins'; each
+/// origin's score is also kept apart.
 fn body_field(
     terms: &[&str],
     counts: &OriginCounts,
@@ -489,25 +490,45 @@ fn body_field(
         .iter()
         .map(|term| ((*term).to_owned(), 0, 0.0))
         .collect::<Vec<_>>();
+    let line = counts.best_line_origin.map(|origin| {
+        let bonus = WEIGHT_BODY * origin.weight() * line_bonus(terms.len());
+        (origin, bonus)
+    });
     let mut adjacency_score = 0.0;
+    let mut origins = Vec::with_capacity(SearchOrigin::ALL.len());
     for origin in SearchOrigin::ALL {
         let of_origin = counts.of(origin);
         let weight = WEIGHT_BODY * origin.weight();
-        for ((_, count, score), &found) in term_details.iter_mut().zip(term_counts(of_origin)) {
+        let word_details = terms
+            .iter()
+            .zip(term_counts(of_origin))
+            .map(|(term, &count)| ((*term).to_owned(), count, count_score(count)))
+            .collect::<Vec<_>>();
+        for ((_, count, score), (_, found, ln_score)) in term_details.iter_mut().zip(&word_details)
+        {
             *count += found;
-            *score += weight * count_score(found);
+            *score += weight * ln_score;
         }
-        adjacency_score += weight * PAIR_SCORE * of_origin.adjacency as f64;
+        let origin_adjacency = weight * PAIR_SCORE * of_origin.adjacency as f64;
+        adjacency_score += origin_adjacency;
+        origins.push(OriginDebug {
+            origin,
+            tf_score: weight * word_details.iter().map(|(_, _, score)| score).sum::<f64>(),
+            adjacency_score: origin_adjacency,
+            line_bonus: line
+                .filter(|(line_origin, _)| *line_origin == origin)
+                .map_or(0.0, |(_, bonus)| bonus),
+            word_details,
+        });
     }
     FieldDebug {
         name: "body",
         weight: WEIGHT_BODY,
         tf_score: term_details.iter().map(|(_, _, score)| score).sum(),
         adjacency_score,
-        line_bonus: counts.best_line_origin.map_or(0.0, |origin| {
-            WEIGHT_BODY * origin.weight() * line_bonus(terms.len())
-        }),
+        line_bonus: line.map_or(0.0, |(_, bonus)| bonus),
         word_details: term_details,
+        origins,
     }
 }
 
@@ -549,6 +570,7 @@ fn field_score(
         adjacency_score: weight * PAIR_SCORE * adjacency as f64,
         line_bonus: 0.0,
         word_details,
+        origins: Vec::new(),
     }
 }
 

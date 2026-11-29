@@ -819,6 +819,29 @@ pub struct FieldDebug {
     /// tf_count, ln_score). For a cached session's body, the count summed
     /// over origins and the score weighted by each origin.
     pub word_details: Vec<(String, usize, f64)>,
+    /// A cached session's body score from the texts of each origin, in
+    /// [`SearchOrigin::ALL`] order; empty for any other field, and for the
+    /// body of a row outside the cache.
+    pub origins: Vec<OriginDebug>,
+}
+
+/// A body's score from the texts of one origin: its term and adjacency
+/// scores by the origin's weight, and the line bonus when a line of this
+/// origin earned it.
+pub struct OriginDebug {
+    pub origin: crate::search::SearchOrigin,
+    pub tf_score: f64,
+    pub adjacency_score: f64,
+    pub line_bonus: f64,
+    /// Per term, as [`FieldDebug::word_details`], before the weight.
+    pub word_details: Vec<(String, usize, f64)>,
+}
+
+impl OriginDebug {
+    /// True when a term or an adjacent pair was found in this origin's texts.
+    pub fn has_count(&self) -> bool {
+        self.adjacency_score > 0.0 || self.word_details.iter().any(|(_, count, _)| *count > 0)
+    }
 }
 
 /// Core scoring implementation used by both score_text and score_text_debug.
@@ -910,6 +933,7 @@ fn score_impl(
             adjacency_score: weighted_adj,
             line_bonus: 0.0,
             word_details,
+            origins: Vec::new(),
         });
     }
 
