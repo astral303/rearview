@@ -99,8 +99,8 @@ conversation project=pr_d1f3a41d6218050d uuid=session_0f000000-0000-4000-8000-00
 protocol agent-warning kind=malformed-transcript ref=ch_0b26e45343df detail=skipped%201%20malformed%20JSONL%20record%28s%29%20at%20lines%2014
 $ rearview agent within ch_0b26e45343df the --budget 400
 --- stdout
-protocol agent-within mode=lexical cut=tail chars=400 full=4327 policy=per-hit hits=11 tz=-04:00 warnings=1 warning-records=1 over-budget-lines=24
-query text=the hits=11
+protocol agent-within mode=lexical cut=tail chars=400 full=4704 policy=per-hit hits=12 tz=-04:00 warnings=1 warning-records=1 over-budget-lines=26
+query text=the hits=12
 continue within ref=ch_0b26e45343df action=narrow-query-or-increase-budget
 protocol agent-warning kind=malformed-transcript ref=ch_0b26e45343df detail=skipped%201%20malformed%20JSONL%20record%28s%29%20at%20lines%2014
 $ rearview agent within ch_0b26e45343df:m2..m6 answer
@@ -292,8 +292,8 @@ query text=Sentinel hits=0
 conversation project=pr_ff736763805b1bd0 uuid=omp_session_custom_id ref=ch_974c3840e189
 $ rearview agent within ch_974c3840e189 the --budget 400
 --- stdout
-protocol agent-within mode=lexical cut=tail chars=400 full=4166 policy=per-hit hits=12 tz=-05:00 over-budget-lines=25
-query text=the hits=12
+protocol agent-within mode=lexical cut=tail chars=400 full=4520 policy=per-hit hits=13 tz=-05:00 over-budget-lines=27
+query text=the hits=13
 conversation project=pr_ff736763805b1bd0 uuid=omp_session_custom_id ref=ch_974c3840e189
 continue within ref=ch_974c3840e189 action=narrow-query-or-increase-budget
 $ rearview agent within ch_974c3840e189:m2..m5 answer
@@ -357,8 +357,8 @@ query text=Sentinel hits=0
 conversation project=pr_bee3e188a306f039 uuid=ses_standard ref=ch_efbbec792ccc
 $ rearview agent within ch_efbbec792ccc the --budget 400
 --- stdout
-protocol agent-within mode=lexical cut=tail chars=400 full=3911 policy=per-hit hits=11 tz=-04:00 over-budget-lines=23
-query text=the hits=11
+protocol agent-within mode=lexical cut=tail chars=400 full=4278 policy=per-hit hits=12 tz=-04:00 over-budget-lines=25
+query text=the hits=12
 conversation project=pr_bee3e188a306f039 uuid=ses_standard ref=ch_efbbec792ccc
 continue within ref=ch_efbbec792ccc action=narrow-query-or-increase-budget
 $ rearview agent within ch_efbbec792ccc:m2..m5 answer
@@ -423,8 +423,8 @@ query text=Sentinel hits=0
 conversation project=pr_a9bea395f21dc494 uuid=01912345-6789-7abc-8def-0123456789ab ref=ch_f04d3718e406
 $ rearview agent within ch_f04d3718e406 the --budget 400
 --- stdout
-protocol agent-within mode=lexical cut=tail chars=400 full=2621 policy=per-hit hits=7 tz=-05:00 over-budget-lines=15
-query text=the hits=7
+protocol agent-within mode=lexical cut=tail chars=400 full=2990 policy=per-hit hits=8 tz=-05:00 over-budget-lines=17
+query text=the hits=8
 conversation project=pr_a9bea395f21dc494 uuid=01912345-6789-7abc-8def-0123456789ab ref=ch_f04d3718e406
 continue within ref=ch_f04d3718e406 action=narrow-query-or-increase-budget
 $ rearview agent within ch_f04d3718e406:m2..m5 answer
@@ -495,8 +495,8 @@ query text=Sentinel hits=0
 conversation project=pr_189d5258b8d193e6 uuid=019a0000-0000-7000-8000-000000000001 ref=ch_982349c13ee4
 $ rearview agent within ch_982349c13ee4 the --budget 400
 --- stdout
-protocol agent-within mode=lexical cut=tail chars=400 full=3804 policy=per-hit hits=10 tz=-05:00 over-budget-lines=21
-query text=the hits=10
+protocol agent-within mode=lexical cut=tail chars=400 full=4191 policy=per-hit hits=11 tz=-05:00 over-budget-lines=23
+query text=the hits=11
 conversation project=pr_189d5258b8d193e6 uuid=019a0000-0000-7000-8000-000000000001 ref=ch_982349c13ee4
 continue within ref=ch_982349c13ee4 action=narrow-query-or-increase-budget
 $ rearview agent within ch_982349c13ee4:m2..m6 answer

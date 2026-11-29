@@ -497,13 +497,7 @@ fn every_providers_calls_and_results_store_origin_of_their_tool() {
     let mut checked = Vec::new();
     for session in every_record_sessions() {
         let source = session.row.source;
-        let base = tempfile::tempdir().unwrap();
-        let cache = admitted_cache(base.path());
-        let storage = storage_of(source);
-        cache.admit_storage(storage).unwrap();
-        let (record, _) = parsed_record_and_row(source, &root_of(&session), &stub_of(&session, 1));
-        cache.write(&record).unwrap();
-        let parts = stored_search_parts(&cache);
+        let parts = stored_search_parts_of(&session);
         let calls: HashMap<&str, crate::log_entry::Tool> = parts
             .iter()
             .filter(|part| part.kind == "call")
@@ -568,8 +562,69 @@ fn every_providers_calls_and_results_store_origin_of_their_tool() {
     );
 }
 
-/// One stored part, as [`every_providers_calls_and_results_store_origin_of_their_tool`]
-/// reads it.
+/// For each agent with a write tool, the cache stores a write call's text
+/// with the content it wrote, under the origin `wrote`. Codex has no write
+/// tool.
+#[test]
+fn every_providers_write_call_stores_its_content_with_origin_wrote() {
+    use crate::search::SearchOrigin::Wrote;
+    let mut writing = Vec::new();
+    for session in every_record_sessions() {
+        let source = session.row.source;
+        let parts = stored_search_parts_of(&session);
+        let writes: Vec<&StoredSearchPart> = parts
+            .iter()
+            .filter(|part| part.kind == "call" && part.tool == Some(crate::log_entry::Tool::Write))
+            .collect();
+        for write in &writes {
+            let content_origins: Vec<_> = parts
+                .iter()
+                .filter(|part| part.entry == write.entry && part.origin.is_some())
+                .filter(|part| {
+                    part.text
+                        .as_deref()
+                        .is_some_and(|text| text.contains("WRITTEN_CONTENT_SENTINEL"))
+                })
+                .map(|part| part.origin)
+                .collect();
+            assert_eq!(
+                content_origins,
+                [Some(Wrote)],
+                "{}: the write call's entry stores the content it wrote once, with the origin `wrote`",
+                source.label()
+            );
+        }
+        if !writes.is_empty() {
+            writing.push(source);
+        }
+    }
+    assert_eq!(
+        writing,
+        [
+            Source::Claude,
+            Source::OpenCode,
+            Source::Kimi,
+            Source::Grok,
+            Source::Pi,
+            Source::Omp
+        ],
+        "every agent but Codex has a write call in its every-record session"
+    );
+}
+
+/// Every part a new cache stores for the parse of `session`.
+fn stored_search_parts_of(session: &AgentSession) -> Vec<StoredSearchPart> {
+    let source = session.row.source;
+    let base = tempfile::tempdir().unwrap();
+    let cache = admitted_cache(base.path());
+    let storage = storage_of(source);
+    cache.admit_storage(storage).unwrap();
+    let (record, _) = parsed_record_and_row(source, &root_of(session), &stub_of(session, 1));
+    cache.write(&record).unwrap();
+    stored_search_parts(&cache)
+}
+
+/// One stored part, as this module's origin tests read it.
 struct StoredSearchPart {
     entry: Option<i64>,
     kind: String,

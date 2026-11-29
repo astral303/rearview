@@ -475,6 +475,8 @@ pub(super) mod tests {
                         .in_summary_row("Ran 1 shell command"),
                     Marker::shown("edit diff", "EDIT_DIFF_SENTINEL")
                         .in_summary_row("Edited 1 file, called 1 tool"),
+                    Marker::shown("written file's content", "WRITTEN_CONTENT_SENTINEL")
+                        .in_summary_row("Wrote 1 file"),
                     Marker::shown("sub-agent task's prompt", "TASK_PROMPT_SENTINEL"),
                     Marker::shown("text beside an image in a result", "IMAGE_RESULT_SENTINEL"),
                     Marker::shown("image in a result", "[Image: image/png]"),

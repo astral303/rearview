@@ -240,6 +240,39 @@ fn reread_after_appended_messages_reads_their_texts_alone_and_holds_whole_reads_
     );
 }
 
+#[test]
+fn reread_after_appended_write_call_finds_the_content_it_wrote() {
+    let home = ClaudeHome::new();
+    let a = home.write("a", 5, &["write the notes"]);
+    let (_cache, environment) = caching_environment(&home);
+    let first = cached_rows(&home, &environment);
+    let mut texts = SearchTextsInMemory::default();
+    read_missing(&mut texts, &first);
+
+    append_reply_blocks(
+        &a,
+        6,
+        &[
+            serde_json::json!({"type": "tool_use", "id": "call_write", "name": "Write",
+            "input": {"file_path": "notes.md", "content": "# Notes\n\nquillwort grows in the marsh\n"}}),
+        ],
+    );
+    let appended = cached_rows(&home, &environment);
+    let held = reread(&mut texts, &appended, "a");
+
+    assert_eq!(
+        &**held.joined(),
+        &**whole_read(&appended, "a").joined(),
+        "the reread holds the whole read's texts"
+    );
+    assert!(
+        held.joined().contains("quillwort grows in the marsh"),
+        "the reread contains the written file's content: {}",
+        held.joined()
+    );
+    assert_eq!(found(&appended, &texts, "quillwort"), ["a"]);
+}
+
 /// Adds a turn duration record, outside every message, sent `minute` past
 /// noon, to the transcript at `path`.
 fn append_turn_duration(path: &std::path::Path, minute: u32) {

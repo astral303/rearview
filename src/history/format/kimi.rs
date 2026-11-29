@@ -1525,6 +1525,28 @@ mod tests {
         assert_eq!(tool_use("Read", json!({})), (Tool::Read, json!({})));
     }
 
+    #[test]
+    fn write_in_append_mode_shows_as_append() {
+        let header = |args: Value| {
+            let (tool, input) = tool_use("Write", args);
+            let header = crate::tool_format::tool_call_header("Write", tool, &input);
+            format!("{}{}", header.prefix, header.value)
+        };
+
+        assert_eq!(
+            header(json!({"path": "NOTES.md", "content": "more", "mode": "append"})),
+            "Append: NOTES.md"
+        );
+        assert_eq!(
+            header(json!({"path": "NOTES.md", "content": "all", "mode": "overwrite"})),
+            "Write: NOTES.md"
+        );
+        assert_eq!(
+            header(json!({"path": "NOTES.md", "content": "all"})),
+            "Write: NOTES.md"
+        );
+    }
+
     mod resumed_reads {
         use super::*;
         use crate::history::format::lines::record_splits;

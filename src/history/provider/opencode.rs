@@ -1222,6 +1222,8 @@ pub(super) mod tests {
                     Marker::shown("edit diff", "EDIT_DIFF_SENTINEL").in_summary_row(
                         "Edited 1 file, updated the task list 1 time, called 1 tool",
                     ),
+                    Marker::shown("written file's content", "WRITTEN_CONTENT_SENTINEL")
+                        .in_summary_row("Wrote 1 file"),
                     Marker::shown("todo list", "TODO_SENTINEL"),
                     Marker::shown("MCP call", "MCP_INPUT_SENTINEL"),
                 ],

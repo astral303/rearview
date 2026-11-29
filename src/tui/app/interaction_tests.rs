@@ -1952,6 +1952,39 @@ fn y_on_call_copies_its_header_full_input_and_result() {
 }
 
 #[test]
+fn y_on_write_call_copies_its_header_every_line_it_wrote_and_its_result() {
+    let content: String = (1..=12).map(|n| format!("line {n}\n")).collect();
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("write.jsonl");
+    let call = serde_json::json!({"type": "assistant", "timestamp": "2024-01-01T00:00:01Z",
+        "message": {"role": "assistant", "content": [{"type": "tool_use", "id": "toolu_1",
+            "name": "Write", "input": {"file_path": "notes.md", "content": content}}]}});
+    let lines = [
+        r#"{"type":"user","timestamp":"2024-01-01T00:00:00Z","message":{"role":"user","content":"intro"}}"#.to_owned(),
+        call.to_string(),
+        r#"{"type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_1","content":"File created successfully at: notes.md"}]}}"#.to_owned(),
+        r#"{"type":"user","timestamp":"2024-01-01T00:00:02Z","message":{"role":"user","content":"outro"}}"#.to_owned(),
+    ];
+    std::fs::write(&path, lines.join("\n") + "\n").unwrap();
+    let mut app = app_with_tool_conversation(path, ToolDisplayMode::Hidden);
+    app.set_clipboard_writer_for_test(record_copied_text);
+    press(&mut app, KeyCode::Char('J'));
+    press(&mut app, KeyCode::Right);
+    assert!(
+        !view_text(&app).contains("line 12"),
+        "the viewer shows the call truncated"
+    );
+
+    assert_eq!(
+        copied_by(&mut app, KeyCode::Char('y')),
+        [format!(
+            "Write: notes.md\n{}\n\nFile created successfully at: notes.md",
+            content.trim_end()
+        )]
+    );
+}
+
+#[test]
 fn y_with_no_call_focused_copies_message() {
     let dir = tempfile::tempdir().unwrap();
     let mut app = app_with_focused_tool_run(&dir);

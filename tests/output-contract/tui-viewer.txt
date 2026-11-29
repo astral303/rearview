@@ -424,7 +424,11 @@ Scheduled │ SCHEDULED_SENTINEL: check the build.
 
       You │ Write the release notes
 
-   Claude ┤ Write: /tmp/claude-every-record-fixture/RELEASE.md
+   Claude │ Write: /tmp/claude-every-record-fixture/RELEASE.md
+          │
+          │ # Release notes
+          │
+   ┌──────┘ WRITTEN_CONTENT_SENTINEL: the dated release steps
    ↓
    Result ┐ File created successfully at: /tmp/claude-every-record-fixture/RELEASE.md
 
@@ -517,7 +521,11 @@ Scheduled │ SCHEDULED_SENTINEL: check the build.
 
       You │ Write the release notes
 
-     Kimi ┤ Write: RELEASE.md
+     Kimi │ Write: RELEASE.md
+          │
+          │ # Release notes
+          │
+   ┌──────┘ WRITTEN_CONTENT_SENTINEL: the dated release steps
    ↓
    Result ┐ Wrote RELEASE.md
 
@@ -816,7 +824,11 @@ Scheduled │ SCHEDULED_SENTINEL: check the build.
 
       You │ Write the release notes
 
-      OMP ┤ write: RELEASE.md
+      OMP │ write: RELEASE.md
+          │
+          │ # Release notes
+          │
+   ┌──────┘ WRITTEN_CONTENT_SENTINEL: the dated release steps
    ↓
    Result ┐ Wrote RELEASE.md
 
@@ -891,7 +903,11 @@ Scheduled │ SCHEDULED_SENTINEL: check the build.
 
  OpenCode │ Writing the release notes.
 
- OpenCode ┤ write: /tmp/opencode-project/RELEASE.md
+ OpenCode │ write: /tmp/opencode-project/RELEASE.md
+          │
+          │ # Release notes
+          │
+   ┌──────┘ WRITTEN_CONTENT_SENTINEL: the dated release steps
    ↓
    Result ┐ Wrote file successfully.
 
@@ -948,7 +964,11 @@ Scheduled │ SCHEDULED_SENTINEL: check the build.
 
        Pi │ The release steps are dated.
 
-       Pi ┤ write: RELEASE.md
+       Pi │ write: RELEASE.md
+          │
+          │ # Release notes
+          │
+   ┌──────┘ WRITTEN_CONTENT_SENTINEL: the dated release steps
    ↓
    Result ┐ Successfully wrote 67 bytes to RELEASE.md
 
@@ -1020,7 +1040,11 @@ Scheduled │ SCHEDULED_SENTINEL: check the build.
 
       You │ Write the release notes
 
-     Grok ┤ write: /tmp/grok-project/RELEASE.md
+     Grok │ write: /tmp/grok-project/RELEASE.md
+          │
+          │ # Release notes
+          │
+   ┌──────┘ WRITTEN_CONTENT_SENTINEL: the dated release steps
    ↓
    Result ┐ +# Release notes
           │ +

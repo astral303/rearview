@@ -196,7 +196,7 @@ m44 06:33:21 call=m43.1
 m45 user 06:33:30
 | Write the release notes
 m46.1 06:33:31 result=m47
-| Write: /tmp/claude-every-record-fixture/RELEASE.md
+| Write: /tmp/claude-every-record-fixture/RELEASE.md (+3 lines)
 m47 06:33:32 call=m46.1
 | File created successfully at: /tmp/claude-every-record-fixture/RELEASE.md
 m48 user 06:34:00
@@ -488,7 +488,7 @@ m44 06:33:21 call=m43.1
 m45 user 06:33:30
 | Write the release notes
 m46.1 06:33:31 result=m47
-| Write: /tmp/claude-every-record-fixture/RELEASE.md
+| Write: /tmp/claude-every-record-fixture/RELEASE.md (+3 lines)
 m47 06:33:32 call=m46.1
 | File created successfully at: /tmp/claude-every-record-fixture/RELEASE.md
 m48 user 06:34:00
@@ -700,7 +700,7 @@ m28 06:03:21 call=m27.1
 m29 user 06:03:20
 | Write the release notes
 m30.1 06:03:21 result=m31
-| Write: RELEASE.md
+| Write: RELEASE.md (+3 lines)
 m31 06:03:21 call=m30.1
 | Wrote RELEASE.md
 protocol agent-warning kind=malformed-transcript ref=ch_0b26e45343df detail=skipped%201%20malformed%20JSONL%20record%28s%29%20at%20lines%2014
@@ -819,7 +819,7 @@ day 2026-08-06
 m29 user 06:03:20
 | Write the release notes
 m30.1 06:03:21 result=m31
-| Write: RELEASE.md
+| Write: RELEASE.md (+3 lines)
 m31 hidden 06:03:21 tool-results=1
 protocol agent-warning kind=malformed-transcript ref=ch_0b26e45343df detail=skipped%201%20malformed%20JSONL%20record%28s%29%20at%20lines%2014
 $ rearview agent read ch_0b26e45343df:m4.1
@@ -940,7 +940,7 @@ m28 06:03:21 call=m27.1
 m29 user 06:03:20
 | Write the release notes
 m30.1 06:03:21 result=m31
-| Write: RELEASE.md
+| Write: RELEASE.md (+3 lines)
 m31 06:03:21 call=m30.1
 | Wrote RELEASE.md
 protocol agent-warning kind=malformed-transcript ref=ch_0b26e45343df detail=skipped%201%20malformed%20JSONL%20record%28s%29%20at%20lines%2014
@@ -1750,7 +1750,7 @@ m23 22:04:32 call=m22.1
 m24 user 22:04:33
 | Write the release notes
 m25.1 22:04:34 result=m26
-| write: RELEASE.md
+| write: RELEASE.md (+3 lines)
 m26 22:04:35 call=m25.1
 | Wrote RELEASE.md
 $ rearview agent read ch_974c3840e189:m2..m4
@@ -1860,7 +1860,7 @@ day 2026-01-01
 m24 user 22:04:33
 | Write the release notes
 m25.1 22:04:34 result=m26
-| write: RELEASE.md
+| write: RELEASE.md (+3 lines)
 m26 hidden 22:04:35 tool-results=1
 $ rearview agent read ch_974c3840e189:m7.1
 --- stdout
@@ -1968,7 +1968,7 @@ m23 22:04:32 call=m22.1
 m24 user 22:04:33
 | Write the release notes
 m25.1 22:04:34 result=m26
-| write: RELEASE.md
+| write: RELEASE.md (+3 lines)
 m26 22:04:35 call=m25.1
 | Wrote RELEASE.md
 $ rearview agent read ch_974c3840e189:m17..m9999
@@ -2090,7 +2090,7 @@ m20 08:05:00 call=m19.1
 m21 08:06:30
 | Writing the release notes.
 m22.1 08:05:00 result=m23
-| write: /tmp/opencode-project/RELEASE.md
+| write: /tmp/opencode-project/RELEASE.md (+3 lines)
 m23 08:05:00 call=m22.1
 | Wrote file successfully.
 $ rearview agent read ch_efbbec792ccc:m2..m4
@@ -2187,7 +2187,7 @@ day 2025-08-12
 m21 08:06:30
 | Writing the release notes.
 m22.1 08:05:00 result=m23
-| write: /tmp/opencode-project/RELEASE.md
+| write: /tmp/opencode-project/RELEASE.md (+3 lines)
 m23 hidden 08:05:00 tool-results=1
 $ rearview agent read ch_efbbec792ccc:m2.1
 --- stdout
@@ -2278,7 +2278,7 @@ m20 08:05:00 call=m19.1
 m21 08:06:30
 | Writing the release notes.
 m22.1 08:05:00 result=m23
-| write: /tmp/opencode-project/RELEASE.md
+| write: /tmp/opencode-project/RELEASE.md (+3 lines)
 m23 08:05:00 call=m22.1
 | Wrote file successfully.
 $ rearview agent read ch_efbbec792ccc:m17..m9999
@@ -2399,7 +2399,7 @@ m18 19:20:02 call=m17.1
 m19 19:20:03
 | The release steps are dated.
 m20.1 19:21:01 result=m21
-| write: RELEASE.md
+| write: RELEASE.md (+3 lines)
 m21 19:21:02 call=m20.1
 | Successfully wrote 67 bytes to RELEASE.md
 m22 19:21:03
@@ -2495,7 +2495,7 @@ protocol agent-read cut=none chars=20000 policy=text+tools+subagents over-budget
 conversation project=pr_a9bea395f21dc494 uuid=01912345-6789-7abc-8def-0123456789ab ref=ch_f04d3718e406
 day 2024-02-29
 m20.1 19:21:01 result=m21
-| write: RELEASE.md
+| write: RELEASE.md (+3 lines)
 m21 hidden 19:21:02 tool-results=1
 m22 19:21:03
 | The release notes are written.
@@ -2571,7 +2571,7 @@ m18 19:20:02 call=m17.1
 m19 19:20:03
 | The release steps are dated.
 m20.1 19:21:01 result=m21
-| write: RELEASE.md
+| write: RELEASE.md (+3 lines)
 m21 19:21:02 call=m20.1
 | Successfully wrote 67 bytes to RELEASE.md
 m22 19:21:03
@@ -2694,7 +2694,7 @@ m20 19:00:02 call=m19.1
 m21 user 19:00:02
 | Write the release notes
 m22.1 19:00:02 result=m23
-| write: /tmp/grok-project/RELEASE.md
+| write: /tmp/grok-project/RELEASE.md (+3 lines)
 m23 19:00:02 call=m22.1
 | +# Release notes
 | +
@@ -2797,7 +2797,7 @@ day 1969-12-31
 m21 user 19:00:02
 | Write the release notes
 m22.1 19:00:02 result=m23
-| write: /tmp/grok-project/RELEASE.md
+| write: /tmp/grok-project/RELEASE.md (+3 lines)
 m23 hidden 19:00:02 tool-results=1
 $ rearview agent read ch_982349c13ee4:m4.1
 --- stdout

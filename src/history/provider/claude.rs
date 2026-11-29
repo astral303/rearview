@@ -993,6 +993,8 @@ pub(crate) mod tests {
                     Marker::shown("session recap", "RECAP_SENTINEL"),
                     Marker::shown("notice", "NOTICE_SENTINEL"),
                     Marker::shown("edit diff", "EDIT_DIFF_SENTINEL").in_summary_row(EDIT_RUN),
+                    Marker::shown("written file's content", "WRITTEN_CONTENT_SENTINEL")
+                        .in_summary_row("Wrote 1 file"),
                     Marker::shown("undelivered report", "UNDELIVERED_REPORT_SENTINEL")
                         .in_summary_row("Handed back 1 report"),
                     Marker::shown("skill call's arguments", "SKILL_ARGS_SENTINEL")
