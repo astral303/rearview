@@ -67,6 +67,7 @@ fn viewer_text_with_thinking(
         show_thinking,
         show_timing: false,
         content_width: 200,
+        revealed_blocks: Default::default(),
         expanded_tool_outputs: BTreeSet::new(),
         can_expand: false,
         today: TestClock::default().today(),
@@ -266,6 +267,63 @@ fn call_gaps(session: &AgentSession) -> Vec<String> {
         gaps.push(format!("{agent:?} summary mode:\n{summary}"));
     }
     gaps
+}
+
+/// Search texts, each with its origin's name.
+type TextsWithOrigins = Vec<(String, &'static str)>;
+
+/// The texts of `row`'s session the viewer's search covers, and the texts
+/// the session list reads from the cache outside the sub-agent metadata,
+/// each with its origin, line breaks as spaces, sorted.
+fn viewer_and_list_search_texts(row: &Conversation) -> (TextsWithOrigins, TextsWithOrigins) {
+    let conversation = current_copy(parse_conversation_file_interactively(
+        &InteractiveCache::at(test_cache_base()),
+        address_of(row),
+        &row.publication,
+    ))
+    .conversation;
+    let mut viewer: Vec<_> = super::viewer::StopTexts::of(&conversation)
+        .origins_and_texts()
+        .map(|(origin, text)| (text.replace('\n', " "), origin.name()))
+        .collect();
+    viewer.sort();
+    let cached = crate::search::lexical::SessionSearchTexts::read(
+        row.cached_session
+            .as_ref()
+            .expect("the load caches the row"),
+    )
+    .expect("the cache contains the copy");
+    let mut list: Vec<_> = cached
+        .texts_outside_subagent_metadata()
+        .into_iter()
+        .map(|(text, origin)| (text.to_owned(), origin.name()))
+        .collect();
+    list.sort();
+    (viewer, list)
+}
+
+#[test]
+fn viewer_search_covers_each_agents_texts_list_search_reads() {
+    let mut gaps = Vec::new();
+    let mut texts = 0;
+    for session in every_record_sessions() {
+        let row = cache_every_record_session(&session);
+        let (viewer, list) = viewer_and_list_search_texts(&row);
+        texts += viewer.len();
+        if viewer != list {
+            gaps.push(format!(
+                "{:?}:\nviewer: {viewer:#?}\nlist: {list:#?}",
+                row.source
+            ));
+        }
+    }
+
+    assert!(
+        gaps.is_empty(),
+        "the viewer's search covers the texts the list's search reads, with their origins:\n{}",
+        gaps.join("\n")
+    );
+    assert!(texts > 0, "the fixtures contain search texts");
 }
 
 #[test]

@@ -253,6 +253,35 @@ impl SessionSearchTexts {
         self.texts.iter().map(|range| range.len())
     }
 
+    /// Each text with its origin, in order, but the sub-agent metadata's.
+    /// Test-only: a test compares the viewer's search texts with the list's
+    /// without the sub-agent metadata the viewer doesn't show, and only this
+    /// layout records which texts those are.
+    #[cfg(test)]
+    pub(crate) fn texts_outside_subagent_metadata(&self) -> Vec<(&str, SearchOrigin)> {
+        let metadata = self.group_positions(FieldGroup::SubagentMetadata);
+        self.texts
+            .iter()
+            .zip(&self.origins)
+            .enumerate()
+            .filter(|(index, _)| !metadata.contains(index))
+            .map(|(_, (range, origin))| (&self.joined[range.clone()], *origin))
+            .collect()
+    }
+
+    /// The positions in `texts` of `group`'s texts.
+    #[cfg(test)]
+    fn group_positions(&self, group: FieldGroup) -> std::ops::Range<usize> {
+        let index = LAID_OUT_GROUPS
+            .iter()
+            .position(|laid_out| *laid_out == group)
+            .expect("the group is laid out");
+        let start = index
+            .checked_sub(1)
+            .map_or(0, |before| self.group_ends[before]);
+        start..self.group_ends[index]
+    }
+
     /// Every text, each after a separator.
     pub fn joined(&self) -> &Arc<str> {
         &self.joined

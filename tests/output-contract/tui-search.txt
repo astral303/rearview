@@ -1,6 +1,6 @@
 === search "answer"
 ╭──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╮
-│ ❯ answer                                                                                                                                                 1/6 │
+│ ❯ words: answer                                                                                                                 start with " for exact   1/6 │
 │──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────│
 │ ▌ CDX  · project                                                                                                                73 msgs · 3m · Aug 01, 06:03 │
 │ ▌ …odex question codex answer searchable tool ou…searchable closing answer [Notice] Conversat…ntil I stop it. TYPED_ANSWER_SENTINEL: then save…              │
@@ -45,11 +45,11 @@
 │                                                                                                                                                              │
 │                                                                                                                                                              │
 │                                                                                                                                                              │
-│  Enter open  ^X actions  Ctrl+T semantic·lex  ?help  Esc quit  ^R refresh                                                                                    │
+│  Enter open  ^X actions  Ctrl+T semantic·lex  Shift+Tab exact  ?help  Esc quit  ^R refresh                                                                   │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
 === search "tool output"
 ╭──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╮
-│ ❯ tool output                                                                                                                                            1/5 │
+│ ❯ words: tool output                                                                                                            start with " for exact   1/5 │
 │──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────│
 │ ▌ CDX  · project                                                                                                                73 msgs · 3m · Aug 01, 06:03 │
 │ ▌ …ion codex answer searchable tool output searchable function output searchable follow-up question shell output searchable wc: no such file…                │
@@ -94,11 +94,11 @@
 │                                                                                                                                                              │
 │                                                                                                                                                              │
 │                                                                                                                                                              │
-│  Enter open  ^X actions  Ctrl+T semantic·lex  ?help  Esc quit  ^R refresh                                                                                    │
+│  Enter open  ^X actions  Ctrl+T semantic·lex  Shift+Tab exact  ?help  Esc quit  ^R refresh                                                                   │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
 === search "\"answer searchable\""
 ╭──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╮
-│ ❯ "answer searchable"                                                                                                                                    1/4 │
+│ ❯ exact: "answer searchable"                                                                                                                             1/4 │
 │──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────│
 │ ▌ KIMI · kimi-project · kimi title                                                                                              34 msgs · 3m · Aug 06, 06:03 │
 │ ▌ kimi title active kimi question kimi answer searchable kimi tool output searchable steer follow-up question final…                                         │
@@ -143,11 +143,11 @@
 │                                                                                                                                                              │
 │                                                                                                                                                              │
 │                                                                                                                                                              │
-│  Enter open  ^X actions  Ctrl+T semantic·lex  ?help  Esc quit  ^R refresh                                                                                    │
+│  Enter open  ^X actions  Ctrl+T semantic·lex  Shift+Tab words  ?help  Esc quit  ^R refresh                                                                   │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
 === search "SPLICED_SUBAGENT_SENTINEL"
 ╭──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╮
-│ ❯ SPLICED_SUBAGENT_SENTINEL                                                                                                                              1/1 │
+│ ❯ words: SPLICED_SUBAGENT_SENTINEL                                                                                              start with " for exact   1/1 │
 │──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────│
 │ ▌ CC   · claude-every-record-fixture                                                                                           54 msgs · 34m · Sep 01, 06:34 │
 │ ▌ …INLINE_SUBAGENT_SENTINEL: the README describes the plugin. SPLICED_SUBAGENT_SENTINEL: the plugin starts from plugin.json. {"success":false,"mess…         │
@@ -192,11 +192,11 @@
 │                                                                                                                                                              │
 │                                                                                                                                                              │
 │                                                                                                                                                              │
-│  Enter open  ^X actions  Ctrl+T semantic·lex  ?help  Esc quit  ^R refresh                                                                                    │
+│  Enter open  ^X actions  Ctrl+T semantic·lex  Shift+Tab exact  ?help  Esc quit  ^R refresh                                                                   │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
 === search "SUBAGENT_THINKING_SENTINEL"
 ╭──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╮
-│ ❯ SUBAGENT_THINKING_SENTINEL                                                                                                                             1/6 │
+│ ❯ words: SUBAGENT_THINKING_SENTINEL                                                                                             start with " for exact   1/6 │
 │──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────│
 │ ▌ CC   · claude-every-record-fixture                                                                                           54 msgs · 34m · Sep 01, 06:34 │
 │ ▌ …n starts LAUNCH_PROMPT_SENTINEL: check how the plugin starts SUBAGENT_THINKING_SENTINEL: read plugin.json first. tool SubagentHandback input_keys=m…      │
@@ -241,11 +241,11 @@
 │                                                                                                                                                              │
 │                                                                                                                                                              │
 │                                                                                                                                                              │
-│  Enter open  ^X actions  Ctrl+T semantic·lex  ?help  Esc quit  ^R refresh                                                                                    │
+│  Enter open  ^X actions  Ctrl+T semantic·lex  Shift+Tab exact  ?help  Esc quit  ^R refresh                                                                   │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
 === search "zzqqxx"
 ╭──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╮
-│ ❯ zzqqxx                                                                                                                                                 0/0 │
+│ ❯ words: zzqqxx                                                                                                                 start with " for exact   0/0 │
 │──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────│
 │                                                                                                                                                              │
 │                                                                                                                                                              │
@@ -290,5 +290,5 @@
 │                                                                                                                                                              │
 │                                                                                                                                                              │
 │                                                                                                                                                              │
-│  Enter open  ^X actions  Ctrl+T semantic·lex  ?help  Esc quit  ^R refresh                                                                                    │
+│  Enter open  ^X actions  Ctrl+T semantic·lex  Shift+Tab exact  ?help  Esc quit  ^R refresh                                                                   │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯

@@ -79,10 +79,70 @@ impl ParsedQuery {
     }
 }
 
+/// The kind of search a query's text asks for, as the search bars label it:
+/// exact text when the query starts with `"`, words otherwise. An opening
+/// `"` without a closing one is exact text to the end of the query.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum QueryKind {
+    Words,
+    Exact,
+}
+
+impl QueryKind {
+    pub fn of(query: &str) -> Self {
+        if query.starts_with('"') {
+            Self::Exact
+        } else {
+            Self::Words
+        }
+    }
+
+    /// The label in front of the query: `words` or `exact`.
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Words => "words",
+            Self::Exact => "exact",
+        }
+    }
+
+    /// The other kind, which the toggle key (`Shift+Tab`) switches to.
+    pub fn other(self) -> Self {
+        match self {
+            Self::Words => Self::Exact,
+            Self::Exact => Self::Words,
+        }
+    }
+
+    /// Switch `query` to the other kind: add the `"` in front of it, or
+    /// remove the one there.
+    pub fn toggle(query: &mut String) {
+        match Self::of(query) {
+            Self::Exact => {
+                query.remove(0);
+            }
+            Self::Words => query.insert(0, '"'),
+        }
+    }
+}
+
+/// The hint a words query shows at the end of its line.
+pub const EXACT_HINT: &str = "start with \" for exact";
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::search::literal::CaseMode;
+
+    #[test]
+    fn toggle_adds_or_removes_leading_quote() {
+        let mut query = "assertNotIn Fix".to_string();
+        assert_eq!(QueryKind::of(&query), QueryKind::Words);
+        QueryKind::toggle(&mut query);
+        assert_eq!(query, "\"assertNotIn Fix");
+        assert_eq!(QueryKind::of(&query), QueryKind::Exact);
+        QueryKind::toggle(&mut query);
+        assert_eq!(query, "assertNotIn Fix");
+    }
 
     #[test]
     fn parses_quoted_phrase() {

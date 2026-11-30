@@ -500,6 +500,7 @@ fn test_render_options(tool_display: ToolDisplayMode) -> RenderOptions {
         show_thinking: false,
         show_timing: false,
         content_width: 80,
+        revealed_blocks: Default::default(),
         expanded_tool_outputs: BTreeSet::new(),
         can_expand: true,
         today: today(),
@@ -3617,6 +3618,7 @@ fn rows_fill_frame_exactly_with_timestamp_column_shown_and_hidden() {
             show_thinking: false,
             show_timing,
             content_width: content_width(FRAME_WIDTH, show_timing),
+            revealed_blocks: Default::default(),
             expanded_tool_outputs: BTreeSet::new(),
             can_expand: true,
             today: today(),
@@ -6519,9 +6521,24 @@ fn day_at_line_is_day_of_first_message_shown_there() {
 const COUNTED_WORDS: &str =
     "one two three four five six seven eight nine ten eleven twelve thirteen fourteen";
 
+/// The parts of the rows that the terms of `query` colour, each as its text,
+/// in row order: a term broken across rows gives a part on each row.
+fn coloured_parts(lines: &[RenderedLine], query: &str, show_timing: bool) -> Vec<String> {
+    let query = crate::search::lexical::stops::StopQuery::parse(query);
+    term_highlights(
+        lines,
+        0..lines.len(),
+        row_content_column(show_timing),
+        &query.finder(),
+    )
+    .into_iter()
+    .map(|range| lines[range.row].text()[range.bytes].to_string())
+    .collect()
+}
+
 /// Render `entries` at every content width in `widths` and require the
-/// search to find `phrase` once at each, wherever the width breaks it, and
-/// across two rows at one width at least.
+/// quoted `phrase` to be coloured once at each, wherever the width breaks
+/// it, and across two rows at one width at least.
 fn assert_phrase_found_once_at_every_width(
     entries: &[RenderableEntry],
     options: impl Fn() -> RenderOptions,
@@ -6535,14 +6552,18 @@ fn assert_phrase_found_once_at_every_width(
             ..options()
         };
         let rendered = render_parsed_entries(entries, &options);
-        let found = find_matches(&rendered.lines, phrase);
+        let parts = coloured_parts(
+            &rendered.lines,
+            &format!("\"{phrase}\""),
+            options.show_timing,
+        );
         assert_eq!(
-            found.len(),
-            1,
-            "width {content_width}:\n{}",
+            parts.concat().replace(' ', ""),
+            phrase.replace(' ', ""),
+            "the phrase is coloured once at width {content_width}:\n{}",
             rendered_text(&rendered)
         );
-        crossed_rows |= found[0].rows().len() > 1;
+        crossed_rows |= parts.len() > 1;
     }
     assert!(crossed_rows, "{phrase:?} never crossed a row break");
 }
@@ -6608,8 +6629,8 @@ fn search_finds_wrapped_phrase_beside_timing_column() {
 fn search_doesnt_find_phrase_across_line_break() {
     let entries = [assistant_text_entry(0, "the cache\\nrebuild ran", None)];
     let rendered = render_parsed_entries(&entries, &test_render_options(ToolDisplayMode::Hidden));
-    assert!(find_matches(&rendered.lines, "cache rebuild").is_empty());
-    assert_eq!(find_matches(&rendered.lines, "cache").len(), 1);
+    assert!(coloured_parts(&rendered.lines, "\"cache rebuild\"", false).is_empty());
+    assert_eq!(coloured_parts(&rendered.lines, "cache", false), ["cache"]);
 }
 
 #[test]
@@ -6641,17 +6662,23 @@ fn search_finds_placeholders_in_their_result_and_doesnt_find_its_json() {
         .expect("the result has a row");
 
     for placeholder in ["[Image: image/png]", "[Tool: Monitor]"] {
-        let found = find_matches(&rendered.lines, placeholder);
+        let query = crate::search::lexical::stops::StopQuery::parse(&format!("\"{placeholder}\""));
+        let found = term_highlights(
+            &rendered.lines,
+            0..rendered.lines.len(),
+            row_content_column(false),
+            &query.finder(),
+        );
         assert!(
-            found.len() == 1 && found[0].first_row() >= result_row,
-            "the search finds {placeholder:?} once, in the result:\n{}",
+            found.len() == 1 && found[0].row >= result_row,
+            "the search colours {placeholder:?} once, in the result:\n{}",
             rendered_text(&rendered)
         );
     }
     for raw in ["tool_reference", "source", "iVBORw0KGgo="] {
         assert!(
-            find_matches(&rendered.lines, raw).is_empty(),
-            "the search doesn't find {raw:?}:\n{}",
+            coloured_parts(&rendered.lines, raw, false).is_empty(),
+            "the search doesn't colour {raw:?}:\n{}",
             rendered_text(&rendered)
         );
     }
@@ -6695,9 +6722,8 @@ fn four_tool_references_show_whole_in_truncated_mode() {
 }
 
 #[test]
-fn search_matches_equal_row_text_join_over_wrapped_interleaved_output() {
+fn search_colours_each_term_once_over_wrapped_interleaved_output() {
     use super::output::RowContinuation;
-    use super::search_rows::find_matches_by_row_text;
 
     let words = format!("naïve café … {COUNTED_WORDS}");
     let command = format!(r#"{{"command":"echo {words}"}}"#);
@@ -6707,16 +6733,15 @@ fn search_matches_equal_row_text_join_over_wrapped_interleaved_output() {
         tool_result_entry_holding(2, "toolu_a", &words),
         tool_result_entry_holding(3, "toolu_b", &words),
     ];
+    // Each query with the text it colours in each of the two calls and two
+    // results: the lanes and labels in the ledger columns are not coloured.
     let queries = [
-        "e",
-        "é",
-        "…",
-        " ",
-        "│",
-        "café",
-        "naïve café",
-        "seven eight",
-        "Result",
+        ("\"…\"", "…"),
+        ("café", "café"),
+        ("naïve", "naïve"),
+        ("\"seven eight\"", "seveneight"),
+        ("\"│\"", ""),
+        ("\"Result\"", ""),
     ];
     for show_timing in [false, true] {
         for content_width in 8..60 {
@@ -6735,11 +6760,18 @@ fn search_matches_equal_row_text_join_over_wrapped_interleaved_output() {
                 "a continued row shows an interleaved call's lane in its label column at width {content_width}:\n{}",
                 rendered_text(&rendered)
             );
-            for query in queries {
+            if show_timing {
+                // Entries without a time render without the time column,
+                // which colour expects while timing shows.
+                continue;
+            }
+            for (query, coloured) in queries {
                 assert_eq!(
-                    find_matches(&rendered.lines, query),
-                    find_matches_by_row_text(&rendered.lines, query),
-                    "the same matches of {query:?} at width {content_width}, timing {show_timing}:\n{}",
+                    coloured_parts(&rendered.lines, query, show_timing)
+                        .concat()
+                        .replace(' ', ""),
+                    coloured.repeat(4),
+                    "{query:?} is coloured once in each block at width {content_width}:\n{}",
                     rendered_text(&rendered)
                 );
             }

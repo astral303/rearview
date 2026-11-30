@@ -8,7 +8,6 @@ use super::test_waits::{
     VIEWER_READ_LANDS, finish_pending_view_reload, finish_view_render, finish_view_search,
     finish_waiting_tail,
 };
-use super::view_state::TAIL_ROWS_SEARCHED_WHILE_DRAWING;
 use super::viewer_refresh_tests::{
     arrived_below, cached_titled_session, click_call, focus_message, long_call_line, numbered,
     opened_outside_every_root, press_refresh, press_refresh_outside_every_root,
@@ -27,9 +26,7 @@ use crate::history::provider::contract_tests::{
     kept_storage_under, load_under, registered_fixtures,
 };
 use crate::log_entry::{ContentBlock, LogEntry, convert_agent_progress};
-use crate::tui::viewer::{
-    RowsToRender, SearchMatch, fields_differing, find_matches, render_parsed_conversation,
-};
+use crate::tui::viewer::{RowsToRender, fields_differing, render_parsed_conversation};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::Path;
 
@@ -136,8 +133,8 @@ struct Seen {
     arrived_below: Option<usize>,
     expanded: BTreeSet<ToolOutputId>,
     hovered: Option<ToolOutputId>,
-    matches: Vec<SearchMatch>,
-    current_match_index: usize,
+    stops: ViewStops,
+    current_stop_rows: Option<std::ops::Range<usize>>,
 }
 
 impl Seen {
@@ -160,8 +157,8 @@ impl Seen {
             arrived_below: arrived_below(app),
             expanded: state.expanded_tool_outputs.clone(),
             hovered: state.hovered_tool_output.clone(),
-            matches: state.search_matches.clone(),
-            current_match_index: state.current_match_index,
+            stops: state.search_stops.clone(),
+            current_stop_rows: state.current_stop_rows.clone(),
         }
     }
 }
@@ -489,8 +486,7 @@ fn output_expanded_in_tail_stays_expanded_as_after_whole_render() {
     );
 }
 
-/// Search the viewer's rows for `query` (`/`, then `Enter`) and show its
-/// matches.
+/// Search the viewer's session for `query` (`/`, then `Enter`).
 fn search_for(app: &mut App, query: &str) {
     press(app, KeyCode::Char('/'));
     for c in query.chars() {
@@ -502,33 +498,52 @@ fn search_for(app: &mut App, query: &str) {
 /// The query every message of [`numbered`] matches.
 const QUERY: &str = "message";
 
-/// The index of the first of the shown matches at or below the top row.
-fn first_match_at_or_below_top_row(app: &App) -> usize {
-    let state = view(app);
-    state
-        .search_matches
-        .iter()
-        .position(|found| found.first_row() >= state.scroll_offset)
-        .expect("a match starts at or below the top row")
-}
-
-/// The shown matches are a search's over the shown rows, and no search is
-/// pending.
-fn assert_matches_are_searches_of_shown_rows(app: &App, case: &str) {
+/// The shown stops are a search's over the conversation's texts, and no
+/// search is pending.
+fn assert_stops_are_searches_of_conversation(app: &App, case: &str) {
     let state = view(app);
     assert!(
         !app.is_view_search_pending(),
         "{case}: no search is pending"
     );
+    let texts = crate::tui::viewer::StopTexts::of(&state.parsed_conversation);
+    let found = super::viewer_search::find_stops(&texts, &state.search_query, &|| true)
+        .expect("a search that keeps going ends");
+    let expected: Vec<_> = found
+        .stops
+        .iter()
+        .map(|stop| (texts.texts()[stop.text].place, stop.line.clone()))
+        .collect();
+    let shown: Vec<_> = state
+        .search_stops
+        .stops
+        .iter()
+        .map(|stop| (stop.place, stop.line.clone()))
+        .collect();
     assert_eq!(
-        state.search_matches,
-        find_matches(&state.rendered_lines, QUERY),
-        "{case}: the matches are a search's over the new rows"
+        shown, expected,
+        "{case}: the stops are a search's over the new texts"
     );
 }
 
+/// The text of the entry of the current stop.
+fn current_stop_message(app: &App) -> String {
+    let state = view(app);
+    let stop = state
+        .search_stops
+        .current_stop()
+        .expect("the search has a current stop");
+    crate::tui::viewer::StopTexts::of(&state.parsed_conversation)
+        .texts()
+        .iter()
+        .find(|text| text.place == stop.place)
+        .expect("the stop's text is among the texts")
+        .text
+        .clone()
+}
+
 #[test]
-fn search_with_matches_in_kept_rows_and_tail_shows_them_as_after_whole_render() {
+fn search_with_stops_in_kept_rows_and_tail_shows_them_as_after_whole_render() {
     let mut twins = Twins::open(
         |path| write_messages(path, &numbered(0..30)),
         |app| search_for(app, QUERY),
@@ -542,122 +557,53 @@ fn search_with_matches_in_kept_rows_and_tail_shows_them_as_after_whole_render() 
     );
     twins.assert_alike("a search");
     let app = twins.tail_viewer();
-    assert_matches_are_searches_of_shown_rows(app, "a search");
+    assert_stops_are_searches_of_conversation(app, "a search");
     assert_eq!(
-        view(app).search_matches.len(),
+        view(app).search_stops.stops.len(),
         32,
-        "every message's match shows"
+        "every message is a stop"
     );
 }
 
 #[test]
-fn selected_match_above_tail_stays_selected_and_search_isnt_sent_to_viewer_search() {
+fn current_stop_above_tail_stays_current() {
     let home = ClaudeHome::new();
     let path = home.transcript("session");
     write_messages(&path, &numbered(0..30));
     let (mut app, extents) = recorded(viewer_on(&home));
     search_for(&mut app, QUERY);
     finish_view_search(&mut app);
-    if let AppMode::View(state) = &mut app.app_mode {
-        state.current_match_index = 3;
+    for _ in 0..3 {
+        press(&mut app, KeyCode::Char('n'));
+        finish_view_render(&mut app, VIEWPORT);
     }
+    let current = current_stop_message(&app);
 
     write_messages(&path, &numbered(0..32));
     press_refresh(&mut app);
+    finish_view_search(&mut app);
 
     assert!(
         is_tail(extents.last_started()),
         "the refresh renders the tail"
     );
-    assert_matches_are_searches_of_shown_rows(&app, "a match above the tail selected");
+    assert_stops_are_searches_of_conversation(&app, "a stop above the tail current");
     assert_eq!(
-        view(&app).current_match_index,
-        3,
-        "the match selected above the tail stays selected"
-    );
-}
-
-/// The viewer of 30 messages with a search open and `select` run, after a
-/// refresh appended two messages of more rows together than the drawing
-/// thread searches. Returns the viewer once the search's matches arrive, and
-/// whether the search was sent to `viewer-search` once the tail showed.
-fn viewer_after_long_tail_with_search(select: impl Fn(&mut App)) -> (App, bool) {
-    let home = ClaudeHome::new();
-    let path = home.transcript("session");
-    write_messages(&path, &numbered(0..30));
-    let (mut app, extents) = recorded(viewer_on(&home));
-    search_for(&mut app, QUERY);
-    finish_view_search(&mut app);
-    select(&mut app);
-    let long_lines: String = (0..TAIL_ROWS_SEARCHED_WHILE_DRAWING / 2)
-        .map(|line| format!("\nline {line}"))
-        .collect();
-    let mut texts = numbered(0..30);
-    texts.extend(numbered(30..32).into_iter().map(|text| text + &long_lines));
-
-    write_messages(&path, &texts);
-    press_refresh(&mut app);
-    let is_sent_to_viewer_search =
-        app.is_view_search_pending() && view(&app).search_matches.is_empty();
-    finish_view_search(&mut app);
-
-    let Some(RowsToRender::Tail(start)) = extents.last_started() else {
-        panic!("the refresh renders the tail");
-    };
-    let tail_rows = view(&app).total_lines - start.row;
-    assert!(
-        tail_rows > TAIL_ROWS_SEARCHED_WHILE_DRAWING,
-        "the tail has more rows than the drawing thread searches: {tail_rows}"
-    );
-    (app, is_sent_to_viewer_search)
-}
-
-#[test]
-fn long_tail_with_search_open_searches_on_viewer_search_and_selects_as_short_tail() {
-    let (app, is_sent) = viewer_after_long_tail_with_search(|app| {
-        if let AppMode::View(state) = &mut app.app_mode {
-            state.current_match_index = 3;
-        }
-    });
-    assert!(
-        is_sent,
-        "a match above the tail selected: the search is sent to viewer-search"
-    );
-    assert_matches_are_searches_of_shown_rows(&app, "a match above the tail selected");
-    assert_eq!(
-        view(&app).current_match_index,
-        3,
-        "the match selected above the tail stays selected"
-    );
-
-    let (app, is_sent) = viewer_after_long_tail_with_search(|app| {
-        if let AppMode::View(state) = &mut app.app_mode {
-            state.current_match_index = state.search_matches.len() - 1;
-        }
-    });
-    assert!(
-        is_sent,
-        "a match in the tail selected: the search is sent to viewer-search"
-    );
-    assert_matches_are_searches_of_shown_rows(&app, "a match in the tail selected");
-    assert_eq!(
-        view(&app).current_match_index,
-        first_match_at_or_below_top_row(&app),
-        "the first match at or below the top row is selected"
+        current_stop_message(&app),
+        current,
+        "the stop current above the tail stays current"
     );
 }
 
 #[test]
-fn first_match_at_or_below_top_row_is_selected_when_selected_match_is_in_tail() {
+fn current_stop_in_tail_stays_current_as_after_whole_render() {
     let mut twins = Twins::open(
         |path| write_messages(path, &numbered(0..30)),
         |app| {
             search_for(app, QUERY);
             finish_view_search(app);
-            press(app, KeyCode::End);
-            if let AppMode::View(state) = &mut app.app_mode {
-                state.current_match_index = state.search_matches.len() - 1;
-            }
+            press(app, KeyCode::Char('N'));
+            finish_view_render(app, VIEWPORT);
         },
     );
 
@@ -667,12 +613,12 @@ fn first_match_at_or_below_top_row_is_selected_when_selected_match_is_in_tail() 
         is_tail(rows_to_render),
         "the refresh renders the tail: {rows_to_render:?}"
     );
-    twins.assert_alike("a match in the tail selected");
+    twins.assert_alike("a stop in the tail current");
     let app = twins.tail_viewer();
-    assert_eq!(
-        view(app).current_match_index,
-        first_match_at_or_below_top_row(app),
-        "the first match at or below the top row is selected"
+    assert!(
+        current_stop_message(app).contains("message 29"),
+        "the last stop before the refresh stays current: {:?}",
+        current_stop_message(app)
     );
 }
 
@@ -1161,7 +1107,7 @@ fn finished_tail_superseded_before_taken_isnt_shown_over_newer_render() {
 }
 
 #[test]
-fn tail_arriving_while_search_shares_rows_shows_once_search_stops() {
+fn tail_arriving_while_search_runs_shows_at_once_and_searches_new_texts() {
     let home = ClaudeHome::new();
     let path = home.transcript("session");
     write_messages(&path, &numbered(0..30));
@@ -1177,84 +1123,25 @@ fn tail_arriving_while_search_shares_rows_shows_once_search_stops() {
     assert!(gate.next_return().finished, "the tail's render finishes");
 
     app.receive_view_render(VIEWPORT, VIEWER_READ_LANDS);
-    let waits_for_search = app.is_view_render_pending() && !view_text(&app).contains("message 31");
+    let shows_tail_at_once = view_text(&app).contains("message 31");
     search_gate.let_one_through();
-    let stopped_search = search_gate.next_return();
-    finish_view_render(&mut app, VIEWPORT);
+    let superseded_search = search_gate.next_return();
     assert_eq!(search_gate.next_search(), QUERY, "the search is sent again");
     search_gate.let_one_through();
     finish_view_search(&mut app);
 
-    assert!(
-        waits_for_search,
-        "the tail waits while the search shares the shown rows"
-    );
+    assert!(shows_tail_at_once, "the tail shows while the search runs");
     assert_eq!(
-        stopped_search,
+        superseded_search,
         (QUERY.to_owned(), false),
-        "the tail stops the search sharing the rows"
+        "the tail stops the search of the old texts"
     );
-    assert_rows_are_whole_render(&app, "a search sharing the rows");
-    assert_matches_are_searches_of_shown_rows(&app, "a search sharing the rows");
+    assert_rows_are_whole_render(&app, "a search running during a tail");
+    assert_stops_are_searches_of_conversation(&app, "a search running during a tail");
     assert_eq!(
-        view(&app).search_matches.len(),
+        view(&app).search_stops.stops.len(),
         32,
-        "every message's match shows"
-    );
-}
-
-#[test]
-fn display_key_while_tail_waits_for_search_drops_tail_and_shows_whole_render() {
-    let home = ClaudeHome::new();
-    let path = home.transcript("session");
-    write_messages(&path, &numbered(0..30));
-    let (mut app, gate) = gated(viewer_on(&home));
-    let (search_worker, search_gate) = gated_search_worker(true);
-    app.viewer_search = Some(search_worker);
-    search_for(&mut app, QUERY);
-    assert_eq!(
-        search_gate.next_search(),
-        QUERY,
-        "the search reaches its gate"
-    );
-    write_messages(&path, &numbered(0..32));
-    refresh_and_receive_read(&mut app);
-    gate.next_render();
-    gate.let_one_through();
-    assert!(gate.next_return().finished, "the tail's render finishes");
-    app.receive_view_render(VIEWPORT, VIEWER_READ_LANDS);
-
-    press(&mut app, KeyCode::Char('i'));
-    app.receive_view_render(VIEWPORT, Duration::ZERO);
-    let shows_tail = view_text(&app).contains("message 31");
-    gate.next_render();
-    let started = gate.extents.started();
-    search_gate.let_one_through();
-    let stopped_search = search_gate.next_return();
-    gate.let_one_through();
-    finish_view_render(&mut app, VIEWPORT);
-    assert_eq!(search_gate.next_search(), QUERY, "the search is sent again");
-    search_gate.let_one_through();
-    finish_view_search(&mut app);
-
-    assert!(!shows_tail, "the tail kept on the worker isn't shown");
-    assert!(
-        matches!(
-            started.as_slice(),
-            [RowsToRender::Tail(_), RowsToRender::Whole]
-        ),
-        "the display key's whole render starts once the kept tail is dropped: {started:?}"
-    );
-    assert_eq!(
-        stopped_search,
-        (QUERY.to_owned(), false),
-        "the tail stops the search sharing the rows"
-    );
-    assert!(view(&app).show_timing, "the timing column shows");
-    assert_rows_are_whole_render(&app, "a display key while the tail waits");
-    assert!(
-        view_text(&app).contains("message 31"),
-        "the whole render's rows show the new messages"
+        "every message is a stop"
     );
 }
 

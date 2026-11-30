@@ -52,10 +52,10 @@ pub(crate) use session_store::RefreshFailure;
 #[allow(unused_imports)]
 pub use types::{
     Action, AppMode, CopyIdentity, CountHighlight, DialogMode, DirectFile, Focus, HeaderRow,
-    LIST_LINES_PER_ITEM, ListScope, ListSearchMode, LoadingState, MatchesArrival,
-    OpenSessionStatus, PendingRender, PendingViewSearch, RowsRead, SemanticProgress,
-    SemanticResultMetadata, TextBlockFocus, TuiSearchOptions, ViewSearchMode, ViewSpot, ViewState,
-    list_lines_per_item,
+    LIST_LINES_PER_ITEM, ListScope, ListSearchMode, LoadingState, OpenSessionStatus, PendingRender,
+    PendingViewSearch, RowsRead, SemanticProgress, SemanticResultMetadata, StopReveal,
+    StopsArrival, TextBlockFocus, TuiSearchOptions, ViewSearchMode, ViewSpot, ViewState, ViewStop,
+    ViewStops, list_lines_per_item,
 };
 
 /// App state
@@ -243,6 +243,8 @@ struct PendingOpen {
     source: crate::history::Source,
     /// When the open was asked for: the status's seconds count from then.
     since: Moment,
+    /// The list's query the viewer opens with as its search.
+    carried_query: Option<String>,
     stage: OpenStage,
 }
 
@@ -1068,9 +1070,17 @@ impl App {
             path: row.path.clone(),
             source: row.source,
             since: self.clock().now(),
+            carried_query: self.carried_query(),
             stage: OpenStage::Requested,
         });
         true
+    }
+
+    /// The query an open carries into the viewer: the query the results on
+    /// screen answer. A session-ID lookup or an empty query carries none.
+    fn carried_query(&self) -> Option<String> {
+        let query = self.shown_results_query().trim();
+        (self.session_id_query.is_none() && !query.is_empty()).then(|| query.to_owned())
     }
 
     /// The action that selects the selected session and exits. While the
@@ -1143,38 +1153,41 @@ impl App {
         let Some(pending) = self.pending_open.take() else {
             return false;
         };
-        let stage =
-            match pending.stage {
-                OpenStage::Requested => {
-                    let Some(index) = self
-                        .conversations
-                        .iter()
-                        .position(|row| row.path == pending.path && row.source == pending.source)
-                    else {
-                        self.set_status("Session not found".to_owned());
-                        return true;
-                    };
-                    let row = view_state::OpenedRow::of(&self.conversations[index]);
-                    OpenStage::Reading(view_state::ViewerRead::of_row(
-                        row,
-                        self.interactive_cache(),
-                    ))
-                }
-                OpenStage::Reading(read) => match read.finish(wait) {
-                    Ok((row, read)) => OpenStage::Rendering(Box::new(
-                        self.request_opened_view_rows(row, read, frame_width),
-                    )),
-                    Err(read) => OpenStage::Reading(read),
-                },
-                OpenStage::Rendering(state) => {
-                    self.pending_open = Some(PendingOpen {
-                        stage: OpenStage::Rendering(state),
-                        ..pending
-                    });
-                    self.receive_view_render(viewport_height, wait);
+        let stage = match pending.stage {
+            OpenStage::Requested => {
+                let Some(index) = self
+                    .conversations
+                    .iter()
+                    .position(|row| row.path == pending.path && row.source == pending.source)
+                else {
+                    self.set_status("Session not found".to_owned());
                     return true;
+                };
+                let row = view_state::OpenedRow::of(
+                    &self.conversations[index],
+                    pending.carried_query.clone(),
+                );
+                OpenStage::Reading(view_state::ViewerRead::of_row(
+                    row,
+                    self.interactive_cache(),
+                    self.opening_render_options(frame_width),
+                ))
+            }
+            OpenStage::Reading(read) => match read.finish(wait) {
+                Ok(read) => {
+                    OpenStage::Rendering(Box::new(self.request_opened_view_rows(read, frame_width)))
                 }
-            };
+                Err(read) => OpenStage::Reading(read),
+            },
+            OpenStage::Rendering(state) => {
+                self.pending_open = Some(PendingOpen {
+                    stage: OpenStage::Rendering(state),
+                    ..pending
+                });
+                self.receive_view_render(viewport_height, wait);
+                return true;
+            }
+        };
         self.pending_open = Some(PendingOpen { stage, ..pending });
         true
     }
@@ -1378,6 +1391,9 @@ mod viewer_render_tests;
 
 #[cfg(test)]
 mod viewer_search_tests;
+
+#[cfg(test)]
+mod open_at_stop_tests;
 
 #[cfg(test)]
 mod viewer_tail_tests;

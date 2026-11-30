@@ -82,8 +82,9 @@ pub(crate) fn finish_pending_open(app: &mut App, frame_width: usize) -> bool {
 }
 
 /// The viewer's pending search to its end, as the event loop runs it: the
-/// pause after typing passes on the app's clock, then the matches arrive and
-/// are shown, within [`VIEWER_READ_LANDS`]. Does nothing without a pending search.
+/// pause after typing passes on the app's clock, then the stops arrive and
+/// the current stop shows, its block shown by the renders it requests,
+/// within [`VIEWER_READ_LANDS`]. Does nothing without a pending search.
 pub(crate) fn finish_view_search(app: &mut App) {
     if let super::AppMode::View(state) = &app.app_mode
         && let Some(super::PendingViewSearch::Paused { due }) = state.pending_search
@@ -96,10 +97,11 @@ pub(crate) fn finish_view_search(app: &mut App) {
     while app.is_view_search_pending() {
         assert!(
             std::time::Instant::now() < deadline,
-            "the viewer's search returns its matches within {VIEWER_READ_LANDS:?}"
+            "the viewer's search returns its stops within {VIEWER_READ_LANDS:?}"
         );
-        app.receive_view_search_results(Duration::from_millis(10));
+        app.receive_view_search_results(17, Duration::from_millis(10));
     }
+    finish_view_render(app, 17);
 }
 
 /// Holds every session cache connection opened in a cache on a thread

@@ -36,6 +36,15 @@ impl SearchOrigin {
         }
     }
 
+    /// True when a line of this origin ranks before a line of `other`: a
+    /// higher weight, or the same weight and an earlier place in
+    /// [`Self::ALL`]. The session's line bonus and the viewer's first stop
+    /// rank lines by it.
+    pub fn precedes(self, other: Self) -> bool {
+        self.weight() > other.weight()
+            || (self.weight() == other.weight() && self.index() < other.index())
+    }
+
     /// The origin's name, as `--debug-search` prints it.
     pub fn name(self) -> &'static str {
         match self {
@@ -168,6 +177,21 @@ mod tests {
             Output,
             "a result without a call is output"
         );
+    }
+
+    #[test]
+    fn origins_rank_by_weight_then_by_their_order() {
+        use SearchOrigin::{Output, Ran, Read, Said, Wrote};
+        let ranked = [Wrote, Said, Ran, Output, Read];
+        for (index, origin) in ranked.iter().enumerate() {
+            for (other_index, other) in ranked.iter().enumerate() {
+                assert_eq!(
+                    origin.precedes(*other),
+                    index < other_index,
+                    "{origin:?} precedes {other:?} when it ranks earlier"
+                );
+            }
+        }
     }
 
     #[test]

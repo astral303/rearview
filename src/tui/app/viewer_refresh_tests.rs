@@ -335,8 +335,8 @@ fn viewer_doesnt_read_or_render_after_refresh_of_unchanged_session() {
     let before = view(&app).clone();
     let header_before = header_line(&app);
     assert!(
-        !before.expanded_tool_outputs.is_empty() && !before.search_matches.is_empty(),
-        "the view has an expanded output and search matches"
+        !before.expanded_tool_outputs.is_empty() && !before.search_stops.stops.is_empty(),
+        "the view has an expanded output and search stops"
     );
     clock.advance(Duration::from_secs(2));
 
@@ -361,9 +361,8 @@ fn viewer_doesnt_read_or_render_after_refresh_of_unchanged_session() {
         "the expanded outputs stay"
     );
     assert_eq!(
-        (&after.search_matches, after.current_match_index),
-        (&before.search_matches, before.current_match_index),
-        "the search matches and the selected match stay"
+        after.search_stops, before.search_stops,
+        "the search stops and the current stop stay"
     );
     assert_eq!(header_line(&app), header_before, "the header stays");
     assert_eq!(

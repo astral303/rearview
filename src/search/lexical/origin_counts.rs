@@ -15,8 +15,9 @@ pub(super) struct OriginCounts {
     /// The literals the session's project name contains: they match the
     /// session without adding to its body.
     pub(super) project_literals: Vec<bool>,
-    /// The highest-weighted origin of a text with a line containing every
-    /// query term: the session's line bonus is weighted by it.
+    /// The first origin, by [`SearchOrigin::precedes`], of a text with a
+    /// line containing every query term: the session's line bonus is
+    /// weighted by it.
     pub(super) best_line_origin: Option<SearchOrigin>,
 }
 
@@ -35,7 +36,7 @@ impl OriginCounts {
     /// line bonus.
     pub(super) fn would_raise_line(&self, origin: SearchOrigin) -> bool {
         self.best_line_origin
-            .is_none_or(|best| best.weight() < origin.weight())
+            .is_none_or(|best| origin.precedes(best))
     }
 
     /// Adds `counts`, the counts of `text`, of `origin`, as the session cache

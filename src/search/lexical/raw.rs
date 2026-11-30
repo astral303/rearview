@@ -12,7 +12,7 @@ use super::hit_messages::{MessageTerms, RetrievalTerms};
 use crate::search::byte_search::{AsciiCaselessFinder, DOTTED_CAPITAL_I, KELVIN_SIGN};
 use crate::search::literal::Literal;
 use crate::text_match::{contains_cjk, is_word_separator};
-use std::ops::Range;
+use std::ops::{ControlFlow, Range};
 
 /// The most prefix matches a word counts in a session's body.
 pub(super) const PREFIX_LIMIT: usize = 10;
@@ -52,6 +52,13 @@ impl Counts {
         (!self.prefixes.is_empty() || !self.literals.is_empty())
             && self.prefixes.iter().all(|count| *count > 0)
             && self.contains_every_literal()
+    }
+
+    /// The count of the query's terms the counted text contains: each word
+    /// at a word start and each literal.
+    pub(super) fn distinct_terms(&self) -> usize {
+        self.prefixes.iter().filter(|count| **count > 0).count()
+            + self.literals.iter().filter(|texts| **texts > 0).count()
     }
 
     /// True when the counted texts contain each literal.
@@ -280,21 +287,35 @@ impl RawMatcher<'_> {
         line_at: impl Fn(usize) -> Range<usize>,
         scratch: &mut Counts,
     ) -> bool {
+        self.for_each_line_with_every_term(text, line_at, scratch, |_| ControlFlow::Break(()))
+            .is_break()
+    }
+
+    /// Calls `on_line` with the byte range of each line of `text` containing
+    /// every term of the query, in order, until it breaks. Counts lines as
+    /// [`Self::has_line_with_every_term`] does.
+    pub(super) fn for_each_line_with_every_term(
+        &mut self,
+        text: SearchedText<'_>,
+        line_at: impl Fn(usize) -> Range<usize>,
+        scratch: &mut Counts,
+        mut on_line: impl FnMut(Range<usize>) -> ControlFlow<()>,
+    ) -> ControlFlow<()> {
         let query = self.query;
         let mut from = 0;
         while from <= text.text.len() {
             let Some(candidate) = query.line_candidate(text, from) else {
-                return false;
+                return ControlFlow::Continue(());
             };
             let line = line_at(candidate);
             scratch.clear();
             self.count_searched(text.part(line.clone()), scratch);
             if scratch.contains_every_term() {
-                return true;
+                on_line(line.clone())?;
             }
             from = line.end + 1;
         }
-        false
+        ControlFlow::Continue(())
     }
 
     /// Adds `text` to `counts` as [`Self::count`] does. Returns true when

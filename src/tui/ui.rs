@@ -2,6 +2,7 @@ use crate::clock::{Moment, Zone};
 use crate::config::KeyBindings;
 use crate::history::{Conversation, LoadProgress, OtherRearview};
 use crate::search::LexicalEvidence;
+use crate::search::lexical::stops::StopQuery;
 #[cfg(test)]
 use crate::search::preview::find_normalized_match_ranges;
 use crate::search::preview::{
@@ -9,6 +10,7 @@ use crate::search::preview::{
     build_match_segments, build_match_segments_for_query, merge_match_ranges, sanitize_preview,
     simple_truncate,
 };
+use crate::search::query::{EXACT_HINT, QueryKind};
 use crate::tui::actions_menu::{self, ActionAvailability, SessionAction};
 use crate::tui::app::{
     App, AppMode, DialogMode, HeaderRow, ListSearchMode, LoadingState, OpenSessionStatus,
@@ -340,14 +342,28 @@ fn render_list_status_bar(frame: &mut Frame, app: &App, area: Rect) {
         ]);
     }
 
-    spans.extend([
+    let rest = [
         Span::styled("?", key_style),
         Span::styled("help  ", label_style),
         Span::styled("Esc", key_style),
         Span::styled(" quit  ", label_style),
         Span::styled(REFRESH_KEY, refresh_key),
         Span::styled(" refresh", refresh_label),
-    ]);
+    ];
+    let toggle = [
+        Span::styled("Shift+Tab", key_style),
+        Span::styled(
+            format!(" {}  ", QueryKind::of(app.query()).other().label()),
+            label_style,
+        ),
+    ];
+    let width_of = |spans: &[Span]| spans.iter().map(Span::width).sum::<usize>();
+    if app.list_search_mode() == ListSearchMode::Lexical
+        && width_of(&spans) + width_of(&toggle) + width_of(&rest) <= area.width as usize
+    {
+        spans.extend(toggle);
+    }
+    spans.extend(rest);
 
     let status_line = Line::from(spans);
     let status = Paragraph::new(status_line).style(Style::default().bg(rgb(th().status_bar_bg)));
@@ -639,7 +655,10 @@ fn render_view_mode(frame: &mut Frame, app: &App, state: &ViewState) {
     render_view_content(frame, state, layout.content, app.clock().now());
 
     if state.search_mode == ViewSearchMode::Typing {
-        render_search_input(frame, app, state, layout.status);
+        let [line, bar] =
+            Layout::vertical([Constraint::Length(1), Constraint::Length(1)]).areas(layout.status);
+        render_search_input(frame, state, line);
+        render_view_status_bar(frame, app, state, bar);
     } else {
         render_view_status_bar(frame, app, state, layout.status);
     }
@@ -1226,28 +1245,10 @@ fn render_view_status_bar(frame: &mut Frame, app: &App, state: &ViewState, area:
         Span::raw("  "),
     ]);
 
-    let shows_search = !state.search_matches.is_empty() || state.pending_search.is_some();
-    if state.search_mode == ViewSearchMode::Active && shows_search {
-        let match_count = if state.search_matches.is_empty() {
-            app.view_search_status_text()
-                .map(|status| format!("{status}  "))
-                .unwrap_or_default()
-        } else {
-            format!(
-                "{}/{}  ",
-                state.current_match_index + 1,
-                state.search_matches.len()
-            )
-        };
-        spans.extend([
-            Span::styled("n", key_style),
-            Span::styled("ext  ", label_style),
-            Span::styled("N", key_style),
-            Span::styled("prev  ", label_style),
-            Span::styled(match_count, Style::default().fg(rgb(th().text_secondary))),
-            Span::styled("Esc", key_style),
-            Span::styled(" clear", label_style),
-        ]);
+    if state.search_mode != ViewSearchMode::Off {
+        let used: usize = spans.iter().map(Span::width).sum();
+        let room = (area.width as usize).saturating_sub(used);
+        spans.extend(view_search_spans(app, state, key_style, label_style, room));
     } else {
         spans.extend([
             Span::styled("?", key_style),
@@ -1272,69 +1273,169 @@ fn render_view_status_bar(frame: &mut Frame, app: &App, state: &ViewState, area:
     frame.render_widget(status, area);
 }
 
-fn render_search_input(frame: &mut Frame, app: &App, state: &ViewState, area: Rect) {
-    let match_info = if !state.search_matches.is_empty() {
-        format!(
-            " ({}/{})",
-            state.current_match_index + 1,
-            state.search_matches.len()
-        )
-    } else if state.pending_search.is_some() {
-        app.view_search_status_text()
-            .map(|status| format!(" {status}"))
-            .unwrap_or_default()
-    } else if state.search_query.is_empty() {
-        String::new()
-    } else {
-        " (no matches)".to_string()
-    };
+/// The fewest columns the viewer's status bar truncates the query to; a
+/// narrower bar drops the query with its label.
+const MIN_BAR_QUERY_WIDTH: usize = 8;
 
+/// The search's part of the viewer's status bar, at most `width` columns
+/// wide: the label and query while the search line is closed, the count of
+/// stops once its search returned with `n` and `N`, the key to the other
+/// kind of query, and `Esc`. Where they don't fit, the key to the other kind
+/// is dropped first, then the query is truncated, then dropped with its
+/// label below [`MIN_BAR_QUERY_WIDTH`] columns, then `n` and `N` are
+/// dropped. The count and `Esc` stay.
+fn view_search_spans(
+    app: &App,
+    state: &ViewState,
+    key_style: Style,
+    label_style: Style,
+    width: usize,
+) -> Vec<Span<'static>> {
+    let kind = QueryKind::of(&state.search_query);
+    let secondary = Style::default().fg(rgb(th().text_secondary));
+    let stops = &state.search_stops;
+    let count = app.view_search_status_text().or_else(|| {
+        stops.rule.map(|_| {
+            let position = if stops.stops.is_empty() {
+                0
+            } else {
+                stops.current + 1
+            };
+            format!("{position}/{}", stops.stops.len())
+        })
+    });
+    let label = [
+        Span::styled("/", key_style),
+        Span::styled(format!(" {}: ", kind.label()), label_style),
+    ];
+    let count_spans: Vec<Span<'static>> = count
+        .iter()
+        .map(|count| Span::styled(format!("{count}  "), secondary))
+        .collect();
+    let next_and_prev = [
+        Span::styled("n", key_style),
+        Span::styled("ext  ", label_style),
+        Span::styled("N", key_style),
+        Span::styled("prev  ", label_style),
+    ];
+    let toggle = [
+        Span::styled("Shift+Tab", key_style),
+        Span::styled(format!(" {}  ", kind.other().label()), label_style),
+    ];
+    let esc = [
+        Span::styled("Esc", key_style),
+        Span::styled(" clear", label_style),
+    ];
+    let width_of = |spans: &[Span]| spans.iter().map(Span::width).sum::<usize>();
+    let query_gap = 2;
+
+    let mut query =
+        (state.search_mode == ViewSearchMode::Active).then(|| state.search_query.clone());
+    let mut shows_next_and_prev = count.is_some();
+    let total = |query: &Option<String>, shows_next_and_prev: bool, shows_toggle: bool| {
+        query.as_ref().map_or(0, |query| {
+            width_of(&label) + UnicodeWidthStr::width(query.as_str()) + query_gap
+        }) + width_of(&count_spans)
+            + if shows_next_and_prev {
+                width_of(&next_and_prev)
+            } else {
+                0
+            }
+            + if shows_toggle { width_of(&toggle) } else { 0 }
+            + width_of(&esc)
+    };
+    let shows_toggle = total(&query, shows_next_and_prev, true) <= width;
+    if !shows_toggle && let Some(shown) = &query {
+        let room = width.saturating_sub(
+            total(&None, shows_next_and_prev, false) + width_of(&label) + query_gap,
+        );
+        query = (room >= MIN_BAR_QUERY_WIDTH).then(|| simple_truncate(shown, room));
+    }
+    if total(&query, shows_next_and_prev, shows_toggle) > width {
+        shows_next_and_prev = false;
+    }
+
+    let mut spans = Vec::new();
+    if let Some(query) = query {
+        spans.extend(label);
+        spans.push(Span::styled(
+            format!("{query}  "),
+            Style::default().fg(rgb(th().text_primary)),
+        ));
+    }
+    spans.extend(count_spans);
+    if shows_next_and_prev {
+        spans.extend(next_and_prev);
+    }
+    if shows_toggle {
+        spans.extend(toggle);
+    }
+    spans.extend(esc);
+    spans
+}
+
+/// The search line: the query's label, the query with the cursor after it,
+/// and for a words query the hint at the line's end.
+fn render_search_input(frame: &mut Frame, state: &ViewState, area: Rect) {
+    let kind = QueryKind::of(&state.search_query);
+    let prefix = format!("  {}: ", kind.label());
+    let prefix_width = UnicodeWidthStr::width(prefix.as_str());
+    let query_width = UnicodeWidthStr::width(state.search_query.as_str());
+    let hint = match kind {
+        QueryKind::Words => EXACT_HINT,
+        QueryKind::Exact => "",
+    };
+    let hint_width = UnicodeWidthStr::width(hint);
+    let padding = (area.width as usize).saturating_sub(prefix_width + query_width + hint_width + 1);
+    let shown_hint = if padding > 0 { hint } else { "" };
     let input_line = Line::from(vec![
-        Span::raw("  /"),
+        Span::styled(prefix, Style::default().fg(rgb(th().text_secondary))),
         Span::styled(
-            &state.search_query,
+            state.search_query.clone(),
             Style::default().fg(rgb(th().text_primary)),
         ),
-        Span::styled(match_info, Style::default().fg(rgb(th().text_secondary))),
+        Span::raw(" ".repeat(padding)),
+        Span::styled(shown_hint, Style::default().fg(rgb(th().text_muted))),
     ]);
 
     let input = Paragraph::new(input_line).style(Style::default().bg(rgb(th().status_bar_bg)));
     frame.render_widget(input, area);
 
-    // Position cursor (account for "  /" prefix = 3 columns)
-    let query_width: usize = state
-        .search_query
-        .chars()
-        .map(|c| UnicodeWidthChar::width(c).unwrap_or(0))
-        .sum();
     let max_x = area.x + area.width.saturating_sub(1);
-    let cursor_x = (area.x + 3 + query_width.min(u16::MAX as usize) as u16).min(max_x);
+    let cursor_column = (prefix_width + query_width).min(u16::MAX as usize) as u16;
+    let cursor_x = (area.x + cursor_column).min(max_x);
     frame.set_cursor_position(Position::new(cursor_x, area.y));
 }
 
-/// One match's part of a row: the bytes it covers in the row's text, and
-/// whether it is the match `n`/`N` sit on.
+/// One term's part of a row: the bytes it covers in the row's text, and
+/// whether it is on the line of the stop `n`/`N` sit on.
 struct RowHighlight {
     bytes: Range<usize>,
     is_current: bool,
 }
 
-/// The highlights of each row in `rows` that a search match covers, by row.
+/// The highlights of each row in `rows` that a term of the search covers,
+/// by row, once the search's stops arrived.
 fn match_highlights(state: &ViewState, rows: Range<usize>) -> HashMap<usize, Vec<RowHighlight>> {
     let mut highlights: HashMap<usize, Vec<RowHighlight>> = HashMap::new();
-    let first_visible = state
-        .search_matches
-        .partition_point(|found| found.last_row() < rows.start);
-    for (index, found) in state.search_matches.iter().enumerate().skip(first_visible) {
-        if found.first_row() >= rows.end {
-            break;
-        }
-        for range in found.rows() {
-            highlights.entry(range.row).or_default().push(RowHighlight {
-                bytes: range.bytes.clone(),
-                is_current: index == state.current_match_index,
-            });
-        }
+    if state.search_mode == ViewSearchMode::Off || state.search_stops.rule.is_none() {
+        return highlights;
+    }
+    let query = StopQuery::parse(&state.search_query);
+    if !query.has_terms() {
+        return highlights;
+    }
+    let current = state.current_stop_rows.clone().unwrap_or(0..0);
+    for range in viewer::term_highlights(
+        &state.rendered_lines,
+        rows,
+        viewer::row_content_column(state.show_timing),
+        &query.finder(),
+    ) {
+        highlights.entry(range.row).or_default().push(RowHighlight {
+            is_current: current.contains(&range.row),
+            bytes: range.bytes,
+        });
     }
     highlights
 }
@@ -1479,7 +1580,7 @@ fn render_search_bar(frame: &mut Frame, app: &App, area: Rect) {
     };
 
     let prompt_style = Style::default().fg(rgb(th().accent));
-    let (prompt_spans, prefix_width) = if app.workspace_filter() {
+    let (mut prompt_spans, mut prefix_width) = if app.workspace_filter() {
         (
             vec![
                 Span::raw(" "),
@@ -1496,6 +1597,17 @@ fn render_search_bar(frame: &mut Frame, app: &App, area: Rect) {
         )
     };
 
+    let kind = (!app.query().is_empty() && app.list_search_mode() == ListSearchMode::Lexical)
+        .then(|| QueryKind::of(app.query()));
+    if let Some(kind) = kind {
+        let label = format!("{}: ", kind.label());
+        prefix_width += UnicodeWidthStr::width(label.as_str());
+        prompt_spans.push(Span::styled(
+            label,
+            Style::default().fg(rgb(th().text_secondary)),
+        ));
+    }
+
     let status_style = if app.is_loading() {
         Style::default().fg(rgb(th().accent))
     } else {
@@ -1506,13 +1618,21 @@ fn render_search_bar(frame: &mut Frame, app: &App, area: Rect) {
     let right_budget = available.saturating_sub(prefix_width + min_gap);
     let rendered_status = simple_truncate(&status_text, right_budget);
     let status_width = UnicodeWidthStr::width(rendered_status.as_str());
+    let hint = format!("{EXACT_HINT}   ");
+    let hint_width = UnicodeWidthStr::width(hint.as_str());
+    // Dropped rather than truncated where the bar is narrow, as the filter
+    // cue is.
+    let hint_fits = kind == Some(QueryKind::Words)
+        && right_budget > status_width + hint_width + UnicodeWidthStr::width(app.query());
+    let hint_width = if hint_fits { hint_width } else { 0 };
     // The count alone cannot say whether it counts the whole history, and the
     // filters are too wide to sit here, so this cues the key that lists them.
     // Dropped rather than cut where the bar is narrow, as the transient
     // semantic status is.
     let cue_fits = app.has_active_filters()
-        && right_budget >= status_width + UnicodeWidthStr::width(FILTER_CUE);
-    let right_width = status_width
+        && right_budget >= hint_width + status_width + UnicodeWidthStr::width(FILTER_CUE);
+    let right_width = hint_width
+        + status_width
         + if cue_fits {
             UnicodeWidthStr::width(FILTER_CUE)
         } else {
@@ -1533,8 +1653,14 @@ fn render_search_bar(frame: &mut Frame, app: &App, area: Rect) {
     spans.extend([
         Span::styled(rendered_query, query_style),
         Span::raw(" ".repeat(padding)),
-        Span::styled(rendered_status, status_style),
     ]);
+    if hint_fits {
+        spans.push(Span::styled(
+            hint,
+            Style::default().fg(rgb(th().text_muted)),
+        ));
+    }
+    spans.push(Span::styled(rendered_status, status_style));
     if cue_fits {
         spans.extend([
             Span::styled(" · ", Style::default().fg(rgb(th().text_muted))),
@@ -1819,6 +1945,11 @@ fn render_export_menu(frame: &mut Frame, selected: usize, is_yank: bool) {
     frame.render_widget(menu_content, inner);
 }
 
+/// The keys that switch a query between words and exact text, as the help
+/// lists them.
+const EXACT_TOGGLE_KEYS: &str = "Shift+Tab / Ctrl+/";
+const EXACT_TOGGLE_HELP: &str = "Words / exact text (\")";
+
 fn render_help_overlay(
     frame: &mut Frame,
     is_view_mode: bool,
@@ -1851,6 +1982,7 @@ fn render_help_overlay(
             ("G / End".into(), "Jump to bottom"),
             ("/".into(), "Search"),
             ("n / N".into(), "Next / prev match"),
+            (EXACT_TOGGLE_KEYS.into(), EXACT_TOGGLE_HELP),
             ("t".into(), "Cycle tools: off/trunc/full"),
             ("T".into(), "Toggle thinking"),
             ("i".into(), "Toggle timing"),
@@ -1878,6 +2010,7 @@ fn render_help_overlay(
             ("PgUp / PgDn".into(), "Jump by page"),
             ("Home / End".into(), "Jump to first/last"),
             ("Tab".into(), "Toggle scope (All/Project)"),
+            (EXACT_TOGGLE_KEYS.into(), EXACT_TOGGLE_HELP),
         ];
         if semantic_available {
             shortcuts.push(("Ctrl+T".into(), "Toggle semantic search"));
@@ -2984,7 +3117,8 @@ mod tests {
     }
 
     #[test]
-    fn match_across_two_rows_highlights_its_part_of_each() {
+    fn stop_across_two_rows_colours_its_terms_on_each() {
+        use crate::search::lexical::stops::StopQuery;
         use crate::tui::app::AppMode;
         use crossterm::event::{KeyCode, KeyModifiers};
 
@@ -3003,6 +3137,15 @@ mod tests {
         {
             app.handle_key(key, KeyModifiers::empty(), 17);
         }
+        let query = StopQuery::parse("cache rebuild");
+        let terms = |state: &ViewState| {
+            viewer::term_highlights(
+                &state.rendered_lines,
+                0..state.rendered_lines.len(),
+                viewer::row_content_column(state.show_timing),
+                &query.finder(),
+            )
+        };
         let frame_width = (40..=100)
             .find(|&width| {
                 app.check_view_resize(width);
@@ -3011,9 +3154,10 @@ mod tests {
                 let AppMode::View(state) = app.app_mode() else {
                     unreachable!()
                 };
-                state.search_matches[0].rows().len() == 2
+                let found = terms(state);
+                found.len() == 2 && found[0].row != found[1].row
             })
-            .expect("a width that breaks the phrase");
+            .expect("a width that puts the two words on two rows");
         let AppMode::View(state) = app.app_mode() else {
             unreachable!()
         };
@@ -3024,8 +3168,7 @@ mod tests {
             .draw(|frame| render_view_content(frame, state, frame.area(), now))
             .unwrap();
 
-        let found = &state.search_matches[0];
-        for (range, word) in found.rows().iter().zip(["cache", "rebuild"]) {
+        for (range, word) in terms(state).iter().zip(["cache", "rebuild"]) {
             let y = (range.row - state.scroll_offset) as u16;
             let row = row_text(&terminal, y);
             let start = row[..row.find(word).unwrap()].chars().count() as u16;
@@ -3662,9 +3805,9 @@ mod tests {
         assert!(!landed.contains("alpha"), "{landed:?}");
     }
 
-    /// The prompt is `" ❯ "`, so the query starts at column 3; `column_of`
-    /// cannot find it past the non-ASCII prompt.
-    const QUERY_COLUMN: u16 = 3;
+    /// The prompt is `" ❯ "` and the label `words: `, so the query starts at
+    /// column 10; `column_of` cannot find it past the non-ASCII prompt.
+    const QUERY_COLUMN: u16 = 10;
 
     /// A listed id and a missing one color the query alike; the listed case
     /// stands for both.
@@ -4007,6 +4150,54 @@ mod tests {
             .find("^R refresh")
             .unwrap_or_else(|| panic!("{line:?}"));
         assert!(quit < refresh, "{line:?}");
+    }
+
+    /// The list's status bar `width` columns wide, in lexical mode with the
+    /// semantic toggle offered and the query `cache`.
+    fn lexical_list_status_bar_with_semantic_toggle(width: u16) -> String {
+        let mut app = App::new_with_options(
+            vec![test_conversation()],
+            ToolDisplayMode::Truncated,
+            false,
+            KeyBindings::default(),
+            vec![],
+            TuiSearchOptions {
+                default_mode: ListSearchMode::Semantic,
+            },
+            test_environment(Vec::new(), None),
+        );
+        app.handle_key(
+            crossterm::event::KeyCode::Char('t'),
+            crossterm::event::KeyModifiers::CONTROL,
+            10,
+        );
+        assert_eq!(app.list_search_mode(), ListSearchMode::Lexical);
+        app.set_query_for_test("cache");
+        let mut terminal = Terminal::new(TestBackend::new(width, 1)).unwrap();
+        terminal
+            .draw(|frame| render_list_status_bar(frame, &app, frame.area()))
+            .unwrap();
+        row_text(&terminal, 0).trim_end().to_owned()
+    }
+
+    #[test]
+    fn list_status_bar_shows_exact_toggle_at_120_columns() {
+        let line = lexical_list_status_bar_with_semantic_toggle(120);
+        assert!(
+            line.contains("semantic·lex  Shift+Tab exact  ?help") && line.ends_with("^R refresh"),
+            "{line:?}"
+        );
+    }
+
+    #[test]
+    fn list_status_bar_drops_exact_toggle_whole_at_80_columns() {
+        let line = lexical_list_status_bar_with_semantic_toggle(80);
+        assert!(
+            line.contains("semantic·lex  ?help")
+                && !line.contains("Shift+Tab")
+                && line.ends_with("^R refresh"),
+            "{line:?}"
+        );
     }
 
     /// A file opened directly, in the viewer at 160 columns.

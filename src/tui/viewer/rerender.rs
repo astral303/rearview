@@ -79,14 +79,14 @@ pub fn entry_rendering_alone(
     id: &ToolOutputId,
 ) -> Option<usize> {
     let entry_index = id.entry_index()?;
-    renders_alone(conversation.entry(entry_index)?, options).then_some(entry_index)
+    renders_alone(conversation.entry(entry_index)?, entry_index, options).then_some(entry_index)
 }
 
-fn renders_alone(entry: &LogEntry, options: &RenderOptions) -> bool {
+fn renders_alone(entry: &LogEntry, entry_index: usize, options: &RenderOptions) -> bool {
     let is_message = matches!(entry, LogEntry::User { .. } | LogEntry::Assistant { .. });
     let is_in_run = options.tool_display.is_summary()
-        && (tool_only_assistant_summary(entry, options).is_some()
-            || classify_user_tool_entry(entry, options, None).is_some());
+        && (tool_only_assistant_summary(entry, entry_index, options).is_some()
+            || classify_user_tool_entry(entry, entry_index, options, None).is_some());
     is_message && !is_in_run
 }
 
@@ -138,7 +138,7 @@ pub fn render_message_in_place(
     let Some(entry) = conversation.entry(entry_index) else {
         return MessageInPlace::Unchanged;
     };
-    let new_message = if renders_alone(entry, options) {
+    let new_message = if renders_alone(entry, entry_index, options) {
         render_entry_alone(conversation, options, entry_index, entry)
     } else if options.tool_display.is_summary() {
         render_run_alone(conversation, options, entry_index)

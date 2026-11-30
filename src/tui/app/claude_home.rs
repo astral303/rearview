@@ -124,6 +124,24 @@ impl ClaudeHome {
         path
     }
 
+    /// [`Self::write_subagent`] with one line per record.
+    pub(crate) fn write_subagent_records(
+        &self,
+        transcript: &Path,
+        agent: &str,
+        records: &[serde_json::Value],
+    ) -> PathBuf {
+        let directory = transcript.with_extension("").join("subagents");
+        std::fs::create_dir_all(&directory).unwrap();
+        let path = directory.join(format!("agent-{agent}.jsonl"));
+        let lines = records
+            .iter()
+            .map(serde_json::Value::to_string)
+            .collect::<Vec<_>>();
+        std::fs::write(&path, lines.join("\n") + "\n").unwrap();
+        path
+    }
+
     /// Rewrite the transcript at `path` from its first line: one user
     /// message per text, sent `minute` past noon a second apart. A load
     /// reads a rewritten transcript whole, where it reads an appended one on

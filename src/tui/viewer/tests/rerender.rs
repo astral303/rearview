@@ -139,6 +139,7 @@ impl Modes {
             show_thinking: self.show_thinking,
             show_timing: self.show_timing,
             content_width: 60,
+            revealed_blocks: BTreeSet::new(),
             expanded_tool_outputs,
             can_expand: true,
             today: today(),
@@ -146,10 +147,6 @@ impl Modes {
         }
     }
 }
-
-/// A query matching rows in most entries, above, inside and below the one
-/// rendered again.
-const QUERY: &str = "e";
 
 /// Every output a click toggles in `lines`, in row order, each once.
 fn clickable_ids(lines: &[RenderedLine]) -> Vec<ToolOutputId> {
@@ -201,9 +198,8 @@ fn assert_outputs_render_in_place_as_whole_render(
                 }
                 let after = modes.options(toggled_set);
                 let mut shown = whole.clone();
-                let mut matches = find_matches(&shown.lines, QUERY);
 
-                let replaced = replaced_rows(
+                replaced_rows(
                     render_message_in_place(conversation, &after, shown.rows(), entry),
                     &format!("{case}: toggling {id:?}"),
                 );
@@ -213,14 +209,8 @@ fn assert_outputs_render_in_place_as_whole_render(
                     expected.shape(),
                     "{case}: toggling {id:?} in place renders as a whole render"
                 );
-                update_matches_in_replaced_rows(&mut matches, &shown.lines, QUERY, &replaced);
-                assert_eq!(
-                    matches,
-                    find_matches(&shown.lines, QUERY),
-                    "{case}: the matches updated after toggling {id:?} are a search's"
-                );
 
-                let replaced = replaced_rows(
+                replaced_rows(
                     render_message_in_place(conversation, &first, shown.rows(), entry),
                     &format!("{case}: toggling {id:?} back"),
                 );
@@ -228,12 +218,6 @@ fn assert_outputs_render_in_place_as_whole_render(
                     shown.shape(),
                     whole.shape(),
                     "{case}: toggling {id:?} back renders as the first render"
-                );
-                update_matches_in_replaced_rows(&mut matches, &shown.lines, QUERY, &replaced);
-                assert_eq!(
-                    matches,
-                    find_matches(&shown.lines, QUERY),
-                    "{case}: the matches updated after toggling {id:?} back are a search's"
                 );
             }
         }
@@ -463,112 +447,6 @@ fn second_output_of_entry_expands_in_place_beside_first_as_whole_render() {
             expected.shape(),
             "{modes:?}: the second call expanded beside the first renders as a whole render"
         );
-    }
-}
-
-/// `count` words, `<prefix>01` onwards, long enough to wrap.
-fn numbered_words(prefix: &str, count: usize) -> String {
-    (1..=count)
-        .map(|word| format!("{prefix}{word:02}"))
-        .collect::<Vec<_>>()
-        .join(" ")
-}
-
-/// A message, an assistant entry of text and a call whose input is
-/// truncated, and a message. Each entry's text wraps across rows: its words
-/// start with `before`, `inside` and `after`.
-fn wrapped_text_around_call() -> ParsedConversation {
-    let records = [
-        format!(
-            r#"{{"type":"user","message":{{"role":"user","content":"{}"}}}}"#,
-            numbered_words("before", 40)
-        ),
-        format!(
-            r#"{{"type":"assistant","message":{{"role":"assistant","content":[{{"type":"text","text":"{}"}},{{"type":"tool_use","id":"toolu_a","name":"Bash","input":{{"command":"{}"}}}}]}}}}"#,
-            numbered_words("inside", 40),
-            numbered_lines("line", 6)
-        ),
-        format!(
-            r#"{{"type":"user","message":{{"role":"user","content":"{}"}}}}"#,
-            numbered_words("after", 40)
-        ),
-    ];
-    conversation_of(
-        records
-            .iter()
-            .enumerate()
-            .map(|(entry_index, record)| RenderableEntry {
-                entry_index,
-                entry: claude_entry(record),
-            })
-            .collect(),
-    )
-}
-
-/// For each of `prefixes`, a phrase of two words of `lines` that a row
-/// break at a space splits: the last word of one row and the first word
-/// continuing it on the next.
-fn phrases_across_rows(lines: &[RenderedLine], prefixes: &[&str]) -> Vec<String> {
-    prefixes
-        .iter()
-        .map(|prefix| {
-            lines
-                .windows(2)
-                .filter(|pair| pair[1].continuation != RowContinuation::None)
-                .find_map(|pair| {
-                    let above = pair[0].text();
-                    let continued = pair[1].text();
-                    let breaks_at_space =
-                        above.ends_with(' ') || pair[1].continuation == RowContinuation::AfterSpace;
-                    if !breaks_at_space {
-                        return None;
-                    }
-                    let last = above.split_whitespace().last()?;
-                    let first = continued[continued.len() - pair[1].continued_text_len..]
-                        .split_whitespace()
-                        .next()?;
-                    (last.starts_with(prefix) && first.starts_with(prefix))
-                        .then(|| format!("{last} {first}"))
-                })
-                .unwrap_or_else(|| panic!("a `{prefix}` phrase wraps across rows"))
-        })
-        .collect()
-}
-
-#[test]
-fn matches_of_phrases_wrapped_in_and_around_entry_update_as_search() {
-    let conversation = wrapped_text_around_call();
-    let modes = Modes {
-        tool_display: ToolDisplayMode::Truncated,
-        show_timing: false,
-        show_thinking: false,
-    };
-    let collapsed = modes.options(BTreeSet::new());
-    let whole = Shown::of(render_parsed_conversation(&conversation, &collapsed));
-    let call = clickable_ids(&whole.lines)
-        .pop()
-        .expect("the call's input toggles");
-    let expanded = modes.options(BTreeSet::from([call]));
-
-    for phrase in phrases_across_rows(&whole.lines, &["before", "inside", "after"]) {
-        let mut shown = whole.clone();
-        let mut matches = find_matches(&shown.lines, &phrase);
-        assert!(
-            matches.iter().any(|found| found.rows().len() == 2),
-            "{phrase:?} covers two rows"
-        );
-        for (options, toggle) in [(&expanded, "expanding"), (&collapsed, "collapsing")] {
-            let replaced = replaced_rows(
-                render_message_in_place(&conversation, options, shown.rows(), 1),
-                &format!("{toggle} the call"),
-            );
-            update_matches_in_replaced_rows(&mut matches, &shown.lines, &phrase, &replaced);
-            assert_eq!(
-                matches,
-                find_matches(&shown.lines, &phrase),
-                "the matches of {phrase:?} updated after {toggle} the call are a search's"
-            );
-        }
     }
 }
 

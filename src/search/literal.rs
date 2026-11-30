@@ -134,12 +134,6 @@ impl Literal {
         Self::with_case_mode(text, case_mode)
     }
 
-    /// A literal that ignores case even when it contains an uppercase letter,
-    /// as the viewer's search does.
-    pub fn ignoring_case(text: String) -> Self {
-        Self::with_case_mode(text, CaseMode::Insensitive)
-    }
-
     fn with_case_mode(text: String, case_mode: CaseMode) -> Self {
         let text = collapse_whitespace(&text);
         let mut folded = Vec::with_capacity(text.len());
@@ -682,8 +676,6 @@ mod tests {
             "mise run check",
         ]
         .map(|literal| Literal::new(literal.to_owned()));
-        let ignoring_case = ["\u{212A}it", "Mixed Case", "SQLITE_PROTOCOL"]
-            .map(|literal| Literal::ignoring_case(literal.to_owned()));
         let far_apart = format!(
             "\u{212A}it kit{}kit \u{212A}it\n{}mise run chec\u{212A} m\u{130}se run check",
             " x".repeat(200),
@@ -724,7 +716,7 @@ mod tests {
             "abİ abi ABI",
             "kit \u{212A}it KIT",
         ];
-        for literal in literals.iter().chain(&ignoring_case) {
+        for literal in &literals {
             for text in texts {
                 let expected = ranges_folding_each_char(literal, text);
                 assert_eq!(

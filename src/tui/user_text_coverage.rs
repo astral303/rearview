@@ -5,18 +5,15 @@
 //! shows it in.
 
 use super::export::{ExportFormat, ExportOptions, export_content};
-use super::viewer::{
-    RenderOptions, ToolDisplayMode, find_matches, parse_conversation_file_interactively,
-    render_parsed_conversation,
-};
+use super::viewer::{StopTexts, parse_conversation_file_interactively};
 use crate::agent::refs::MessageRange;
 use crate::agent::retrieval::segment_texts;
 use crate::agent::transcript::{AgentTranscript, agent_part_text};
-use crate::clock::{Clock, TestClock};
 use crate::history::environment::test_support::{cache_session, current_copy, test_cache_base};
 use crate::history::provider::contract_tests::list_row;
 use crate::history::{Conversation, InteractiveCache, Source};
 use crate::search::lexical::SessionSearchTexts;
+use crate::search::lexical::stops::StopQuery;
 use crate::search::literal::{Literal, build_literal_corpus_within};
 use crate::time_filter::TimeFilter;
 use serde_json::{Value, json};
@@ -130,7 +127,11 @@ impl Surfaces {
         .text;
         let cached = SessionSearchTexts::read(self.cached_row.cached_session.as_ref().unwrap())
             .expect("the cache holds the copy");
-        let viewer = self.viewer_lines();
+        let viewer = StopTexts::of(&self.viewer_conversation());
+        let viewer_stops = StopQuery::parse(&format!("\"{query}\""))
+            .finder()
+            .session_stops(viewer.origins_and_texts(), &|| true)
+            .expect("a search that keeps going ends");
         BTreeMap::from([
             ("list search, fresh read", literal.matches(&fresh)),
             ("list search, cached read", literal.matches(cached.joined())),
@@ -144,7 +145,7 @@ impl Surfaces {
                 "agent read",
                 !self.agent_read_messages_matching(&literal).is_empty(),
             ),
-            ("viewer /", !find_matches(&viewer, query).is_empty()),
+            ("viewer /", !viewer_stops.stops.is_empty()),
             (
                 "exports",
                 [
@@ -190,25 +191,14 @@ impl Surfaces {
             .collect()
     }
 
-    fn viewer_lines(&self) -> Vec<super::viewer::RenderedLine> {
+    fn viewer_conversation(&self) -> super::viewer::ParsedConversation {
         let row = &self.cached_row;
-        let conversation = current_copy(parse_conversation_file_interactively(
+        current_copy(parse_conversation_file_interactively(
             &InteractiveCache::at(test_cache_base()),
             row.cache_address.as_ref().unwrap(),
             &row.publication,
         ))
-        .conversation;
-        let options = RenderOptions {
-            tool_display: ToolDisplayMode::Full,
-            show_thinking: true,
-            show_timing: false,
-            content_width: 200,
-            expanded_tool_outputs: BTreeSet::new(),
-            can_expand: false,
-            today: TestClock::default().today(),
-            zone: TestClock::default().zone(),
-        };
-        render_parsed_conversation(&conversation, &options).lines
+        .conversation
     }
 
     fn export(&self, format: ExportFormat) -> String {

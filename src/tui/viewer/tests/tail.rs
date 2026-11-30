@@ -1045,6 +1045,7 @@ fn other_options_than_shown_rows_render_whole() {
         (
             "expanded set",
             RenderOptions {
+                revealed_blocks: Default::default(),
                 expanded_tool_outputs: BTreeSet::from([make_tool_output_id(
                     1,
                     None,

@@ -1512,14 +1512,6 @@ fn search_view_for(app: &mut App, query: &str) {
     finish_view_search(app);
 }
 
-/// Resize the open view to `frame_width`, and show the matches of the
-/// search the resize starts.
-fn resize_view_and_search(app: &mut App, frame_width: usize) {
-    app.check_view_resize(frame_width);
-    finish_view_render(app, 17);
-    finish_view_search(app);
-}
-
 pub(super) fn view_state(app: &App) -> &ViewState {
     match app.app_mode() {
         AppMode::View(state) => state,
@@ -1527,43 +1519,55 @@ pub(super) fn view_state(app: &App) -> &ViewState {
     }
 }
 
-/// The words of the current match, across the rows it covers.
-fn current_match_words(app: &App) -> Vec<String> {
+/// The terms coloured on the current stop's rows, in order, each with its
+/// row.
+fn current_stop_term_ranges(app: &App) -> Vec<crate::tui::viewer::RowRange> {
     let state = view_state(app);
-    state.search_matches[state.current_match_index]
-        .rows()
-        .iter()
-        .flat_map(|range| {
-            state.rendered_lines[range.row].text()[range.bytes.clone()]
-                .split_whitespace()
-                .map(str::to_owned)
-                .collect::<Vec<_>>()
-        })
+    let rows = state
+        .current_stop_rows
+        .clone()
+        .expect("the current stop's rows are found");
+    let query = crate::search::lexical::stops::StopQuery::parse(&state.search_query);
+    crate::tui::viewer::term_highlights(
+        &state.rendered_lines,
+        rows,
+        crate::tui::viewer::row_content_column(state.show_timing),
+        &query.finder(),
+    )
+}
+
+/// The terms coloured on the current stop's rows, in order.
+pub(super) fn current_stop_terms(app: &App) -> Vec<String> {
+    let state = view_state(app);
+    current_stop_term_ranges(app)
+        .into_iter()
+        .map(|range| state.rendered_lines[range.row].text()[range.bytes].to_owned())
         .collect()
 }
 
 #[test]
-fn n_and_capital_n_step_through_each_match_and_count_counts_matches() {
+fn n_and_capital_n_step_through_each_stop_and_wrap() {
     let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("matches.jsonl");
-    write_named_conversation(&path, "cache rebuild, then cache rebuild again");
+    let path = dir.path().join("stops.jsonl");
+    write_named_conversation(&path, "cache rebuild first\nthen\ncache rebuild again");
     let mut app = app_with_tool_conversation(path, ToolDisplayMode::Hidden);
 
-    search_view_for(&mut app, "cache rebuild");
+    search_view_for(&mut app, "rebuild cache");
     let state = view_state(&app);
-    assert_eq!(state.search_matches.len(), 2);
-    assert_eq!(state.current_match_index, 0);
+    assert_eq!(state.search_stops.stops.len(), 2);
+    assert_eq!(state.search_stops.current, 0);
 
     press(&mut app, KeyCode::Char('n'));
-    assert_eq!(view_state(&app).current_match_index, 1);
+    assert_eq!(view_state(&app).search_stops.current, 1);
     press(&mut app, KeyCode::Char('n'));
-    assert_eq!(view_state(&app).current_match_index, 0);
+    assert_eq!(view_state(&app).search_stops.current, 0);
     press(&mut app, KeyCode::Char('N'));
-    assert_eq!(view_state(&app).current_match_index, 1);
+    assert_eq!(view_state(&app).search_stops.current, 1);
+    assert_eq!(current_stop_terms(&app), ["cache", "rebuild"]);
 }
 
 #[test]
-fn resize_that_moves_break_keeps_match() {
+fn resize_that_moves_break_keeps_stop_without_search() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("wrapped.jsonl");
     write_named_conversation(&path, &format!("{} cache rebuild", "word ".repeat(30)));
@@ -1572,50 +1576,73 @@ fn resize_that_moves_break_keeps_match() {
 
     let mut crossed_rows = false;
     for frame_width in 40..=100 {
-        resize_view_and_search(&mut app, frame_width);
+        resize_view(&mut app, frame_width);
         let state = view_state(&app);
-        assert_eq!(state.search_matches.len(), 1, "frame width {frame_width}");
-        assert_eq!(current_match_words(&app), ["cache", "rebuild"]);
-        crossed_rows |= state.search_matches[0].rows().len() > 1;
+        assert_eq!(state.pending_search, None, "frame width {frame_width}");
+        assert_eq!(state.search_stops.stops.len(), 1);
+        assert_eq!(current_stop_terms(&app), ["cache", "rebuild"]);
+        crossed_rows |= state.current_stop_rows.clone().unwrap().len() > 1;
     }
     assert!(crossed_rows);
 }
 
-/// A frame width at which the only match covers two rows.
-fn width_breaking_the_match(app: &mut App) -> usize {
+/// Resize the open view to `frame_width` and show its rows.
+fn resize_view(app: &mut App, frame_width: usize) {
+    app.check_view_resize(frame_width);
+    finish_view_render(app, 17);
+}
+
+/// A frame width at which the only stop's line covers two rows.
+fn width_breaking_the_stop(app: &mut App) -> usize {
     (40..=100)
         .find(|&frame_width| {
-            resize_view_and_search(app, frame_width);
-            view_state(app).search_matches[0].rows().len() == 2
+            resize_view(app, frame_width);
+            view_state(app)
+                .current_stop_rows
+                .clone()
+                .is_some_and(|rows| rows.len() == 2)
         })
-        .expect("a width that breaks the phrase")
+        .expect("a width that breaks the line")
+}
+
+/// A frame width at which the current stop's two terms show on two rows.
+fn width_breaking_between_terms(app: &mut App) -> usize {
+    (40..=100)
+        .find(|&frame_width| {
+            resize_view(app, frame_width);
+            let terms = current_stop_term_ranges(app);
+            terms.len() == 2 && terms[0].row != terms[1].row
+        })
+        .expect("a width that breaks between the terms")
 }
 
 #[test]
-fn stepping_onto_match_that_starts_on_bottom_row_shows_its_last_row() {
+fn stepping_onto_stop_whose_terms_start_on_bottom_row_shows_both_terms() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("wrapped.jsonl");
     write_named_conversation(&path, &format!("{} cache rebuild", "word ".repeat(400)));
     let mut app = app_with_tool_conversation(path, ToolDisplayMode::Hidden);
     search_view_for(&mut app, "cache rebuild");
-    width_breaking_the_match(&mut app);
+    width_breaking_between_terms(&mut app);
     let viewport_height = 17;
-    let first_row = view_state(&app).search_matches[0].first_row();
+    let terms = current_stop_term_ranges(&app);
+    let (first, last) = (terms[0].row, terms[1].row);
     if let AppMode::View(state) = &mut app.app_mode {
-        state.scroll_offset = first_row + 1 - viewport_height;
+        state.scroll_offset = first + 1 - viewport_height;
     }
 
     press(&mut app, KeyCode::Char('n'));
 
     let state = view_state(&app);
-    let found = &state.search_matches[state.current_match_index];
     let viewport = state.scroll_offset..state.scroll_offset + viewport_height;
-    assert!(viewport.contains(&found.first_row()), "{viewport:?}");
-    assert!(viewport.contains(&found.last_row()), "{viewport:?}");
+    assert!(
+        viewport.contains(&first) && viewport.contains(&last),
+        "both terms show: rows {first} and {last} in {viewport:?}"
+    );
 }
 
 #[test]
-fn resize_while_typing_search_keeps_match() {
+fn resize_while_typing_search_keeps_stop() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("wrapped.jsonl");
     write_named_conversation(&path, &format!("{} cache rebuild", "word ".repeat(30)));
@@ -1624,15 +1651,16 @@ fn resize_while_typing_search_keeps_match() {
     for c in "cache rebuild".chars() {
         press(&mut app, KeyCode::Char(c));
     }
+    finish_view_search(&mut app);
     assert_eq!(view_state(&app).search_mode, ViewSearchMode::Typing);
 
-    let frame_width = width_breaking_the_match(&mut app);
-    resize_view_and_search(&mut app, frame_width + 20);
+    let frame_width = width_breaking_the_stop(&mut app);
+    resize_view(&mut app, frame_width + 20);
 
     let state = view_state(&app);
     assert_eq!(state.search_mode, ViewSearchMode::Typing);
-    assert_eq!(state.search_matches.len(), 1);
-    assert_eq!(current_match_words(&app), ["cache", "rebuild"]);
+    assert_eq!(state.search_stops.stops.len(), 1);
+    assert_eq!(current_stop_terms(&app), ["cache", "rebuild"]);
 }
 
 #[test]
