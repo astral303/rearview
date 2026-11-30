@@ -54,6 +54,27 @@ enum LiteralSearch {
     EachChar(Option<WordFinders>),
 }
 
+/// What a search knows of a text's dotted capitals I (`İ`) and Kelvin signs:
+/// a case-insensitive literal's matches around one depend on more than the
+/// text's ASCII bytes.
+#[derive(Clone, Copy)]
+enum TextCapitals {
+    /// The search looks for them.
+    Unknown,
+    /// The caller knows the text contains neither.
+    Absent,
+}
+
+impl TextCapitals {
+    /// The byte where `text` first contains one of `matchable`.
+    fn first_in(self, matchable: NonAsciiCapitals, text: &str) -> Option<usize> {
+        match self {
+            Self::Unknown => matchable.first_in(text),
+            Self::Absent => None,
+        }
+    }
+}
+
 /// A finder for each of the literal's words.
 #[derive(Debug, Clone)]
 enum WordFinders {
@@ -186,10 +207,13 @@ impl Literal {
         found
     }
 
-    /// The byte where the first match in `text` starts.
-    pub fn first_match_start(&self, text: &str) -> Option<usize> {
+    /// The byte where the first match in `text` starts, in a text without a
+    /// dotted capital I (`İ`) or a Kelvin sign. Reads `text` up to about the
+    /// end of the match, or to its end without one, so a search on from each
+    /// match reads the text about once.
+    pub fn first_match_start_without_capitals(&self, text: &str) -> Option<usize> {
         let mut first = None;
-        self.scan(text, |start, _| {
+        self.scan_text(text, TextCapitals::Absent, |start, _| {
             first = Some(start);
             ControlFlow::Break(())
         });
@@ -215,7 +239,17 @@ impl Literal {
     /// containing the character can cover one character at a time. Any other
     /// literal first checks that `text` contains each of its words, when it
     /// can, then folds `text` one character at a time.
-    fn scan(&self, text: &str, mut on_match: impl FnMut(usize, usize) -> ControlFlow<()>) {
+    fn scan(&self, text: &str, on_match: impl FnMut(usize, usize) -> ControlFlow<()>) {
+        self.scan_text(text, TextCapitals::Unknown, on_match);
+    }
+
+    /// [`Self::scan`] of a text whose [`TextCapitals`] are `capitals`.
+    fn scan_text(
+        &self,
+        text: &str,
+        capitals: TextCapitals,
+        mut on_match: impl FnMut(usize, usize) -> ControlFlow<()>,
+    ) {
         if self.folded.is_empty() {
             return;
         }
@@ -224,7 +258,7 @@ impl Literal {
             LiteralSearch::EachChar(finders) => {
                 if finders
                     .as_ref()
-                    .is_none_or(|finders| self.may_occur_in(text, finders))
+                    .is_none_or(|finders| self.may_occur_in(text, finders, capitals))
                 {
                     self.scan_each_char(text, on_match);
                 }
@@ -233,7 +267,7 @@ impl Literal {
         };
         let first_capital = finders
             .non_ascii_capitals()
-            .and_then(|capitals| capitals.first_in(text));
+            .and_then(|matchable| capitals.first_in(matchable, text));
         let mut from = 0;
         let mut last_match_end = 0;
         loop {
@@ -378,10 +412,10 @@ impl Literal {
     /// False when `text` lacks one of the literal's words and can't contain
     /// a match. A case-insensitive literal may match any text containing a
     /// character whose lowercase contains one of its letters.
-    fn may_occur_in(&self, text: &str, finders: &WordFinders) -> bool {
+    fn may_occur_in(&self, text: &str, finders: &WordFinders, capitals: TextCapitals) -> bool {
         finders
             .non_ascii_capitals()
-            .is_some_and(|capitals| capitals.first_in(text).is_some())
+            .is_some_and(|matchable| capitals.first_in(matchable, text).is_some())
             || (0..self.words.len()).all(|index| finders.contains_word(index, text))
     }
 
