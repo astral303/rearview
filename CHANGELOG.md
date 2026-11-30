@@ -37,9 +37,9 @@
   without either character aren't searched faster.
 - Improve search ranking by match origin: edits and replies outrank file
   reads. In the session list's search and `agent search`, a match in an edit
-  now scores highest, then a match in a prompt, reply, thinking or command,
-  then a match in tool output, then a match in the result of a read or
-  search.
+  or a written file's content now scores highest, then a match in a prompt,
+  reply, thinking or command, then a match in tool output, then a match in
+  the result of a read or search.
   - A session with one line containing every query word now scores higher
     than a session with the words on separate lines.
   - A search made only of quoted text or of words containing `_` is now
@@ -266,6 +266,12 @@
   line.
   - A Claude Code result that was an image alone showed as JSON with the
     image's data.
+- Fix a write call showing only its header. It now shows the content it
+  wrote below the header, and search finds that content.
+  - Kimi Code's `Write` in append mode now shows as `Append: notes.md`.
+- Fix a Grok Build edit showing its diff twice, in the call and in its
+  result. The result of an edit or a write now shows Grok Build's message,
+  such as `The file notes.md has been updated successfully.`
 
 #### `rearview agent` commands
 

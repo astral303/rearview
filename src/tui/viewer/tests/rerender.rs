@@ -668,13 +668,13 @@ fn every_agents_outputs_render_in_place_as_in_whole_render() {
     // Every agent's session has a tool run that a click toggles in summary
     // mode.
     let expected = [
-        ("Claude", 56),
+        ("Claude", 64),
         ("Codex", 108),
-        ("OpenCode", 44),
-        ("Kimi", 64),
-        ("Grok", 40),
-        ("Pi", 40),
-        ("Omp", 48),
+        ("OpenCode", 52),
+        ("Kimi", 72),
+        ("Grok", 48),
+        ("Pi", 48),
+        ("Omp", 56),
     ]
     .map(|(name, count)| (name.to_owned(), count));
     assert_eq!(

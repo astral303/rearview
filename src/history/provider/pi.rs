@@ -336,6 +336,9 @@ pub(super) mod tests {
                     r#"{"type":"message","id":"edit-a","parentId":"edit-u","timestamp":"2024-03-01T00:20:01.000Z","message":{"role":"assistant","content":[{"type":"toolCall","id":"call_edit","name":"edit","arguments":{"path":"notes.txt","edits":[{"oldText":"the release steps","newText":"EDIT_DIFF_SENTINEL: the dated release steps"}]}}]}}"#,
                     r#"{"type":"message","id":"edit-t","parentId":"edit-a","timestamp":"2024-03-01T00:20:02.000Z","message":{"role":"toolResult","toolCallId":"call_edit","toolName":"edit","content":[{"type":"text","text":"Successfully replaced 1 block(s) in notes.txt."}]}}"#,
                     r#"{"type":"message","id":"edit-r","parentId":"edit-t","timestamp":"2024-03-01T00:20:03.000Z","message":{"role":"assistant","content":[{"type":"text","text":"The release steps are dated."}]}}"#,
+                    r##"{"type":"message","id":"write-a","parentId":"edit-r","timestamp":"2024-03-01T00:21:01.000Z","message":{"role":"assistant","content":[{"type":"toolCall","id":"call_write","name":"write","arguments":{"path":"RELEASE.md","content":"# Release notes\n\nWRITTEN_CONTENT_SENTINEL: the dated release steps\n"}}]}}"##,
+                    r#"{"type":"message","id":"write-t","parentId":"write-a","timestamp":"2024-03-01T00:21:02.000Z","message":{"role":"toolResult","toolCallId":"call_write","toolName":"write","content":[{"type":"text","text":"Successfully wrote 67 bytes to RELEASE.md"}]}}"#,
+                    r#"{"type":"message","id":"write-r","parentId":"write-t","timestamp":"2024-03-01T00:21:03.000Z","message":{"role":"assistant","content":[{"type":"text","text":"The release notes are written."}]}}"#,
                 ]
                 .map(str::to_owned),
             );
@@ -359,6 +362,8 @@ pub(super) mod tests {
                         .in_summary_row(LISTING_RUN),
                     Marker::shown("edit diff", "EDIT_DIFF_SENTINEL")
                         .in_summary_row("Edited 1 file"),
+                    Marker::shown("written file's content", "WRITTEN_CONTENT_SENTINEL")
+                        .in_summary_row("Wrote 1 file"),
                     Marker::shown("image in a result", "[Image: image/jpeg]"),
                 ],
             )

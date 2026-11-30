@@ -5,7 +5,7 @@ use crate::semantic::filter::SEMANTIC_TURN_VERSION;
 
 /// The version of the tables below, stored in `meta` under
 /// [`SCHEMA_VERSION_KEY`].
-pub(super) const SCHEMA_VERSION: u32 = 44;
+pub(super) const SCHEMA_VERSION: u32 = 45;
 pub(super) const SCHEMA_VERSION_KEY: &str = "schema_version";
 /// The `meta` key holding the [`SEMANTIC_TURN_VERSION`] of the stored
 /// `semantic_turns`. A database holding another is emptied and rebuilt, as
@@ -498,7 +498,7 @@ mod tests {
     /// with. A change to either fails `schema_text_matches_its_version`
     /// until both are set again.
     const PINNED_SCHEMA: (u32, &str) = (
-        44,
+        45,
         "d54dcfff6cd2920287fd07f9c064bb2e4d1411600ef59711ff812cf840e6ee5b",
     );
 

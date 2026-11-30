@@ -1114,18 +1114,7 @@ fn raw_output_text(output: &Map<String, Value>, failed: bool) -> Option<String> 
         "SearchReplace" => output
             .get("EditsApplied")
             .and_then(Value::as_object)
-            .map(|edits| {
-                replacement_diff(
-                    edits
-                        .get("old_string")
-                        .and_then(Value::as_str)
-                        .unwrap_or_default(),
-                    edits
-                        .get("new_string")
-                        .and_then(Value::as_str)
-                        .unwrap_or_default(),
-                )
-            }),
+            .map(edits_applied_text),
         "GrepSearch" => byte_text(output.get("stdout"))
             .filter(|text| !text.is_empty())
             .or_else(|| byte_text(output.get("stderr"))),
@@ -1254,6 +1243,20 @@ fn byte_text(value: Option<&Value>) -> Option<String> {
             Some(String::from_utf8_lossy(&bytes).into_owned())
         }
         _ => None,
+    }
+}
+
+/// The result of an applied edit or write: Grok's message to the model, such
+/// as `The file notes.md has been created.`. The record also repeats the
+/// call's strings, which the call already shows; their diff is the text only
+/// when the message is blank.
+fn edits_applied_text(edits: &Map<String, Value>) -> String {
+    let field = |name: &str| edits.get(name).and_then(Value::as_str).unwrap_or_default();
+    let message = field("tool_output_for_prompt");
+    if message.trim().is_empty() {
+        replacement_diff(field("old_string"), field("new_string"))
+    } else {
+        message.to_owned()
     }
 }
 
@@ -1977,7 +1980,19 @@ mod tests {
                 Some("page"),
             ),
             (
-                json!({"type": "SearchReplace", "EditsApplied": {"old_string": "a", "new_string": "b"}}),
+                json!({"type": "SearchReplace", "EditsApplied": {
+                    "old_string": "a",
+                    "new_string": "b",
+                    "tool_output_for_prompt": "The file notes.md has been updated successfully.",
+                }}),
+                Some("The file notes.md has been updated successfully."),
+            ),
+            (
+                json!({"type": "SearchReplace", "EditsApplied": {
+                    "old_string": "a",
+                    "new_string": "b",
+                    "tool_output_for_prompt": "",
+                }}),
                 Some("-a\n+b"),
             ),
             (

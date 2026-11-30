@@ -3875,6 +3875,94 @@ fn truncation_counts_rows_and_click_reveals_rest() {
     assert!(!rendered_text(&expanded).contains("more lines"));
 }
 
+/// A Claude Code call writing `content` to `notes/plan.md`.
+fn write_call_entry(content: &str) -> RenderableEntry {
+    let input = serde_json::json!({"file_path": "notes/plan.md", "content": content});
+    tool_use_entry(0, "toolu_1", "Write", &input.to_string())
+}
+
+/// The rows of `entry` rendered in `tool_display`, without trailing blank rows.
+fn call_rows_in(entry: RenderableEntry, tool_display: ToolDisplayMode) -> Vec<String> {
+    let rendered = render_parsed_entries(&[entry], &test_render_options(tool_display));
+    let mut rows: Vec<String> = rendered.lines.iter().map(row_content).collect();
+    while rows.last().is_some_and(String::is_empty) {
+        rows.pop();
+    }
+    rows
+}
+
+#[test]
+fn write_call_shows_the_content_it_wrote_as_plain_lines_below_its_header() {
+    let entry = write_call_entry("# Plan\n- drop the old step\n+ keep the new one\n");
+    let rendered = render_parsed_entries(&[entry], &test_render_options(ToolDisplayMode::Full));
+
+    let rows: Vec<String> = rendered.lines.iter().map(row_content).collect();
+    assert_eq!(
+        rows[..5],
+        [
+            "Write: notes/plan.md",
+            "",
+            "# Plan",
+            "- drop the old step",
+            "+ keep the new one"
+        ],
+        "the content shows as written, without `+` markers"
+    );
+    for line in &rendered.lines[2..5] {
+        assert_eq!(
+            content_style(line).unwrap().fg,
+            None,
+            "a written line isn't coloured as a diff line: {:?}",
+            row_content(line)
+        );
+    }
+}
+
+#[test]
+fn long_written_file_is_truncated_whole_or_collapsed_by_tools_mode() {
+    let lines: Vec<String> = (1..=TRUNCATED_BODY_LINES + 4)
+        .map(|n| format!("line {n}"))
+        .collect();
+    let content = lines.join("\n") + "\n";
+
+    let truncated = call_rows_in(write_call_entry(&content), ToolDisplayMode::Truncated);
+    assert_eq!(
+        truncated[2..],
+        lines[..TRUNCATED_BODY_LINES]
+            .iter()
+            .cloned()
+            .chain(["(4 more lines...)".to_owned()])
+            .collect::<Vec<_>>(),
+        "truncated mode shows the first lines and the notice"
+    );
+
+    let full = call_rows_in(write_call_entry(&content), ToolDisplayMode::Full);
+    assert_eq!(full[2..], lines, "full mode shows every line");
+
+    let summary = rendered_text(&render_parsed_entries(
+        &[write_call_entry(&content)],
+        &test_render_options(ToolDisplayMode::Hidden),
+    ));
+    assert!(
+        summary.contains("Wrote 1 file") && !summary.contains("line 1"),
+        "summary mode collapses the call into its run's row:\n{summary}"
+    );
+}
+
+#[test]
+fn write_of_empty_file_shows_its_header_alone() {
+    let rendered = render_parsed_entries(
+        &[write_call_entry("")],
+        &test_render_options(ToolDisplayMode::Full),
+    );
+    let rows: Vec<String> = rendered.lines.iter().map(row_content).collect();
+    assert_eq!(
+        rows,
+        ["Write: notes/plan.md", ""],
+        "the header, then the blank row after the message"
+    );
+}
+
 #[test]
 fn result_one_line_over_its_limit_renders_every_line_without_indicator() {
     let content = (1..=TRUNCATED_RESULT_LINES + 1)

@@ -214,6 +214,9 @@ pub fn tool_call_header(name: &str, tool: Tool, input: &Value) -> ToolCallHeader
         // the sentence its author label opens, `You ran …`.
         Tool::UserShell => ToolCallHeader::command("ran ".to_owned(), input),
         Tool::Read => read_header(name, input),
+        Tool::Write if appends_to_file(input) => {
+            ToolCallHeader::named(name_prefix(APPEND_HEADER_NAME), field("file_path"))
+        }
         Tool::Edit | Tool::Write | Tool::FileReference => {
             ToolCallHeader::named(name_prefix(name), field("file_path"))
         }
@@ -252,8 +255,8 @@ pub fn tool_call_header(name: &str, tool: Tool, input: &Value) -> ToolCallHeader
 
 /// The body of a call whose header names it, as [`tool_call_body`] finds it.
 pub enum ToolCallBody<'a> {
-    /// A diff, a prompt, a message, or a launch's settings as `key: value`
-    /// lines; the viewer shows it as this text.
+    /// A diff, a written file's content, a prompt, a message, or a launch's
+    /// settings as `key: value` lines; the viewer shows it as this text.
     Text(ToolBody),
     /// The input of a call [`tool_call_header`] has no layout for, or that
     /// lacks its header field. The viewer shows it as pretty JSON.
@@ -280,9 +283,10 @@ impl ToolCallBody<'_> {
     }
 }
 
-/// The body of a call whose header names it: a diff, a prompt, a message,
-/// or the input of a call [`tool_call_header`] has no layout for. A shell
-/// command's later lines are not a body here: its header holds them.
+/// The body of a call whose header names it: a diff, a written file's
+/// content, a prompt, a message, or the input of a call [`tool_call_header`]
+/// has no layout for. A shell command's later lines are not a body here: its
+/// header holds them.
 pub fn tool_call_body(tool: Tool, input: &Value) -> Option<ToolCallBody<'_>> {
     if lacks_header_field(tool, input) {
         return Some(ToolCallBody::RawInput(input));
@@ -292,6 +296,7 @@ pub fn tool_call_body(tool: Tool, input: &Value) -> Option<ToolCallBody<'_>> {
     let text = match tool {
         Tool::Script => plain_field("source"),
         Tool::Edit => edit_body(input),
+        Tool::Write => written_content_body(input),
         Tool::Skill => plain_field("args"),
         Tool::Agent => agent_body(input),
         Tool::AgentMessage | Tool::ReceivedMessage => plain_field("message"),
@@ -312,7 +317,6 @@ pub fn tool_call_body(tool: Tool, input: &Value) -> Option<ToolCallBody<'_>> {
         Tool::Shell
         | Tool::UserShell
         | Tool::Read
-        | Tool::Write
         | Tool::Grep
         | Tool::Glob
         | Tool::DirectoryListing
@@ -832,6 +836,25 @@ fn edit_body(input: &Value) -> Option<ToolBody> {
         (Some(old), Some(new)) => Some(ToolBody::diff(replacement_diff(old, new))),
         _ => string_field(input, "patch").map(|patch| ToolBody::diff(patch.to_owned())),
     }
+}
+
+/// The header name of a write call that adds its content to the end of the
+/// file, in place of the tool's name.
+const APPEND_HEADER_NAME: &str = "Append";
+
+/// True for Kimi Code's `Write` with `mode: append`. Its other mode,
+/// `overwrite`, is what every other agent's write tool does.
+fn appends_to_file(input: &Value) -> bool {
+    string_field(input, "mode") == Some("append")
+}
+
+/// The content a write call wrote, without the line breaks that end it:
+/// exports and call copy add their own separator after a body, and the
+/// viewer and `agent read` drop trailing blank lines. `None` for a file of
+/// blank lines alone.
+fn written_content_body(input: &Value) -> Option<ToolBody> {
+    let content = string_field(input, "content")?.trim_end_matches(['\r', '\n']);
+    (!content.trim().is_empty()).then(|| ToolBody::plain(content.to_owned()))
 }
 
 fn web_search_header(name: &str, input: &Value) -> ToolCallHeader {
@@ -1558,7 +1581,41 @@ mod tests {
                 Tool::Write,
                 json!({"file_path": "src/lib.rs", "content": "x"})
             ),
-            ("Write: src/lib.rs".to_owned(), None)
+            ("Write: src/lib.rs".to_owned(), Some("x".to_owned()))
+        );
+        assert_eq!(
+            call(
+                "Write",
+                Tool::Write,
+                json!({"file_path": "src/lib.rs", "content": "x\n\ny\r\n\n"})
+            ),
+            ("Write: src/lib.rs".to_owned(), Some("x\n\ny".to_owned())),
+            "the line breaks that end the content are not part of the body"
+        );
+        assert_eq!(
+            call(
+                "Write",
+                Tool::Write,
+                json!({"file_path": "src/lib.rs", "content": " \n\n"})
+            ),
+            ("Write: src/lib.rs".to_owned(), None),
+            "a file of blank lines shows its header alone"
+        );
+        assert_eq!(
+            call(
+                "Write",
+                Tool::Write,
+                json!({"file_path": "notes.md", "content": "more", "mode": "append"})
+            ),
+            ("Append: notes.md".to_owned(), Some("more".to_owned()))
+        );
+        assert_eq!(
+            call(
+                "Write",
+                Tool::Write,
+                json!({"file_path": "notes.md", "content": "all", "mode": "overwrite"})
+            ),
+            ("Write: notes.md".to_owned(), Some("all".to_owned()))
         );
         assert_eq!(
             call(

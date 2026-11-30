@@ -1057,6 +1057,18 @@ pub(super) mod tests {
                             "note": "<system>Read image file. Mime type: image/png.</system>"
                         }
                     })),
+                    appended("user", "Write the release notes", json!({"kind": "user"})),
+                    event(json!({
+                        "type": "tool.call", "toolCallId": "Write_9", "name": "Write",
+                        "args": {
+                            "path": "RELEASE.md",
+                            "content": "# Release notes\n\nWRITTEN_CONTENT_SENTINEL: the dated release steps\n"
+                        }
+                    })),
+                    event(json!({
+                        "type": "tool.result", "toolCallId": "Write_9",
+                        "result": {"output": "Wrote RELEASE.md"}
+                    })),
                 ],
             );
             AgentSession::new(
@@ -1089,6 +1101,8 @@ pub(super) mod tests {
                         .in_summary_row("Started 1 agent"),
                     Marker::shown("edit diff", "EDIT_DIFF_SENTINEL")
                         .in_summary_row("Edited 1 file, updated the task list 1 time"),
+                    Marker::shown("written file's content", "WRITTEN_CONTENT_SENTINEL")
+                        .in_summary_row("Wrote 1 file"),
                     Marker::shown("todo list", "TODO_SENTINEL"),
                     Marker::in_call_or_subagent("read of an image", "IMAGE_RESULT_SENTINEL"),
                     Marker::shown("image in a result", "[Image: image/png]"),

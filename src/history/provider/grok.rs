@@ -1092,6 +1092,22 @@ pub(super) mod tests {
                 {"type": "content", "content": {"type": "image", "data": "iVBORw0KGgo=", "mimeType": "image/png"}}
             ]);
             records.extend(image_read);
+            records.push(user(2_200, "Write the release notes", 2));
+            let written = "# Release notes\n\nWRITTEN_CONTENT_SENTINEL: the dated release steps\n";
+            records.extend(call(
+                2_300,
+                "write-1",
+                "write",
+                "write",
+                json!({"file_path": "/tmp/grok-project/RELEASE.md", "content": written}),
+                "completed",
+                json!({"type": "SearchReplace", "EditsApplied": {
+                    "old_string": "",
+                    "new_string": written,
+                    "tool_output_for_prompt": "The file /tmp/grok-project/RELEASE.md has been created.",
+                    "absolute_path": "/tmp/grok-project/RELEASE.md",
+                }}),
+            ));
             let session = write_grok_session(
                 &sessions,
                 PROJECT_DIR,
@@ -1124,6 +1140,8 @@ pub(super) mod tests {
                         .in_summary_row("Started 1 agent"),
                     Marker::shown("edit diff", "EDIT_DIFF_SENTINEL")
                         .in_summary_row("Edited 1 file, updated the task list 1 time"),
+                    Marker::shown("written file's content", "WRITTEN_CONTENT_SENTINEL")
+                        .in_summary_row("Wrote 1 file"),
                     Marker::shown("todo list", "TODO_SENTINEL"),
                     Marker::in_call_or_subagent("read of an image", "IMAGE_RESULT_SENTINEL"),
                     Marker::shown("image in a result", "[Image: image/png]"),

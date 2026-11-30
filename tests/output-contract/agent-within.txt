@@ -25,7 +25,7 @@ query text=Sentinel hits=0
 conversation project=pr_21cafa6a9e25db55 uuid=5c0f1a2b-3d4e-4f60-8172-93a4b5c6d7e8 ref=ch_581699c40efc
 $ rearview agent within ch_581699c40efc the --budget 400
 --- stdout
-protocol agent-within mode=lexical cut=tail chars=400 full=7450 policy=per-hit hits=20 tz=-04:00 over-budget-lines=41
+protocol agent-within mode=lexical cut=tail chars=400 full=7392 policy=per-hit hits=20 tz=-04:00 over-budget-lines=41
 query text=the hits=20
 conversation project=pr_21cafa6a9e25db55 uuid=5c0f1a2b-3d4e-4f60-8172-93a4b5c6d7e8 ref=ch_581699c40efc
 continue within ref=ch_581699c40efc action=narrow-query-or-increase-budget
@@ -42,8 +42,8 @@ conversation project=pr_21cafa6a9e25db55 uuid=5c0f1a2b-3d4e-4f60-8172-93a4b5c6d7
 title project=pr_21cafa6a9e25db55 uuid=5c0f1a2b-3d4e-4f60-8172-93a4b5c6d7e8 ref=ch_581699c40efc : USER_TEXT_SENTINEL: check the plugin's files and how it starts ... ASSISTANT_TEXT_SENTINEL: listing the files first. ... Agent "Background check" finished
 hit project=pr_21cafa6a9e25db55 uuid=5c0f1a2b-3d4e-4f60-8172-93a4b5c6d7e8 ref=ch_581699c40efc anchors=ma_1443666d4e96d4f1 source=lexical score=4.066667 hit=m42 at=2026-09-01T06:33:19 | Show the window
 read ref=ch_581699c40efc:m41..m43 hit=m42 tools=false tool-results=false thinking=false subagents=false
-hit project=pr_21cafa6a9e25db55 uuid=5c0f1a2b-3d4e-4f60-8172-93a4b5c6d7e8 ref=ch_581699c40efc anchors=ma_c87509bf33621a93 source=tool score=4.031250 hit=m5 at=2026-09-01T06:00:07 | The README describes the plugin.
-read ref=ch_581699c40efc:m4..m6 hit=m5 tools=false tool-results=true thinking=false subagents=false
+hit project=pr_21cafa6a9e25db55 uuid=5c0f1a2b-3d4e-4f60-8172-93a4b5c6d7e8 ref=ch_581699c40efc anchors=ma_1c5792bb8b4b0274 source=lexical score=4.043478 hit=m45 at=2026-09-01T06:33:30 | Write the release notes
+read ref=ch_581699c40efc:m44..m46 hit=m45 tools=false tool-results=false thinking=false subagents=false
 $ rearview agent within ch_581699c40efc:m2.1 answer
 --- stderr, exit 1
 protocol agent-error kind=invalid-ref ref=m2.1 detail=within%20searches%20whole%20messages%3B%20use%20the%20call%27s%20message%2C%20ch_581699c40efc:m2
@@ -99,8 +99,8 @@ conversation project=pr_d1f3a41d6218050d uuid=session_0f000000-0000-4000-8000-00
 protocol agent-warning kind=malformed-transcript ref=ch_0b26e45343df detail=skipped%201%20malformed%20JSONL%20record%28s%29%20at%20lines%2014
 $ rearview agent within ch_0b26e45343df the --budget 400
 --- stdout
-protocol agent-within mode=lexical cut=tail chars=400 full=4006 policy=per-hit hits=10 tz=-04:00 warnings=1 warning-records=1 over-budget-lines=22
-query text=the hits=10
+protocol agent-within mode=lexical cut=tail chars=400 full=4704 policy=per-hit hits=12 tz=-04:00 warnings=1 warning-records=1 over-budget-lines=26
+query text=the hits=12
 continue within ref=ch_0b26e45343df action=narrow-query-or-increase-budget
 protocol agent-warning kind=malformed-transcript ref=ch_0b26e45343df detail=skipped%201%20malformed%20JSONL%20record%28s%29%20at%20lines%2014
 $ rearview agent within ch_0b26e45343df:m2..m6 answer
@@ -120,8 +120,8 @@ conversation project=pr_d1f3a41d6218050d uuid=session_0f000000-0000-4000-8000-00
 title project=pr_d1f3a41d6218050d uuid=session_0f000000-0000-4000-8000-000000000001 ref=ch_0b26e45343df : kimi title
 hit project=pr_d1f3a41d6218050d uuid=session_0f000000-0000-4000-8000-000000000001 ref=ch_0b26e45343df anchors=ma_7ea35ef7212b0b8e source=lexical score=4.066667 hit=m26 at=2026-08-06T06:03:20 | Show the window
 read ref=ch_0b26e45343df:m25..m27 hit=m26 tools=false tool-results=false thinking=false subagents=false
-hit project=pr_d1f3a41d6218050d uuid=session_0f000000-0000-4000-8000-000000000001 ref=ch_0b26e45343df anchors=ma_e923b3d9cd524be7 source=lexical score=4.041667 hit=m15 at=2026-08-06T06:03:20 | Is the notes file empty?
-read ref=ch_0b26e45343df:m14..m16 hit=m15 tools=false tool-results=false thinking=false subagents=false
+hit project=pr_d1f3a41d6218050d uuid=session_0f000000-0000-4000-8000-000000000001 ref=ch_0b26e45343df anchors=ma_e6e99891fa6fb640 source=lexical score=4.043478 hit=m29 at=2026-08-06T06:03:20 | Write the release notes
+read ref=ch_0b26e45343df:m28..m30 hit=m29 tools=false tool-results=false thinking=false subagents=false
 protocol agent-warning kind=malformed-transcript ref=ch_0b26e45343df detail=skipped%201%20malformed%20JSONL%20record%28s%29%20at%20lines%2014
 $ rearview agent within ch_0b26e45343df:m2.1 answer
 --- stderr, exit 1
@@ -292,8 +292,8 @@ query text=Sentinel hits=0
 conversation project=pr_ff736763805b1bd0 uuid=omp_session_custom_id ref=ch_974c3840e189
 $ rearview agent within ch_974c3840e189 the --budget 400
 --- stdout
-protocol agent-within mode=lexical cut=tail chars=400 full=3868 policy=per-hit hits=11 tz=-05:00 over-budget-lines=23
-query text=the hits=11
+protocol agent-within mode=lexical cut=tail chars=400 full=4520 policy=per-hit hits=13 tz=-05:00 over-budget-lines=27
+query text=the hits=13
 conversation project=pr_ff736763805b1bd0 uuid=omp_session_custom_id ref=ch_974c3840e189
 continue within ref=ch_974c3840e189 action=narrow-query-or-increase-budget
 $ rearview agent within ch_974c3840e189:m2..m5 answer
@@ -357,8 +357,8 @@ query text=Sentinel hits=0
 conversation project=pr_bee3e188a306f039 uuid=ses_standard ref=ch_efbbec792ccc
 $ rearview agent within ch_efbbec792ccc the --budget 400
 --- stdout
-protocol agent-within mode=lexical cut=tail chars=400 full=3619 policy=per-hit hits=10 tz=-04:00 over-budget-lines=21
-query text=the hits=10
+protocol agent-within mode=lexical cut=tail chars=400 full=4278 policy=per-hit hits=12 tz=-04:00 over-budget-lines=25
+query text=the hits=12
 conversation project=pr_bee3e188a306f039 uuid=ses_standard ref=ch_efbbec792ccc
 continue within ref=ch_efbbec792ccc action=narrow-query-or-increase-budget
 $ rearview agent within ch_efbbec792ccc:m2..m5 answer
@@ -423,8 +423,8 @@ query text=Sentinel hits=0
 conversation project=pr_a9bea395f21dc494 uuid=01912345-6789-7abc-8def-0123456789ab ref=ch_f04d3718e406
 $ rearview agent within ch_f04d3718e406 the --budget 400
 --- stdout
-protocol agent-within mode=lexical cut=tail chars=400 full=2301 policy=per-hit hits=6 tz=-05:00 over-budget-lines=13
-query text=the hits=6
+protocol agent-within mode=lexical cut=tail chars=400 full=2990 policy=per-hit hits=8 tz=-05:00 over-budget-lines=17
+query text=the hits=8
 conversation project=pr_a9bea395f21dc494 uuid=01912345-6789-7abc-8def-0123456789ab ref=ch_f04d3718e406
 continue within ref=ch_f04d3718e406 action=narrow-query-or-increase-budget
 $ rearview agent within ch_f04d3718e406:m2..m5 answer
@@ -495,8 +495,8 @@ query text=Sentinel hits=0
 conversation project=pr_189d5258b8d193e6 uuid=019a0000-0000-7000-8000-000000000001 ref=ch_982349c13ee4
 $ rearview agent within ch_982349c13ee4 the --budget 400
 --- stdout
-protocol agent-within mode=lexical cut=tail chars=400 full=3134 policy=per-hit hits=8 tz=-05:00 over-budget-lines=17
-query text=the hits=8
+protocol agent-within mode=lexical cut=tail chars=400 full=4177 policy=per-hit hits=11 tz=-05:00 over-budget-lines=23
+query text=the hits=11
 conversation project=pr_189d5258b8d193e6 uuid=019a0000-0000-7000-8000-000000000001 ref=ch_982349c13ee4
 continue within ref=ch_982349c13ee4 action=narrow-query-or-increase-budget
 $ rearview agent within ch_982349c13ee4:m2..m6 answer
@@ -515,8 +515,8 @@ conversation project=pr_189d5258b8d193e6 uuid=019a0000-0000-7000-8000-0000000000
 title project=pr_189d5258b8d193e6 uuid=019a0000-0000-7000-8000-000000000001 ref=ch_982349c13ee4 : summary text
 hit project=pr_189d5258b8d193e6 uuid=019a0000-0000-7000-8000-000000000001 ref=ch_982349c13ee4 anchors=ma_544a495e9475df6e source=lexical score=4.066667 hit=m18 at=1969-12-31T19:00:02 | Show the window
 read ref=ch_982349c13ee4:m17..m19 hit=m18 tools=false tool-results=false thinking=false subagents=false
-hit project=pr_189d5258b8d193e6 uuid=019a0000-0000-7000-8000-000000000001 ref=ch_982349c13ee4 anchors=ma_8dc390f2867beaf5 source=lexical score=4.040000 hit=m13 at=1969-12-31T19:00:01 | Dating the release steps.
-read ref=ch_982349c13ee4:m12..m14 hit=m13 tools=false tool-results=false thinking=false subagents=false
+hit project=pr_189d5258b8d193e6 uuid=019a0000-0000-7000-8000-000000000001 ref=ch_982349c13ee4 anchors=ma_7aafa2b78e7aa984 source=lexical score=4.043478 hit=m21 at=1969-12-31T19:00:02 | Write the release notes
+read ref=ch_982349c13ee4:m20..m22 hit=m21 tools=false tool-results=false thinking=false subagents=false
 $ rearview agent within ch_982349c13ee4:m2.1 answer
 --- stderr, exit 1
 protocol agent-error kind=invalid-ref ref=m2.1 detail=within%20searches%20whole%20messages%3B%20use%20the%20call%27s%20message%2C%20ch_982349c13ee4:m2
