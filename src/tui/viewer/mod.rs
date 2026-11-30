@@ -24,6 +24,7 @@ mod output;
 mod relocation;
 mod rerender;
 mod search_rows;
+mod stop_texts;
 mod style;
 mod summary;
 mod tail;
@@ -32,6 +33,7 @@ mod timing;
 mod tools;
 
 pub(crate) use days::{session_dates, short_date};
+pub use entry::drawn_block_order;
 pub(crate) use links::ConversationLinks;
 pub use output::{LineStyle, RenderedLine};
 pub use relocation::EntryRelocation;
@@ -42,6 +44,7 @@ pub use rerender::{
 #[cfg(test)]
 pub use search_rows::find_matches;
 pub use search_rows::{SearchMatch, find_matches_while, update_matches_in_replaced_rows};
+pub use stop_texts::{StopBlockKind, StopPlace, StopText, StopTexts};
 pub(crate) use summary::format_coarse_duration;
 pub(crate) use tail::{RowsToRender, ShownRender, splice_tail, tail_render_start};
 #[cfg(test)]

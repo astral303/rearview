@@ -278,11 +278,34 @@ struct EntryCtx<'a> {
 //
 // These replace the previous `MessageRenderer` orchestrator. Each one
 // owns the block-pipeline template for one entry kind and pushes a
-// trailing blank only when something rendered. The assistant template
-// ordering (text → tool summary → tool calls → thinking) is the
-// documented compatibility contract — it does not match raw JSON block
-// order.
+// trailing blank only when something rendered. The templates draw blocks
+// in `drawn_block_order`, not in raw JSON block order.
 // ---------------------------------------------------------------------
+
+/// The order a prompt's or a metadata row's blocks draw in.
+const USER_BLOCK_ORDER: [StopBlockKind; 3] = [
+    StopBlockKind::Text,
+    StopBlockKind::Call,
+    StopBlockKind::Result,
+];
+
+/// The order a reply's blocks draw in; its tool summary draws with its
+/// calls.
+const ASSISTANT_BLOCK_ORDER: [StopBlockKind; 3] = [
+    StopBlockKind::Text,
+    StopBlockKind::Call,
+    StopBlockKind::Thinking,
+];
+
+/// The kinds of block `entry` draws, in the order the viewer draws them: a
+/// prompt's text, calls, then results; a reply's text, calls, then
+/// thinking.
+pub fn drawn_block_order(entry: &LogEntry) -> &'static [StopBlockKind] {
+    match entry {
+        LogEntry::Assistant { .. } => &ASSISTANT_BLOCK_ORDER,
+        _ => &USER_BLOCK_ORDER,
+    }
+}
 
 /// User template: text, then the calls the user made themselves, then tool
 /// results. A user call keeps the entry's own label colour, so the row reads
@@ -294,14 +317,26 @@ fn render_user_message<'a>(
     content: &'a UserContent,
 ) -> Vec<RenderedToolBlock<'a>> {
     let mut tool_blocks = Vec::new();
-    let mut printed = step_user_text(lines, ctx, &mut timing, content);
-    if ctx.options.tool_display.shows_details()
-        && let UserContent::Blocks(blocks) = content
-    {
-        step_tool_calls(lines, ctx, &mut timing, blocks, &mut tool_blocks);
-        step_user_tool_results(lines, ctx, &mut timing, blocks, &mut tool_blocks);
-        printed |= !tool_blocks.is_empty();
+    let mut printed = false;
+    let detail_blocks = match content {
+        UserContent::Blocks(blocks) if ctx.options.tool_display.shows_details() => Some(blocks),
+        _ => None,
+    };
+    for kind in USER_BLOCK_ORDER {
+        match (kind, detail_blocks) {
+            (StopBlockKind::Text, _) => {
+                printed |= step_user_text(lines, ctx, &mut timing, content);
+            }
+            (StopBlockKind::Call, Some(blocks)) => {
+                step_tool_calls(lines, ctx, &mut timing, blocks, &mut tool_blocks);
+            }
+            (StopBlockKind::Result, Some(blocks)) => {
+                step_user_tool_results(lines, ctx, &mut timing, blocks, &mut tool_blocks);
+            }
+            _ => {}
+        }
     }
+    printed |= !tool_blocks.is_empty();
     if printed {
         push_separator(lines);
     }
@@ -309,8 +344,6 @@ fn render_user_message<'a>(
 }
 
 /// Assistant template: text → tool summary → tool calls → thinking.
-/// Order is intentional and matches pre-refactor behavior, not the
-/// raw JSON block order.
 fn render_assistant_message<'a>(
     lines: &mut Vec<RenderedLine>,
     ctx: &EntryCtx<'_>,
@@ -318,13 +351,21 @@ fn render_assistant_message<'a>(
     blocks: &'a [ContentBlock],
 ) -> Vec<RenderedToolBlock<'a>> {
     let mut tool_blocks = Vec::new();
-    let mut printed = step_assistant_text(lines, ctx, &mut timing, blocks);
-    printed |= step_tool_summary(lines, ctx, &mut timing, blocks);
-    if ctx.options.tool_display.shows_details() {
-        step_tool_calls(lines, ctx, &mut timing, blocks, &mut tool_blocks);
-        printed |= !tool_blocks.is_empty();
+    let mut printed = false;
+    for kind in ASSISTANT_BLOCK_ORDER {
+        printed |= match kind {
+            StopBlockKind::Text => step_assistant_text(lines, ctx, &mut timing, blocks),
+            StopBlockKind::Call => {
+                let summarised = step_tool_summary(lines, ctx, &mut timing, blocks);
+                if ctx.options.tool_display.shows_details() {
+                    step_tool_calls(lines, ctx, &mut timing, blocks, &mut tool_blocks);
+                }
+                summarised || !tool_blocks.is_empty()
+            }
+            StopBlockKind::Thinking => step_thinking(lines, ctx, &mut timing, blocks),
+            StopBlockKind::Result => false,
+        };
     }
-    printed |= step_thinking(lines, ctx, &mut timing, blocks);
     if printed {
         push_separator(lines);
     }

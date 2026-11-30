@@ -1273,22 +1273,14 @@ pub(crate) fn search_parts_of_entry(entry: &LogEntry, spliced: bool) -> [Vec<Sou
     let mut agent = Vec::new();
     let mut thinking = Vec::new();
     match entry {
-        LogEntry::User { message, .. } => {
-            full = user_turn_text(&message.content).search_parts;
-            if let UserContent::Blocks(blocks) = &message.content {
-                thinking = sourced_thinking_and_tool_call_parts(blocks);
+        LogEntry::User { .. } | LogEntry::Assistant { .. } | LogEntry::PiMetadata { .. } => {
+            for part in block_search_parts(entry) {
+                match part.field {
+                    PartField::Dialogue => full.push(part.text),
+                    PartField::ThinkingAndToolCalls => thinking.push(part.text),
+                }
             }
         }
-        LogEntry::Assistant { message, .. } => {
-            full = sourced_search_texts_of_blocks(&message.content);
-            thinking = sourced_thinking_and_tool_call_parts(&message.content);
-        }
-        LogEntry::PiMetadata {
-            label,
-            text,
-            searchable: true,
-            ..
-        } => full.push(SourcedText::said(labeled_metadata_text(label, text))),
         LogEntry::Progress { data, .. } => {
             if let Some(progress) = parse_agent_progress(data)
                 && let Some(role) = AgentMessageRole::of_progress(&progress.message.message_type)
@@ -1317,6 +1309,107 @@ pub(crate) fn search_parts_of_entry(entry: &LogEntry, spliced: bool) -> [Vec<Sou
         _ => {}
     }
     [full, agent, thinking]
+}
+
+/// The search texts of a displayed `entry`, each with the index of the block
+/// it comes from: the texts [`search_parts_of_entry`] returns for the entry,
+/// unspliced.
+pub(crate) fn search_parts_by_block(entry: &LogEntry) -> Vec<(usize, SourcedText)> {
+    block_search_parts(entry)
+        .into_iter()
+        .map(|part| (part.block_index, part.text))
+        .collect()
+}
+
+/// The search field a part of a user message, a reply or a metadata row is
+/// searched in.
+enum PartField {
+    Dialogue,
+    ThinkingAndToolCalls,
+}
+
+/// One search text of an entry, with its block and its field.
+struct BlockSearchPart {
+    block_index: usize,
+    field: PartField,
+    text: SourcedText,
+}
+
+/// The search texts of a user message, a reply or a metadata row, in block
+/// order, each with its block and its field. A user message's text, or a
+/// task report the message contains, comes from its first text block, or
+/// from block 0 when the content is a string. A metadata row's text comes
+/// from block 0.
+fn block_search_parts(entry: &LogEntry) -> Vec<BlockSearchPart> {
+    let dialogue = |block_index: usize| {
+        move |text| BlockSearchPart {
+            block_index,
+            field: PartField::Dialogue,
+            text,
+        }
+    };
+    let thinking_and_calls = |block_index: usize, blocks: &[ContentBlock]| {
+        sourced_thinking_and_tool_call_parts(std::slice::from_ref(&blocks[block_index]))
+            .into_iter()
+            .map(move |text| BlockSearchPart {
+                block_index,
+                field: PartField::ThinkingAndToolCalls,
+                text,
+            })
+    };
+    let single = |block_index: usize, blocks: &[ContentBlock]| {
+        sourced_search_texts_of_blocks(std::slice::from_ref(&blocks[block_index]))
+            .into_iter()
+            .map(dialogue(block_index))
+            .chain(thinking_and_calls(block_index, blocks))
+            .collect::<Vec<_>>()
+    };
+    match entry {
+        LogEntry::User { message, .. } => match &message.content {
+            UserContent::String(_) => user_turn_text(&message.content)
+                .search_parts
+                .into_iter()
+                .map(dialogue(0))
+                .collect(),
+            UserContent::Blocks(blocks) => {
+                if parse_task_report(&extract_text_from_blocks(blocks)).is_some() {
+                    let first_text = blocks
+                        .iter()
+                        .position(|block| matches!(block, ContentBlock::Text { .. }))
+                        .unwrap_or(0);
+                    let calls =
+                        (0..blocks.len()).flat_map(|index| thinking_and_calls(index, blocks));
+                    return user_blocks_text(blocks)
+                        .search_parts
+                        .into_iter()
+                        .map(dialogue(first_text))
+                        .chain(calls)
+                        .collect();
+                }
+                (0..blocks.len())
+                    .flat_map(|index| match &blocks[index] {
+                        ContentBlock::Text { text } => text_block_search_part(text)
+                            .into_iter()
+                            .map(dialogue(index))
+                            .collect(),
+                        _ => single(index, blocks),
+                    })
+                    .collect()
+            }
+        },
+        LogEntry::Assistant { message, .. } => (0..message.content.len())
+            .flat_map(|index| single(index, &message.content))
+            .collect(),
+        LogEntry::PiMetadata {
+            label,
+            text,
+            searchable: true,
+            ..
+        } => vec![dialogue(0)(SourcedText::said(labeled_metadata_text(
+            label, text,
+        )))],
+        _ => Vec::new(),
+    }
 }
 
 /// The kind of entry a semantic turn's text comes from.
