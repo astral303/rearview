@@ -526,6 +526,10 @@
 - Compare two rearview binaries' search-stage medians and process CPU time
   with `scripts/compare-perf.sh`. Its per-run table also shows other
   processes' CPU time and the machine's disk use.
+- The library tests run about 1.2x faster (on one Windows machine): the
+  output contract's child process no longer keeps all eight test threads
+  waiting. One test compares every contract file and reports each file that
+  differs.
 - Fix tests on Windows writing their temporary files to the system temp
   folder when started with `cargo test`. They now use `target`, as they
   did under `mise run test`.

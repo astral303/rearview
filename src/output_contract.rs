@@ -4,11 +4,11 @@
 //! A change to how sessions are stored or read must leave every file
 //! unchanged.
 //!
-//! One test per surface compares one file and names the first line that
-//! differs. The outputs come from one child process: the test binary runs
-//! [`child_process_writes_outputs`] alone, with the home holding the
-//! sessions, the cache and the clock fixed, so the outputs are the same on
-//! every machine and every day:
+//! One test compares every surface's output with its file, and names the
+//! first line that differs in each file that differs. The outputs come from
+//! one child process: the test binary runs [`child_process_writes_outputs`]
+//! alone, with the home holding the sessions, the cache and the clock fixed,
+//! so the outputs are the same on every machine and every day:
 //! - The home holds each provider's every-record session at the provider's
 //!   first default root, with fixed modification times. It doesn't hold a
 //!   configuration file. Every provider's storage variables and session
@@ -33,7 +33,7 @@ use crate::history::provider::{RootEnvironment, SessionStorage, StorageUnderHome
 use chrono::{DateTime, Utc};
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::{Arc, OnceLock};
+use std::sync::Arc;
 
 /// The test the child process runs, by its path in the test binary.
 const CHILD_TEST: &str = "output_contract::child_process_writes_outputs";
@@ -138,76 +138,47 @@ fn contract_environment() -> crate::history::Environment {
 }
 
 // ---------------------------------------------------------------------------
-// The surface tests and the parent process
+// The contract test and the parent process
 // ---------------------------------------------------------------------------
 
+/// Fails when any surface's output differs from its file, naming each file
+/// that differs with its first differing line. With [`WRITE_VARIABLE`] set,
+/// writes the files instead.
 #[test]
-fn agent_sessions_output_matches_contract() {
-    assert_matches_contract(Surface::AgentSessions);
-}
-
-#[test]
-fn agent_search_output_matches_contract() {
-    assert_matches_contract(Surface::AgentSearch);
-}
-
-#[test]
-fn agent_within_output_matches_contract() {
-    assert_matches_contract(Surface::AgentWithin);
-}
-
-#[test]
-fn agent_read_output_matches_contract() {
-    assert_matches_contract(Surface::AgentRead);
-}
-
-#[test]
-fn agent_outline_output_matches_contract() {
-    assert_matches_contract(Surface::AgentOutline);
-}
-
-#[test]
-fn tui_list_matches_contract() {
-    assert_matches_contract(Surface::TuiList);
-}
-
-#[test]
-fn tui_search_results_match_contract() {
-    assert_matches_contract(Surface::TuiSearch);
-}
-
-#[test]
-fn tui_viewer_matches_contract() {
-    assert_matches_contract(Surface::TuiViewer);
-}
-
-/// Fails on the first line where `surface`'s output differs from its file,
-/// naming both lines. With [`WRITE_VARIABLE`] set, writes the file instead.
-#[track_caller]
-fn assert_matches_contract(surface: Surface) {
-    let outputs = match contract_outputs() {
-        Ok(outputs) => outputs,
-        Err(failure) => panic!("{failure}"),
-    };
-    let actual = &outputs[surface as usize];
-    let path = surface.expected_path();
+fn every_surfaces_output_matches_contract() {
+    let outputs = run_child_process().unwrap_or_else(|failure| panic!("{failure}"));
+    let surfaces = Surface::ALL.into_iter().zip(&outputs);
     if std::env::var_os(WRITE_VARIABLE).is_some() {
-        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-        std::fs::write(&path, actual).unwrap();
+        for (surface, actual) in surfaces {
+            let path = surface.expected_path();
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(&path, actual).unwrap();
+        }
         return;
     }
-    let expected = std::fs::read_to_string(&path).unwrap_or_else(|error| {
-        panic!(
-            "cannot read {}: {error}; write it with {WRITE_VARIABLE}=1",
-            path.display()
-        )
-    });
-    if let Some(difference) = first_difference(&expected, actual) {
-        panic!(
-            "{} differs from its output at {difference}\nRun with {WRITE_VARIABLE}=1 \
-             to write the outputs, then review their diff.",
-            surface.file_name()
-        );
+    let differences: Vec<String> = surfaces
+        .filter_map(|(surface, actual)| difference_from_file(surface, actual))
+        .collect();
+    assert!(
+        differences.is_empty(),
+        "every surface's output equals its file:\n{}\nRun with {WRITE_VARIABLE}=1 to write the \
+         outputs, then review their diff.",
+        differences.join("\n")
+    );
+}
+
+/// The file of `surface` and its first line that differs from `actual`, or
+/// the error reading the file; `None` when the file and `actual` are equal.
+fn difference_from_file(surface: Surface, actual: &str) -> Option<String> {
+    let path = surface.expected_path();
+    match std::fs::read_to_string(&path) {
+        Err(error) => Some(format!("cannot read {}: {error}", path.display())),
+        Ok(expected) => first_difference(&expected, actual).map(|difference| {
+            format!(
+                "{} differs from its output at {difference}",
+                surface.file_name()
+            )
+        }),
     }
 }
 
@@ -245,13 +216,8 @@ fn difference_names_its_first_line_and_both_texts_there() {
     );
 }
 
-/// The output of every surface, in [`Surface::ALL`] order, written once per
-/// test process by one child process.
-fn contract_outputs() -> &'static Result<Vec<String>, String> {
-    static OUTPUTS: OnceLock<Result<Vec<String>, String>> = OnceLock::new();
-    OUTPUTS.get_or_init(run_child_process)
-}
-
+/// The output of every surface, in [`Surface::ALL`] order, written by one
+/// child process.
 fn run_child_process() -> Result<Vec<String>, String> {
     let run = tempfile::tempdir().map_err(|error| error.to_string())?;
     let home = run.path().join("home");
@@ -350,10 +316,11 @@ fn set_modified_under(directory: &Path, modified: std::time::SystemTime) {
 // ---------------------------------------------------------------------------
 
 /// Writes every surface's output to the directory [`OUTPUT_DIR_VARIABLE`]
-/// names. The surface tests run it in a child process with its environment
-/// fixed; without the variable it doesn't do anything.
+/// names. [`every_surfaces_output_matches_contract`] runs it in a child
+/// process with its environment fixed; without the variable it doesn't do
+/// anything.
 #[test]
-#[ignore = "the output contract tests run it in a child process"]
+#[ignore = "the output contract test runs it in a child process"]
 fn child_process_writes_outputs() {
     let Some(output) = std::env::var_os(OUTPUT_DIR_VARIABLE) else {
         return;
