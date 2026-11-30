@@ -19,6 +19,22 @@
     and the status bar shows `0/0`.
   - Opening a session from a result takes about 1.8x as long (on one
     example session).
+- Show under each result of the list's search the line the viewer opens it
+  at (`Enter`), labelled with what the session did with it: `wrote`, `said`,
+  `ran`, `output` or `read`. The selected result also counts the matches of
+  each origin, such as `wrote 1 · said 2`. Before, the line was an excerpt
+  from prompts and replies first, and the results of one search often
+  showed the same text.
+  - Until a result's line is found, the result shows the earlier excerpt.
+    After 100 ms, a spinner (`⠙`) shows where the label goes, and where the
+    selected result's counts go until they are counted.
+  - A result found by its title, summary or project alone shows its first
+    prompt without a label.
+- Show in each lexical or exact `agent search` and `agent within` hit its
+  matching line, the line the viewer's next match (`n`) stops on, with
+  `origin=`. A session's first hit is the line the session list shows, then
+  its other hits by origin. A line in a tool call or its result follows the
+  call's first line: `Edit: …\tests\README.md · +If a failure …`.
 - Use about 3–4x less memory in the TUI and 3–50x less in agent commands (on
   one example corpus): sessions stay in the session cache until a view or
   command needs them. Gains grow with the session store; a small one gains
@@ -290,6 +306,12 @@
 
 #### `rearview agent` commands
 
+- Fix `agent search` leaving out sessions the session list shows when the
+  query's terms are spread across messages. It now lists them, each hit on
+  a line containing the most terms, marked `terms=2/3`.
+- Fix `agent search` leaving a session's edit out of its hits when more
+  replies than the hits a session shows contain the query's terms. The
+  edit's line is now among them.
 - Fix `agent search` listing sessions in another order than the session
   list's search for the same query. In lexical and exact mode it now lists
   them in the list's order, and `score=` on a `conversation` record is the
