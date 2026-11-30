@@ -43,6 +43,11 @@ impl ToolOutputId {
         Some(Self(format!("entry:{entry_index}:{rest}")))
     }
 
+    /// True for a tool run's id in summary mode.
+    pub fn is_run(&self) -> bool {
+        self.0.ends_with(":kind:summary")
+    }
+
     /// True when expanding or collapsing the output changes its entry's
     /// rows rendered alone with `options`. Expanding or collapsing a tool
     /// run, or an output inside it, renders the run's rows again instead.
@@ -51,7 +56,7 @@ impl ToolOutputId {
             || self
                 .0
                 .ends_with(&format!(":kind:result:id:{TASK_REPORT_RAW_ID}"));
-        if self.0.ends_with(":kind:summary") {
+        if self.is_run() {
             false
         } else if is_report {
             truncation::truncates_report(options.tool_display, options.can_expand)

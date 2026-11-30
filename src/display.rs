@@ -203,6 +203,7 @@ fn rendered_ledger_lines(
         show_thinking: options.show_thinking,
         show_timing: false, // Non-TUI render doesn't support timing toggle
         content_width,
+        revealed_blocks: Default::default(),
         expanded_tool_outputs: std::collections::BTreeSet::new(),
         can_expand: false,
         today: clock.today(),

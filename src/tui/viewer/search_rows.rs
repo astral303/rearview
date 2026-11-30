@@ -1,123 +1,82 @@
-//! The viewer's `/` search over its rendered rows.
+//! The viewer's search over its rendered rows: the terms coloured on the
+//! rows on screen, and the rows of a stop's line.
 
 use super::RenderedLine;
 use super::output::RowContinuation;
-use super::rerender::ReplacedRows;
-use crate::search::literal::Literal;
+use crate::search::lexical::stops::StopFinder;
 use std::ops::Range;
+use unicode_width::UnicodeWidthChar;
 
-/// One match of the viewer's search: the part of each row it covers, in
-/// row order. It covers at least one row.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct SearchMatch {
-    rows: Vec<RowRange>,
-}
-
-/// The bytes of one row's text that a match covers.
+/// The bytes of one row's text that a term covers.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RowRange {
     pub row: usize,
     pub bytes: Range<usize>,
 }
 
-impl SearchMatch {
-    /// The match covering `rows`; `None` when it covers none.
-    fn covering(rows: Vec<RowRange>) -> Option<Self> {
-        (!rows.is_empty()).then_some(Self { rows })
-    }
-
-    pub fn rows(&self) -> &[RowRange] {
-        &self.rows
-    }
-
-    /// The row `n` and `N` move to.
-    pub fn first_row(&self) -> usize {
-        self.rows[0].row
-    }
-
-    pub fn last_row(&self) -> usize {
-        self.rows[self.rows.len() - 1].row
-    }
-
-    fn move_rows(&mut self, moved: impl Fn(usize) -> usize) {
-        for range in &mut self.rows {
-            range.row = moved(range.row);
-        }
-    }
-}
-
-/// The rows a search covers between two calls of its `keep_going`.
-const ROWS_BETWEEN_STOP_CHECKS: usize = 1024;
-
-/// [`find_matches_while`] to its end.
-pub fn find_matches(lines: &[RenderedLine], query: &str) -> Vec<SearchMatch> {
-    find_matches_while(lines, query, &|| true).expect("a search that keeps going finishes")
-}
-
-/// Update `matches`, the matches of `query` in the rows before `replaced`,
-/// to the matches in `lines`, the rows after it: drop the matches in the
-/// old rows, move the later ones by the change in rows, and search the new
-/// rows alone. Expects a wrapped line to start at the first replaced row
-/// and at the row after the last, as at a message's rows: a match across
-/// either edge isn't updated.
-pub fn update_matches_in_replaced_rows(
-    matches: &mut Vec<SearchMatch>,
+/// Each term `finder` matches in the content area of the wrapped lines of
+/// `lines` that cover `rows`, by row, in row order. The content area starts
+/// at column `content_column` of a line's first row, and at the continued
+/// text of its later rows. A term broken across two rows covers a part of
+/// each.
+pub fn term_highlights(
     lines: &[RenderedLine],
-    query: &str,
-    replaced: &ReplacedRows,
-) {
-    let old_first = matches.partition_point(|found| found.first_row() < replaced.old.start);
-    let old_end = matches.partition_point(|found| found.first_row() < replaced.old.end);
-    for found in &mut matches[old_end..] {
-        found.move_rows(|row| replaced.moved(row));
-    }
-    let new_rows = replaced.new_rows();
-    let new_first_row = new_rows.start;
-    let new_matches = find_matches(&lines[new_rows], query)
-        .into_iter()
-        .map(|mut found| {
-            found.move_rows(|row| new_first_row + row);
-            found
-        });
-    matches.splice(old_first..old_end, new_matches);
-}
-
-/// Every match of `query` in `lines`, top to bottom. The rows of a wrapped
-/// line are searched as the line they were cut from, so one match can cover
-/// several rows. Case is ignored, and a run of whitespace in `query` matches
-/// any run of whitespace in the text.
-///
-/// Calls `keep_going` before the first row, then at the first wrapped line
-/// starting [`ROWS_BETWEEN_STOP_CHECKS`] rows or more after the last call;
-/// `None` once it returns false.
-pub fn find_matches_while(
-    lines: &[RenderedLine],
-    query: &str,
-    keep_going: &dyn Fn() -> bool,
-) -> Option<Vec<SearchMatch>> {
-    let literal = Literal::ignoring_case(query.to_string());
-    let mut matches = Vec::new();
+    rows: Range<usize>,
+    content_column: usize,
+    finder: &StopFinder<'_>,
+) -> Vec<RowRange> {
+    let mut highlights = Vec::new();
     let mut line = WrappedLine::default();
-    let mut start = 0;
-    let mut next_check = 0;
-    while start < lines.len() {
-        if start >= next_check {
-            if !keep_going() {
-                return None;
-            }
-            next_check = start + ROWS_BETWEEN_STOP_CHECKS;
-        }
+    let mut start = wrapped_line_start(lines, rows.start);
+    while start < rows.end.min(lines.len()) {
         let end = wrapped_line_end(lines, start);
-        line.join(lines, start..end);
-        matches.extend(
-            literal
-                .match_ranges(&line.text)
-                .into_iter()
-                .filter_map(|(match_start, match_end)| line.match_rows(match_start..match_end)),
-        );
+        line.join(lines, start..end, content_column);
+        for range in finder.term_ranges(&line.text) {
+            highlights.extend(
+                line.row_ranges(range)
+                    .into_iter()
+                    .filter(|covered| rows.contains(&covered.row)),
+            );
+        }
         start = end;
     }
-    Some(matches)
+    highlights
+}
+
+/// The rows of the wrapped line of `rows` that a stop of rank `rank` is on:
+/// the wrapped line after `rank` earlier lines that `is_stop_line` accepts,
+/// its text read from the content area as [`term_highlights`] reads it.
+/// `None` when fewer lines are accepted.
+pub fn stop_line_rows(
+    lines: &[RenderedLine],
+    rows: Range<usize>,
+    content_column: usize,
+    rank: usize,
+    mut is_stop_line: impl FnMut(&str) -> bool,
+) -> Option<Range<usize>> {
+    let mut line = WrappedLine::default();
+    let mut start = rows.start;
+    let mut earlier = 0;
+    while start < rows.end.min(lines.len()) {
+        let end = wrapped_line_end(lines, start).min(rows.end);
+        line.join(lines, start..end, content_column);
+        if is_stop_line(&line.text) {
+            if earlier == rank {
+                return Some(start..end);
+            }
+            earlier += 1;
+        }
+        start = end;
+    }
+    None
+}
+
+/// The first row of the wrapped line containing `row`.
+fn wrapped_line_start(lines: &[RenderedLine], row: usize) -> usize {
+    (0..=row.min(lines.len().saturating_sub(1)))
+        .rev()
+        .find(|&row| lines[row].continuation == RowContinuation::None)
+        .unwrap_or(0)
 }
 
 /// The row after the wrapped line that starts at row `start`.
@@ -144,16 +103,16 @@ struct Piece {
 }
 
 impl WrappedLine {
-    /// Replaces the line with `rows` of `lines` joined: the first row whole,
-    /// then each later row's continued text, after a space where the line
-    /// broke at one.
-    fn join(&mut self, lines: &[RenderedLine], rows: Range<usize>) {
+    /// Replaces the line with `rows` of `lines` joined: the first row from
+    /// column `content_column`, then each later row's continued text, after
+    /// a space where the line broke at one.
+    fn join(&mut self, lines: &[RenderedLine], rows: Range<usize>, content_column: usize) {
         self.text.clear();
         self.pieces.clear();
         for row in rows.clone() {
             let line = &lines[row];
             let continued_from = if row == rows.start {
-                0
+                byte_at_column(line, content_column)
             } else {
                 if line.continuation == RowContinuation::AfterSpace {
                     self.text.push(' ');
@@ -171,11 +130,9 @@ impl WrappedLine {
         }
     }
 
-    /// The match covering `bytes` of the line's text, by row. `None` when
-    /// it covers only a space the rows do not show.
-    fn match_rows(&self, bytes: Range<usize>) -> Option<SearchMatch> {
-        let rows: Vec<RowRange> = self
-            .pieces
+    /// The parts of each row that `bytes` of the line's text cover.
+    fn row_ranges(&self, bytes: Range<usize>) -> Vec<RowRange> {
+        self.pieces
             .iter()
             .filter_map(|piece| {
                 let start = bytes.start.max(piece.start);
@@ -186,9 +143,24 @@ impl WrappedLine {
                         ..piece.row_start + end - piece.start,
                 })
             })
-            .collect();
-        SearchMatch::covering(rows)
+            .collect()
     }
+}
+
+/// The byte of `row`'s text at display column `column`, or its end.
+fn byte_at_column(row: &RenderedLine, column: usize) -> usize {
+    let mut width = 0;
+    let mut byte = 0;
+    for (span, _) in &row.spans {
+        for (offset, ch) in span.char_indices() {
+            if width >= column {
+                return byte + offset;
+            }
+            width += ch.width().unwrap_or(0);
+        }
+        byte += span.len();
+    }
+    byte
 }
 
 /// Appends `row`'s text to `text` from byte `from`, or from the start of
@@ -209,55 +181,10 @@ fn push_row_text_from(text: &mut String, row: &RenderedLine, from: usize) -> usi
     row_start.unwrap_or(span_start)
 }
 
-/// The matches of `query` with each wrapped line joined from its rows'
-/// [`RenderedLine::text`], for tests to compare [`find_matches`] with.
-#[cfg(test)]
-pub(super) fn find_matches_by_row_text(lines: &[RenderedLine], query: &str) -> Vec<SearchMatch> {
-    let literal = Literal::ignoring_case(query.to_string());
-    let mut matches = Vec::new();
-    let mut start = 0;
-    while start < lines.len() {
-        let end = wrapped_line_end(lines, start);
-        let line = join_row_texts(lines, start..end);
-        matches.extend(
-            literal
-                .match_ranges(&line.text)
-                .into_iter()
-                .filter_map(|(match_start, match_end)| line.match_rows(match_start..match_end)),
-        );
-        start = end;
-    }
-    matches
-}
-
-#[cfg(test)]
-fn join_row_texts(lines: &[RenderedLine], rows: Range<usize>) -> WrappedLine {
-    let mut joined = WrappedLine::default();
-    for row in rows.clone() {
-        let line = &lines[row];
-        let row_text = line.text();
-        let row_start = if row == rows.start {
-            0
-        } else {
-            if line.continuation == RowContinuation::AfterSpace {
-                joined.text.push(' ');
-            }
-            row_text.floor_char_boundary(row_text.len().saturating_sub(line.continued_text_len))
-        };
-        joined.pieces.push(Piece {
-            row,
-            start: joined.text.len(),
-            row_start,
-            len: row_text.len() - row_start,
-        });
-        joined.text.push_str(&row_text[row_start..]);
-    }
-    joined
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::search::lexical::stops::{StopQuery, StopRule};
     use crate::tui::viewer::LineStyle;
 
     fn row(text: &str) -> RenderedLine {
@@ -276,195 +203,64 @@ mod tests {
         line
     }
 
-    fn row_of_spans(texts: &[&str]) -> RenderedLine {
-        RenderedLine::new(
-            texts
-                .iter()
-                .map(|text| (text.to_string(), LineStyle::default()))
-                .collect(),
-        )
-    }
-
-    /// A row of `texts` continuing the row above: its last
-    /// `continued_text_len` bytes continue it.
-    fn continued_spans(
-        texts: &[&str],
-        continued_text_len: usize,
-        continuation: RowContinuation,
-    ) -> RenderedLine {
-        let mut line = row_of_spans(texts);
-        line.continuation = continuation;
-        line.continued_text_len = continued_text_len;
-        line
-    }
-
-    fn covered(lines: &[RenderedLine], query: &str) -> Vec<Vec<(usize, String)>> {
-        find_matches(lines, query)
+    fn highlighted(lines: &[RenderedLine], query: &str, column: usize) -> Vec<(usize, String)> {
+        let query = StopQuery::parse(query);
+        term_highlights(lines, 0..lines.len(), column, &query.finder())
             .into_iter()
-            .map(|found| {
-                found
-                    .rows()
-                    .iter()
-                    .map(|range| {
-                        (
-                            range.row,
-                            lines[range.row].text()[range.bytes.clone()].to_string(),
-                        )
-                    })
-                    .collect()
-            })
+            .map(|range| (range.row, lines[range.row].text()[range.bytes].to_string()))
             .collect()
     }
 
     #[test]
-    fn phrase_broken_at_space_matches_across_two_rows() {
+    fn term_broken_across_rows_covers_part_of_each() {
         let lines = [
-            row(" You │ run the cache"),
-            continued("     │ ", "rebuild now", RowContinuation::AfterSpace),
+            row(" You │ run the cache rebu"),
+            continued("     │ ", "ild now", RowContinuation::Unbroken),
         ];
         assert_eq!(
-            covered(&lines, "cache rebuild"),
-            [vec![(0, "cache".to_string()), (1, "rebuild".to_string())]]
+            highlighted(&lines, "rebuild", 7),
+            [(0, "rebu".to_string()), (1, "ild".to_string())]
         );
     }
 
     #[test]
-    fn word_cut_inside_matches_whole_across_two_rows() {
+    fn ledger_columns_are_not_searched() {
         let lines = [
-            row("C:\\Users\\micro\\rearv"),
-            continued("  ", "iew\\src\\x.rs", RowContinuation::Unbroken),
-        ];
-        assert_eq!(
-            covered(&lines, "rearview\\src"),
-            [vec![(0, "rearv".to_string()), (1, "iew\\src".to_string())]]
-        );
-    }
-
-    #[test]
-    fn space_kept_on_row_above_joins_once() {
-        let lines = [
-            row("cache "),
-            continued("> ", "rebuild", RowContinuation::Unbroken),
-        ];
-        assert_eq!(covered(&lines, "cache rebuild").len(), 1);
-    }
-
-    #[test]
-    fn next_line_doesnt_continue_line_above() {
-        assert!(find_matches(&[row("cach"), row("e")], "cache").is_empty());
-    }
-
-    #[test]
-    fn phrase_matches_across_rows_of_several_spans_each() {
-        let lines = [
-            row_of_spans(&[" You ", "│ ", "run the ", "cac", "he"]),
-            continued_spans(
-                &["     ", "│ re", "bui", "ld now"],
-                "rebuild now".len(),
-                RowContinuation::AfterSpace,
-            ),
-            continued_spans(
-                &["     │ ", "and ", "again"],
-                "and again".len(),
+            row(" Claude │ the reply"),
+            continued(
+                " Claude │ ",
+                "claude continues",
                 RowContinuation::AfterSpace,
             ),
         ];
         assert_eq!(
-            covered(&lines, "cache rebuild now and"),
-            [vec![
-                (0, "cache".to_string()),
-                (1, "rebuild now".to_string()),
-                (2, "and".to_string()),
-            ]]
-        );
-        assert!(
-            find_matches(&lines, "│ re").is_empty(),
-            "the columns sharing a span with the continued text are not searched"
+            highlighted(&lines, "claude", 10),
+            [(1, "claude".to_string())],
+            "the label of the first row and the columns of the second aren't searched"
         );
     }
 
     #[test]
-    fn continued_row_cut_inside_character_continues_from_its_start() {
-        let continued_text = "ébc";
-        for spans in [&["│ ", continued_text][..], &["│ ébc"], &["│", " é", "bc"]] {
-            let lines = [
-                row("caf"),
-                continued_spans(spans, continued_text.len() - 1, RowContinuation::Unbroken),
-            ];
-            assert_eq!(
-                covered(&lines, "café"),
-                [vec![(0, "caf".to_string()), (1, "é".to_string())]],
-                "the continued text starts at the cut character: {spans:?}"
-            );
-        }
-    }
-
-    /// A search over `rows` lines of one row each, whose `keep_going` returns
-    /// each of `answers` in turn and then true: the count of `keep_going`
-    /// calls, and whether the search finished.
-    fn stop_checks(rows: usize, answers: &[bool]) -> (usize, bool) {
-        let lines = vec![row("cache"); rows];
-        let calls = std::cell::Cell::new(0);
-        let finished = find_matches_while(&lines, "cache", &|| {
-            let call = calls.get();
-            calls.set(call + 1);
-            answers.get(call).copied().unwrap_or(true)
-        })
-        .is_some();
-        (calls.get(), finished)
-    }
-
-    #[test]
-    fn search_checks_whether_to_keep_going_before_each_interval_of_rows() {
-        assert_eq!(
-            stop_checks(3 * ROWS_BETWEEN_STOP_CHECKS + 1, &[]),
-            (4, true),
-            "one check before the first row, then one per interval"
-        );
-    }
-
-    #[test]
-    fn stopped_search_doesnt_search_past_next_interval() {
-        assert_eq!(
-            stop_checks(3 * ROWS_BETWEEN_STOP_CHECKS + 1, &[true, false]),
-            (2, false),
-            "the search ends at the check that answers false"
-        );
-        assert_eq!(
-            stop_checks(1, &[false]),
-            (1, false),
-            "a search whose first check answers false ends before its first row"
-        );
-    }
-
-    #[test]
-    fn match_over_no_rows_isnt_built() {
-        assert_eq!(SearchMatch::covering(Vec::new()), None);
-    }
-
-    #[test]
-    fn phrase_across_line_break_doesnt_match() {
-        let lines = [row("run the cache"), row("rebuild now")];
-        assert!(find_matches(&lines, "cache rebuild").is_empty());
-    }
-
-    #[test]
-    fn each_hit_on_one_row_is_its_own_match_in_order() {
-        let lines = [row("cache and cache"), row("Cache")];
-        let rows: Vec<usize> = find_matches(&lines, "cache")
-            .iter()
-            .map(SearchMatch::first_row)
+    fn rows_above_screen_complete_line_on_screen() {
+        let lines = [
+            row("fix the ver"),
+            continued("", "sion", RowContinuation::Unbroken),
+        ];
+        let query = StopQuery::parse("version");
+        let found: Vec<usize> = term_highlights(&lines, 1..2, 0, &query.finder())
+            .into_iter()
+            .map(|range| range.row)
             .collect();
-        assert_eq!(rows, [0, 0, 1]);
+        assert_eq!(found, [1], "only the rows asked for are highlighted");
     }
 
     #[test]
-    fn columns_of_continued_row_are_not_searched() {
-        let lines = [
-            row("first"),
-            continued(" 12:00 ", "second", RowContinuation::AfterSpace),
-        ];
-        assert!(find_matches(&lines, "12:00").is_empty());
-        assert_eq!(covered(&[row(" 12:00 first")], "12:00").len(), 1);
+    fn stop_line_is_ranked_among_accepted_lines() {
+        let lines = [row("alpha beta"), row("alpha"), row("beta alpha")];
+        let query = StopQuery::parse("alpha beta");
+        let finder = query.finder();
+        let accepts = || finder.stop_line_test(StopRule::EveryTerm);
+        assert_eq!(stop_line_rows(&lines, 0..3, 0, 1, accepts()), Some(2..3));
+        assert_eq!(stop_line_rows(&lines, 0..3, 0, 2, accepts()), None);
     }
 }

@@ -6,7 +6,7 @@ use crate::semantic::types::{SemanticExplanation, SemanticScoreBreakdown};
 use crate::tui::actions_menu::{MenuAvailability, SessionAction};
 use crate::tui::viewer::{
     CallRange, DetailCall, EntryRelocation, MessageRange, ParsedConversation, RenderOptions,
-    RenderedLine, SearchMatch, ToolDisplayMode, ToolOutputId,
+    RenderedLine, StopTexts, ToolDisplayMode, ToolOutputId,
 };
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
@@ -178,7 +178,7 @@ pub struct ViewState {
     pub entry_hashes: Option<Arc<EntryHashes>>,
     /// Current scroll position (line offset)
     pub scroll_offset: usize,
-    /// Pre-rendered conversation lines, shared with the viewer's search
+    /// Pre-rendered conversation lines
     pub rendered_lines: Arc<Vec<RenderedLine>>,
     /// The options the shown rows were rendered with, the expanded set
     /// including the outputs whose messages rendered again in place since.
@@ -199,14 +199,22 @@ pub struct ViewState {
     pub frame_width: usize,
     /// Search mode state
     pub search_mode: ViewSearchMode,
-    /// Current search query
+    /// The search's query, in the session list's query language
     pub search_query: String,
-    /// The search's matches, top to bottom
-    pub search_matches: Vec<SearchMatch>,
-    /// Index into `search_matches` of the match `n`/`N` are sitting on
-    pub current_match_index: usize,
-    /// The search of `search_query` whose matches haven't arrived yet
+    /// The stops of `search_query`, once its search returned
+    pub search_stops: ViewStops,
+    /// The rows of the current stop's line, once the rows show it
+    pub current_stop_rows: Option<std::ops::Range<usize>>,
+    /// The search of `search_query` whose stops haven't arrived yet
     pub pending_search: Option<PendingViewSearch>,
+    /// The search texts of `parsed_conversation`, once a search built them
+    pub stop_texts: Option<Arc<StopTexts>>,
+    /// The first entry whose texts in `stop_texts` a reload replaced; the
+    /// next search builds them again
+    pub stop_texts_changed_from: Option<usize>,
+    /// The current stop's block waits to be shown: each render that shows
+    /// part of it takes the next step
+    pub reveal: Option<StopReveal>,
     /// Message boundary ranges from rendering
     pub message_ranges: Vec<MessageRange>,
     /// The calls inside expanded tool runs, in line order
@@ -214,12 +222,19 @@ pub struct ViewState {
     /// The top-level calls the detail modes drew, for the connectors an
     /// entry rendered again paints
     pub detail_calls: Vec<DetailCall>,
+    /// The calls of `call_ranges` and `detail_calls` by block, built again
+    /// whenever the shown rows change
+    pub call_index: super::view_state::CallIndex,
     /// Where message navigation points, `None` until a message is rendered
     pub focus: Option<Focus>,
     /// Whether message navigation mode is active (shows gutter indicator)
     pub message_nav_active: bool,
     /// Tool outputs expanded independently from global tool display mode
     pub expanded_tool_outputs: BTreeSet<ToolOutputId>,
+    /// Blocks a search stop revealed while thinking is hidden, shown until
+    /// collapsed or until the viewer closes
+    /// ([`crate::tui::viewer::RenderOptions::revealed_blocks`])
+    pub revealed_blocks: BTreeSet<crate::tui::viewer::StopPlace>,
     /// Tool output currently under the mouse cursor
     pub hovered_tool_output: Option<ToolOutputId>,
     /// How the view marks a refresh that changed the message count. Each such
@@ -370,38 +385,69 @@ pub struct CountHighlight {
     pub arrived_below: Option<usize>,
 }
 
-/// The viewer's search of its query, until its matches arrive.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// The viewer's search of its query, until its stops arrive.
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum PendingViewSearch {
     /// The query changed; the search starts at `due`, after the pause, unless
     /// the query changes again.
     Paused { due: crate::clock::Moment },
     /// The search runs on the viewer's search thread since `started`.
     Running {
-        /// The number marking the newest search: matches of any other search
+        /// The number marking the newest search: stops of any other search
         /// aren't shown.
         generation: u64,
         started: crate::clock::Moment,
-        arrival: MatchesArrival,
-        /// True after confirm (`Enter`) while the search was paused or
-        /// running: the search closes when it doesn't find any match.
-        closes_without_matches: bool,
+        arrival: StopsArrival,
     },
 }
 
-/// Where the view goes when a search's matches arrive.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum MatchesArrival {
-    /// The view stays where it is, on the first match at or below its top
-    /// row, as for the search of rows rendered again.
-    InPlace,
-    /// The view stays where it is, on the match at index `selected`: the
-    /// match selected above the start of a tail, at the same index among the
-    /// matches of the shown rows.
-    KeepsSelected { selected: usize },
-    /// The view scrolls to the first match, unless it moved from `from` while
-    /// the search ran.
-    AtFirstMatch { from: ViewSpot },
+/// Where the view goes when a search's stops arrive.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum StopsArrival {
+    /// The view goes to the first stop ([`ViewStops::first_index`]), unless
+    /// it moved from `from` while the search ran.
+    AtFirstStop { from: ViewSpot },
+    /// The view stays where it is, on `kept`, the stop current before a
+    /// reload, or else on the first stop in a later entry.
+    KeepsStop { kept: Option<ViewStop> },
+}
+
+/// The stops of the viewer's search, in reading order, and the one `n` and
+/// `N` are on.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ViewStops {
+    pub rule: Option<crate::search::lexical::stops::StopRule>,
+    pub stops: Vec<ViewStop>,
+    /// The index of the current stop; 0 without stops.
+    pub current: usize,
+    /// The index of the first stop by origin.
+    pub first_index: usize,
+}
+
+impl ViewStops {
+    pub fn current_stop(&self) -> Option<&ViewStop> {
+        self.stops.get(self.current)
+    }
+}
+
+/// One stop: a line of a search text, in its block.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ViewStop {
+    pub place: crate::tui::viewer::StopPlace,
+    pub kind: crate::tui::viewer::StopBlockKind,
+    /// The byte range of the stop's line in its text.
+    pub line: std::ops::Range<usize>,
+    /// The stop's rank among the earlier stops drawn in the same rows: its
+    /// block's, or for a prompt, reply or thinking, its entry's.
+    pub rank: usize,
+}
+
+/// The steps left to show the current stop's block.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct StopReveal {
+    /// The stop's entry splits an expanded tool run once shown: the part
+    /// after it expands too.
+    pub expands_run_after: bool,
 }
 
 /// The view's scroll position and focus.
@@ -517,14 +563,19 @@ impl ViewState {
             frame_width: 0,
             search_mode: ViewSearchMode::Off,
             search_query: String::new(),
-            search_matches: Vec::new(),
-            current_match_index: 0,
+            search_stops: ViewStops::default(),
+            current_stop_rows: None,
             pending_search: None,
+            stop_texts: None,
+            stop_texts_changed_from: None,
+            reveal: None,
             message_ranges: Vec::new(),
             call_ranges: Vec::new(),
             detail_calls: Vec::new(),
+            call_index: Default::default(),
             focus: None,
             message_nav_active: false,
+            revealed_blocks: Default::default(),
             expanded_tool_outputs: BTreeSet::new(),
             hovered_tool_output: None,
             count_highlight: None,

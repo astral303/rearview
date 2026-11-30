@@ -38,7 +38,7 @@ fn row<'a>(rows: &'a [Conversation], name: &str) -> &'a Conversation {
 
 /// `home`'s environment over an admitted session cache: a load caches what
 /// it reads.
-fn caching_environment(home: &ClaudeHome) -> (TemporaryCacheDirectory, Environment) {
+pub(super) fn caching_environment(home: &ClaudeHome) -> (TemporaryCacheDirectory, Environment) {
     let cache = admitted_cache();
     let environment = home.environment_with_cache(
         cache.path(),
@@ -50,7 +50,7 @@ fn caching_environment(home: &ClaudeHome) -> (TemporaryCacheDirectory, Environme
 
 /// `home`'s rows as a load lists them from the session cache, after a first
 /// load caches each session new or changed since.
-fn cached_rows(home: &ClaudeHome, environment: &Environment) -> Vec<Conversation> {
+pub(super) fn cached_rows(home: &ClaudeHome, environment: &Environment) -> Vec<Conversation> {
     home.rows(environment);
     let rows = home.rows(environment);
     assert!(rows.iter().all(|row| row.cached_session.is_some()));
@@ -945,13 +945,19 @@ fn session_found_in_subagents_thinking_shows_match_in_subagents_message_with_thi
     let super::AppMode::View(state) = app.app_mode() else {
         unreachable!("the viewer is open")
     };
-    let matches = crate::tui::viewer::find_matches(&state.rendered_lines, "granite");
-    assert_eq!(
-        matches.len(),
-        1,
-        "the viewer's search finds the sub-agent's thinking once"
+    let query = crate::search::lexical::stops::StopQuery::parse("granite");
+    let coloured = crate::tui::viewer::term_highlights(
+        &state.rendered_lines,
+        0..state.rendered_lines.len(),
+        crate::tui::viewer::row_content_column(state.show_timing),
+        &query.finder(),
     );
-    let row = matches[0].first_row();
+    assert_eq!(
+        coloured.len(),
+        1,
+        "the viewer colours the word once, in the sub-agent's thinking"
+    );
+    let row = coloured[0].row;
     let message = state
         .message_ranges
         .iter()

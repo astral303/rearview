@@ -129,9 +129,15 @@ pub(super) fn gated_worker() -> (ViewerRenderWorker, Gate) {
 /// The viewer of one long message in summary mode, rendering through
 /// `worker`.
 fn viewer_through(worker: ViewerRenderWorker) -> (tempfile::TempDir, App) {
+    viewer_of_text_through(&"word ".repeat(400), worker)
+}
+
+/// The viewer of one message, `text`, in summary mode, rendering through
+/// `worker`.
+fn viewer_of_text_through(text: &str, worker: ViewerRenderWorker) -> (tempfile::TempDir, App) {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("session.jsonl");
-    write_named_conversation(&path, &"word ".repeat(400));
+    write_named_conversation(&path, text);
     let mut app = app_with_tool_conversation(path, ToolDisplayMode::Hidden);
     app.viewer_render = Some(worker);
     (dir, app)
@@ -232,7 +238,8 @@ fn leaving_viewer_during_render_stops_it() {
 #[test]
 fn click_on_message_doesnt_render_again_and_keeps_selected_match() {
     let (worker, _gate) = gated_worker();
-    let (_dir, mut app) = viewer_through(worker);
+    let (_dir, mut app) =
+        viewer_of_text_through(&format!("{}\n\nword again", "word ".repeat(400)), worker);
     for code in "/word".chars().map(KeyCode::Char).chain([KeyCode::Enter]) {
         press_now(&mut app, code);
     }
@@ -241,7 +248,7 @@ fn click_on_message_doesnt_render_again_and_keeps_selected_match() {
     if let AppMode::View(state) = &mut app.app_mode {
         state.message_nav_active = false;
     }
-    let selected = view_state(&app).current_match_index;
+    let selected = view_state(&app).search_stops.current;
     let frame = Rect::new(0, 0, 80, 30);
     let row = crate::tui::ui::view_layout_rects(frame, &app, view_state(&app))
         .content
@@ -255,9 +262,9 @@ fn click_on_message_doesnt_render_again_and_keeps_selected_match() {
         "a click that only moves the focus doesn't render the rows again"
     );
     assert_eq!(
-        (selected, view_state(&app).current_match_index),
+        (selected, view_state(&app).search_stops.current),
         (1, 1),
-        "the selected match stays"
+        "the current stop stays"
     );
 }
 
@@ -568,13 +575,22 @@ fn click_on_call_inside_expanded_run_renders_run_in_place_as_whole_render() {
 /// their run is expanded.
 const CALL_QUERY: &str = "echo";
 
+/// The text of the rows of the current stop's line.
+fn current_stop_text(state: &ViewState) -> String {
+    let rows = state
+        .current_stop_rows
+        .clone()
+        .expect("the rows of the current stop are found");
+    state.rendered_lines[rows]
+        .iter()
+        .map(crate::tui::viewer::RenderedLine::text)
+        .collect()
+}
+
 #[test]
-fn run_rendered_in_place_updates_matches_and_selects_first_at_or_below_top_row() {
+fn run_rendered_in_place_keeps_stops_and_finds_current_stops_rows_again() {
     let (worker, _gate) = gated_worker();
     let (_dir, mut app) = two_runs_through(worker);
-    let later_run = view_state(&app).message_ranges[3].start_line;
-    click_row(&mut app, later_run);
-    finish_view_render(&mut app, VIEWPORT);
     for code in format!("/{CALL_QUERY}")
         .chars()
         .map(KeyCode::Char)
@@ -583,14 +599,19 @@ fn run_rendered_in_place_updates_matches_and_selects_first_at_or_below_top_row()
         press_now(&mut app, code);
     }
     super::test_waits::finish_view_search(&mut app);
-    let later_runs_matches = view_state(&app).search_matches.len();
+    let stops = view_state(&app).search_stops.stops.clone();
     assert!(
-        later_runs_matches > 1,
-        "the later run's calls show {CALL_QUERY:?}: {later_runs_matches}"
+        stops.len() > 2,
+        "the calls of both runs are stops: {stops:?}"
     );
-    select_last_match(&mut app);
+    press_now(&mut app, KeyCode::Char('N'));
+    finish_view_render(&mut app, VIEWPORT);
+    assert!(
+        current_stop_text(view_state(&app)).contains(CALL_QUERY),
+        "the last stop's rows show the query once its run expanded"
+    );
 
-    // Scroll the earlier run's summary row to the top row, where the click
+    // Scroll the earlier run's first row to the top row, where the click
     // reaches it.
     let earlier_run = view_state(&app).message_ranges[1].start_line;
     if let AppMode::View(state) = &mut app.app_mode {
@@ -601,27 +622,18 @@ fn run_rendered_in_place_updates_matches_and_selects_first_at_or_below_top_row()
 
     assert!(
         !app.is_view_search_pending(),
-        "the expand doesn't send a search"
+        "the render in place doesn't send a search"
     );
     let state = view_state(&app);
     assert_eq!(
-        state.search_matches,
-        crate::tui::viewer::find_matches(&state.rendered_lines, CALL_QUERY),
-        "the matches are the search's over the new rows"
+        (&state.search_stops.stops, state.search_stops.current),
+        (&stops, stops.len() - 1),
+        "the stops and the current stop stay"
     );
     assert!(
-        state.search_matches.len() > later_runs_matches,
-        "the earlier run's calls add matches: {} after {later_runs_matches}",
-        state.search_matches.len()
-    );
-    let first_at_or_below = match_rows(state)
-        .iter()
-        .position(|&row| row >= state.scroll_offset)
-        .expect("a match starts at or below the top row");
-    assert_eq!(
-        state.current_match_index, first_at_or_below,
-        "the selected match is the first at or below the top row {}",
-        state.scroll_offset
+        current_stop_text(state).contains(CALL_QUERY),
+        "the current stop's rows are found again in the new rows: {:?}",
+        current_stop_text(state)
     );
 }
 
@@ -668,62 +680,35 @@ fn message_rows(state: &ViewState, entry: usize) -> std::ops::Range<usize> {
     message.start_line..message.end_line
 }
 
-/// The first row of each shown match.
-fn match_rows(state: &ViewState) -> Vec<usize> {
-    state
-        .search_matches
-        .iter()
-        .map(crate::tui::viewer::SearchMatch::first_row)
-        .collect()
+/// The count of the query's terms coloured in the call's rows.
+fn call_coloured_count(state: &ViewState) -> usize {
+    let query = crate::search::lexical::stops::StopQuery::parse(MARKER);
+    crate::tui::viewer::term_highlights(
+        &state.rendered_lines,
+        message_rows(state, 1),
+        crate::tui::viewer::row_content_column(state.show_timing),
+        &query.finder(),
+    )
+    .len()
 }
 
-/// The count of shown matches that start in the call's rows.
-fn call_match_count(state: &ViewState) -> usize {
-    let call = message_rows(state, 1);
-    match_rows(state)
-        .into_iter()
-        .filter(|row| call.contains(row))
-        .count()
-}
-
-/// The shown matches equal a search of the shown rows, some above and some
-/// below the call's rows; the selected match is the first at or below the
-/// top row. Returns how many matches the call's rows show.
-fn assert_matches_follow_shown_rows(app: &App, when: &str) -> usize {
+/// The stops and the current stop equal `before`'s, and no search was
+/// sent. Returns how many terms the call's rows colour.
+fn assert_stops_stay(app: &App, before: &super::ViewStops, when: &str) -> usize {
+    assert!(
+        !app.is_view_search_pending(),
+        "{when}: the render doesn't send a search"
+    );
     let state = view_state(app);
     assert_eq!(
-        state.search_matches,
-        crate::tui::viewer::find_matches(&state.rendered_lines, MARKER),
-        "{when}: the matches are the search's over the new rows"
+        &state.search_stops, before,
+        "{when}: the stops and the current stop stay"
     );
-    let call = message_rows(state, 1);
-    let rows = match_rows(state);
-    assert!(
-        rows.iter().any(|&row| row < call.start) && rows.iter().any(|&row| row >= call.end),
-        "{when}: matches above and below the call show: {rows:?} around {call:?}"
-    );
-    let first_at_or_below = rows
-        .iter()
-        .position(|&row| row >= state.scroll_offset)
-        .expect("a match starts at or below the top row");
-    assert_eq!(
-        state.current_match_index, first_at_or_below,
-        "{when}: the selected match is the first at or below the top row {}",
-        state.scroll_offset
-    );
-    call_match_count(state)
-}
-
-/// Select the last match, so the update after an expand or collapse
-/// changes the selection.
-fn select_last_match(app: &mut App) {
-    if let AppMode::View(state) = &mut app.app_mode {
-        state.current_match_index = state.search_matches.len() - 1;
-    }
+    call_coloured_count(state)
 }
 
 #[test]
-fn local_expand_and_collapse_update_matches_without_searching_again() {
+fn local_expand_and_collapse_keep_stops_and_colour_new_rows() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("session.jsonl");
     write_marked_call_conversation(&path);
@@ -732,33 +717,26 @@ fn local_expand_and_collapse_update_matches_without_searching_again() {
         press_now(&mut app, code);
     }
     super::test_waits::finish_view_search(&mut app);
+    press_now(&mut app, KeyCode::Char('N'));
+    finish_view_render(&mut app, VIEWPORT);
     if let AppMode::View(state) = &mut app.app_mode {
         state.scroll_offset = message_rows(state, 1).start;
     }
     let frame = Rect::new(0, 0, 80, 30);
-    let truncated = call_match_count(view_state(&app));
+    let before = view_state(&app).search_stops.clone();
+    let truncated = call_coloured_count(view_state(&app));
 
-    select_last_match(&mut app);
     app.handle_view_click(first_clickable_row(&app, frame), frame);
     finish_view_render(&mut app, VIEWPORT);
-    assert!(
-        !app.is_view_search_pending(),
-        "the expand doesn't send a search"
-    );
-    let expanded = assert_matches_follow_shown_rows(&app, "after the expand");
+    let expanded = assert_stops_stay(&app, &before, "after the expand");
 
-    select_last_match(&mut app);
     app.handle_view_click(first_clickable_row(&app, frame), frame);
     finish_view_render(&mut app, VIEWPORT);
-    assert!(
-        !app.is_view_search_pending(),
-        "the collapse doesn't send a search"
-    );
-    let collapsed = assert_matches_follow_shown_rows(&app, "after the collapse");
+    let collapsed = assert_stops_stay(&app, &before, "after the collapse");
 
     assert!(
         expanded > truncated && collapsed == truncated,
-        "the call's matches follow its rows: {truncated} truncated, {expanded} expanded, {collapsed} collapsed"
+        "the call's coloured terms follow its rows: {truncated} truncated, {expanded} expanded, {collapsed} collapsed"
     );
 }
 
@@ -1019,7 +997,7 @@ fn rendering_seconds_count_from_first_request_not_yet_shown() {
 }
 
 #[test]
-fn search_line_replaces_status_bar_while_render_runs() {
+fn search_line_shows_above_status_bar_while_render_runs() {
     let (worker, gate) = gated_worker();
     let (_dir, mut app) = viewer_through(worker);
     press_now(&mut app, KeyCode::Char('/'));
@@ -1031,9 +1009,14 @@ fn search_line_replaces_status_bar_while_render_runs() {
 
     let rows = frame_rows(&app);
     assert!(
-        rows.iter().any(|row| row.starts_with("  /x"))
-            && !rows.iter().any(|row| row.contains("rendering")),
-        "the search line shows in place of the status bar: {rows:#?}"
+        rows[rows.len() - 2]
+            .trim_start_matches('│')
+            .starts_with("  words: x"),
+        "the search line shows above the status bar: {rows:#?}"
+    );
+    assert!(
+        rows[rows.len() - 1].contains("rendering"),
+        "the status bar shows the render: {rows:#?}"
     );
     gate.let_one_through();
     finish_view_render(&mut app, VIEWPORT);

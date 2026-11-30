@@ -2,6 +2,23 @@
 
 ### Enhancements
 
+- Open a session from the list's search at its match: `Enter` on a result
+  opens the viewer with the list's query as its search (`/`), on a line
+  containing every word, and next and previous match (`n`, `N`) step
+  between such lines.
+  - The viewer opens at a match in an edit or a written file's content
+    before one in a prompt, reply, thinking or command, then tool output,
+    then a read's or search's result.
+  - A match in a collapsed tool run, a truncated output, or, with thinking
+    hidden, a thinking block or a sub-agent's message shows that block. The
+    tools and thinking modes don't change. Collapse (`←`) on the message
+    hides a thinking block or sub-agent message shown this way.
+  - In a session without a line containing every word, the matches are the
+    lines containing the most of them.
+  - A session found by its title, summary or project alone opens at its top,
+    and the status bar shows `0/0`.
+  - Opening a session from a result takes about 1.8x as long (on one
+    example session).
 - Use about 3–4x less memory in the TUI and 3–50x less in agent commands (on
   one example corpus): sessions stay in the session cache until a view or
   command needs them. Gains grow with the session store; a small one gains
@@ -55,8 +72,6 @@
   an automatic refresh of the open session (on one large example session).
   The refresh no longer needs memory for a second copy of the session. A
   long session gains the most; a short session gains little.
-- Speed up the viewer's search (`/`) about 3–3.7x in full mode (`tools·all`)
-  and about 2.3–2.9x in summary mode (on one example session).
 - Show an expanded or collapsed tool output, task report, sub-agent's reply
   or tool run on a large session about 160–1,900x faster (on one example
   session):
@@ -233,9 +248,9 @@
   in a large session: each pasted character searched the whole session. A
   paste now runs one search, in the background, and an edit of the query
   during a search shows at once and stops that search.
-  - While a search runs, the search line, or the status bar after confirm
-    (`Enter`), shows `⠋ searching` and, from one second on, the seconds it
-    has run (`⠋ searching 1s`).
+  - While a search runs, the status bar shows `⠋ searching` and, from one
+    second on, the seconds it has run (`⠋ searching 1s`), while the user
+    types and after confirm (`Enter`).
 - Fix the viewer not responding to keys while a large session is rendered
   again after a display key (`t`, `T` or `i`), resizing the terminal window,
   expanding or collapsing a tool output, or a refresh. The user can now
@@ -248,8 +263,8 @@
   - `⠋ updating` now ends when a refresh of an unchanged session finishes;
     the session is no longer read and rendered again. Opening a session
     during its refresh no longer renders it twice.
-  - Once the new rows show, the viewer's search (`/`) now selects the first
-    match at or below the top row, where it used to keep the match's number.
+  - Once the new rows show, the viewer's search (`/`) now stays on its
+    match, where it used to keep the match's number.
   - During a display key's render, message copy (`y`) and export (`e`) run at
     once; during a refresh's, they wait for the new rows.
 - Fix semantic search deleting stored embeddings once 50,000 passages were
@@ -444,6 +459,18 @@
 
 ### Changes
 
+- The viewer's search (`/`) now takes the session list's query: words, each
+  at the start of a word, in any order on one line, and quoted text or a word
+  containing `_` as exact text. It searches the session's text, hidden blocks
+  included, and no longer the names, times, run summaries and truncation
+  notices on screen. Before, it searched the rendered rows, scrolled off
+  included, for the whole query as one phrase.
+  - `/` opens the search line with the current query.
+  - Both search bars label the query `words:` or `exact:`, and a words query
+    shows `start with " for exact`. `Shift+Tab` or `Ctrl+/` adds or removes
+    the `"` in front of the query.
+  - Clear search (`Esc`) now clears the search before it leaves message
+    navigation.
 - A semantic `agent within` of a session without a copy in the session
   cache now fails with `semantic-unavailable`, and hybrid prints that
   warning with its lexical hits. Before, it embedded and ranked the session.

@@ -26,6 +26,16 @@ pub struct StopPlace {
     pub block_index: usize,
 }
 
+impl StopPlace {
+    /// The first place of the entry at `entry_index`.
+    pub fn first_of(entry_index: usize) -> Self {
+        Self {
+            entry_index,
+            block_index: 0,
+        }
+    }
+}
+
 /// One search text of the open session, whitespace normalised within each
 /// line, each line ending at a line feed.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -97,7 +107,10 @@ impl StopTexts {
         texts[kept..].sort_by_key(|text| {
             (
                 text.place.entry_index,
-                drawn_rank(conversation_entry(changed, text.place.entry_index), text.kind),
+                drawn_rank(
+                    conversation_entry(changed, text.place.entry_index),
+                    text.kind,
+                ),
                 text.place.block_index,
             )
         });

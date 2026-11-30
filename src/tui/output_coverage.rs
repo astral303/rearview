@@ -67,6 +67,7 @@ fn viewer_text_with_thinking(
         show_thinking,
         show_timing: false,
         content_width: 200,
+        revealed_blocks: Default::default(),
         expanded_tool_outputs: BTreeSet::new(),
         can_expand: false,
         today: TestClock::default().today(),

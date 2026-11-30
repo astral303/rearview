@@ -1,5 +1,6 @@
 use super::{Action, App, AppMode, DialogMode, Focus, ListSearchMode, ViewSearchMode, ViewState};
 use crate::search;
+use crate::search::query::QueryKind;
 use crossterm::event::{KeyCode, KeyModifiers};
 
 /// A Ctrl key combination's character is not typed. On Windows, Ctrl with
@@ -9,7 +10,30 @@ fn is_ctrl_combination(modifiers: KeyModifiers) -> bool {
     modifiers.contains(KeyModifiers::CONTROL) && !is_altgr
 }
 
+/// True for the key that switches a query between words and exact text:
+/// `Shift+Tab`, or `Ctrl+/` in each form crossterm reports it. crossterm
+/// reports `Ctrl+/` from a Windows console, and `Ctrl+7` where a terminal
+/// sends the control byte `0x1F`. `Ctrl+_` is bound for a terminal reporting
+/// that byte by its character; no terminal was seen doing so.
+fn is_exact_toggle_key(code: KeyCode, modifiers: KeyModifiers) -> bool {
+    code == KeyCode::BackTab
+        || (is_ctrl_combination(modifiers) && matches!(code, KeyCode::Char('/' | '7' | '_')))
+}
+
 impl App {
+    /// Add or remove the `"` in front of the list's query (`Shift+Tab`),
+    /// switching between words and exact text, and search it.
+    pub(super) fn toggle_list_query_exact(&mut self) {
+        let was_exact = QueryKind::of(&self.query) == QueryKind::Exact;
+        QueryKind::toggle(&mut self.query);
+        self.cursor_pos = if was_exact {
+            self.cursor_pos.saturating_sub(1)
+        } else {
+            self.cursor_pos + 1
+        };
+        self.search_edited_query();
+    }
+
     fn cursor_left(&mut self) {
         if self.cursor_pos > 0 {
             self.cursor_pos -= 1;
@@ -219,6 +243,14 @@ impl App {
 
         match code {
             KeyCode::Esc => {
+                // The search's bar shows `Esc clear`: the search clears
+                // before message navigation ends.
+                if let AppMode::View(ref state) = self.app_mode
+                    && state.search_mode == ViewSearchMode::Active
+                {
+                    self.clear_view_search();
+                    return None;
+                }
                 if let AppMode::View(ref mut state) = self.app_mode
                     && state.message_nav_active
                 {
@@ -226,12 +258,6 @@ impl App {
                     if let Some(focus) = &mut state.focus {
                         *focus = Focus::message(focus.message_index);
                     }
-                    return None;
-                }
-                if let AppMode::View(ref state) = self.app_mode
-                    && state.search_mode == ViewSearchMode::Active
-                {
-                    self.clear_view_search();
                     return None;
                 }
                 if quits {
@@ -308,6 +334,10 @@ impl App {
                 self.sync_focus_after_scroll(viewport_height);
                 None
             }
+            _ if is_exact_toggle_key(code, modifiers) => {
+                self.toggle_view_search_exact();
+                None
+            }
             KeyCode::Char('/') => {
                 self.start_view_search();
                 None
@@ -316,7 +346,7 @@ impl App {
                 if let AppMode::View(ref state) = self.app_mode
                     && state.search_mode == ViewSearchMode::Active
                 {
-                    self.next_search_match(viewport_height);
+                    self.next_search_stop(viewport_height);
                 }
                 None
             }
@@ -324,7 +354,7 @@ impl App {
                 if let AppMode::View(ref state) = self.app_mode
                     && state.search_mode == ViewSearchMode::Active
                 {
-                    self.prev_search_match(viewport_height);
+                    self.prev_search_stop(viewport_height);
                 }
                 None
             }
@@ -404,6 +434,10 @@ impl App {
         modifiers: KeyModifiers,
     ) -> Option<Action> {
         match code {
+            _ if is_exact_toggle_key(code, modifiers) => {
+                self.toggle_view_search_exact();
+                None
+            }
             KeyCode::Char('c') if modifiers.contains(KeyModifiers::CONTROL) => {
                 self.clear_view_search();
                 None
@@ -524,6 +558,12 @@ impl App {
             }
             KeyCode::Tab => {
                 self.toggle_workspace_filter();
+                None
+            }
+            _ if is_exact_toggle_key(code, modifiers) => {
+                if self.list_search_mode == ListSearchMode::Lexical {
+                    self.toggle_list_query_exact();
+                }
                 None
             }
             KeyCode::Char('?') => {

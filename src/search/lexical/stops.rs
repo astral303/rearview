@@ -85,15 +85,6 @@ impl SessionStops {
         }
         first
     }
-
-    /// The count of stops of each origin, by [`SearchOrigin::index`].
-    pub(crate) fn count_by_origin(&self) -> [usize; SearchOrigin::ALL.len()] {
-        let mut counts = [0; SearchOrigin::ALL.len()];
-        for stop in &self.stops {
-            counts[stop.origin.index()] += 1;
-        }
-        counts
-    }
 }
 
 /// A [`StopQuery`] with its byte searches built, for one search.
@@ -417,7 +408,6 @@ mod tests {
             Some(1),
             "said precedes ran at the same weight"
         );
-        assert_eq!(found.count_by_origin(), [2, 1, 1, 0, 1]);
         assert_eq!(
             stops("fix", &[(Output, "none")]).first_by_precedence(),
             None

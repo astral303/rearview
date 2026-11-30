@@ -1,26 +1,31 @@
 use super::session_store::{FinishedRefresh, ReadCause, SessionCopy};
 use super::text_block_focus::list_of_item;
 use super::viewer_render::Rendered;
+use super::viewer_search::{CarriedSearch, SearchedTexts};
 use super::{
-    App, AppMode, CopyIdentity, CountHighlight, DialogMode, Focus, HeaderRow, MatchesArrival,
-    OpenSessionStatus, PendingRender, PendingViewSearch, RowsRead, TextBlockFocus, ViewSearchMode,
-    ViewSpot, ViewState,
+    App, AppMode, CopyIdentity, CountHighlight, DialogMode, Focus, HeaderRow, OpenSessionStatus,
+    PendingRender, PendingViewSearch, RowsRead, StopReveal, StopsArrival, TextBlockFocus,
+    ViewSearchMode, ViewSpot, ViewState, ViewStop, ViewStops,
 };
 use crate::history::provider::{RenamedTitle, SessionRead, SessionTitle, TitleAndSummary};
 use crate::history::sqlite_cache::{AdoptedCopy, EntryHashes, Publication, SessionAddress};
 use crate::history::{Conversation, InteractiveCache, InteractiveRead, Source};
+use crate::log_entry::{LogEntry, RECAP_LABEL};
+use crate::search::lexical::stops::{SessionStops, StopFinder, StopQuery};
+use crate::search::query::QueryKind;
 use crate::tui::ui;
 use crate::tui::viewer::{
-    CallArea, CallRange, ConversationTail, EntryRelocation, MessageInPlace, MessageRange,
-    ParsedConversation, RenderOptions, RenderedConversation, RenderedLine, ReplacedEntries,
-    ReplacedRows, RereadConversation, RowsToRender, SearchMatch, ShownRender, ShownRows,
-    ToolOutputId, ViewedConversation, entry_rendering_alone, message_showing,
+    BlockLocation, CallArea, CallRange, ConversationTail, DetailCall, EntryRelocation,
+    MessageInPlace, MessageRange, ParsedConversation, RenderOptions, RenderedConversation,
+    RenderedLine, ReplacedEntries, ReplacedRows, RereadConversation, RowsToRender, ShownRender,
+    ShownRows, StopBlockKind, StopPlace, StopTexts, ToolOutputId, ViewedConversation,
+    drawn_block_order, entry_rendering_alone, message_showing,
     parse_conversation_file_interactively, render_message_in_place,
-    reread_conversation_interactively, splice_tail, tail_render_start,
-    update_matches_in_replaced_rows,
+    reread_conversation_interactively, row_content_column, splice_tail, stop_line_rows,
+    tail_render_start, term_highlights, tool_run_containing,
 };
 use ratatui::prelude::*;
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 use std::path::PathBuf;
 use std::sync::{Arc, mpsc};
 use std::time::Duration;
@@ -29,13 +34,6 @@ use std::time::Duration;
 /// sent. The keys of a paste arrive less than the pause apart and run one
 /// search.
 pub(crate) const VIEW_SEARCH_PAUSE: Duration = Duration::from_millis(100);
-
-/// The most rows of a tail the drawing thread searches for the shown
-/// matches. That search doesn't stop, and the frame showing the tail waits
-/// for it; a tail starting early in a long session can have most of its
-/// rows. A larger tail's search runs on `viewer-search`, and the drawing
-/// thread keeps drawing.
-pub(super) const TAIL_ROWS_SEARCHED_WHILE_DRAWING: usize = 4_000;
 
 /// The open session's row as its finished refresh read it, for the viewer's
 /// read of the session from the cache.
@@ -90,6 +88,7 @@ impl ViewState {
             show_thinking: self.show_thinking,
             show_timing: self.show_timing,
             content_width: self.content_width(),
+            revealed_blocks: self.revealed_blocks.clone(),
             expanded_tool_outputs: self.expanded_tool_outputs.clone(),
             can_expand: true,
             today,
@@ -97,12 +96,19 @@ impl ViewState {
         }
     }
 
-    /// True while the search of the query is open and its matches have
-    /// arrived: rows rendered again update those matches.
-    fn shows_finished_search(&self) -> bool {
-        self.search_mode != ViewSearchMode::Off
-            && !self.search_query.is_empty()
-            && self.pending_search.is_none()
+    /// Open `opening`, the list's query, as the view's search, on its first
+    /// stop. The first render shows the stop's block; the view goes to the
+    /// stop once the rows show.
+    fn open_carried_search(&mut self, opening: OpeningSearch) {
+        self.search_mode = ViewSearchMode::Active;
+        self.search_query = opening.search.query;
+        self.search_stops = opening.stops;
+        self.stop_texts = Some(opening.search.texts);
+        self.revealed_blocks.extend(opening.revealed_blocks);
+        self.expanded_tool_outputs.extend(opening.expanded_run);
+        if self.search_stops.current_stop().is_some() {
+            self.reveal = Some(StopReveal::default());
+        }
     }
 
     /// Replace the view's publication with `reloaded`'s, or with the
@@ -133,6 +139,8 @@ impl ViewState {
         self.parsed_conversation = conversation;
         self.shown_copy = copy;
         self.entry_hashes = entry_hashes.map(Arc::new);
+        self.stop_texts = None;
+        self.stop_texts_changed_from = None;
     }
 
     /// The shown copy's entry hashes for a reload's read to compare with its
@@ -162,7 +170,7 @@ impl ViewState {
             }
             ArrivedRows::Tail { row, tail } => {
                 let lines = Arc::get_mut(&mut self.rendered_lines)
-                    .expect("a tail shows once no search shares the shown rows");
+                    .expect("the shown rows are released once replaced");
                 let shown = ShownRows {
                     lines,
                     messages: &mut self.message_ranges,
@@ -173,6 +181,12 @@ impl ViewState {
                 (Arc::new(spliced.removed), Some(spliced.replaced))
             }
         }
+    }
+
+    /// Index the calls of the shown rows by block, for the rows of a stop.
+    fn index_calls(&mut self) {
+        self.call_index =
+            CallIndex::of(&self.message_ranges, &self.call_ranges, &self.detail_calls);
     }
 
     /// The rows to render with `options` once a tail is put after the kept
@@ -416,10 +430,14 @@ pub(super) struct OpenedRow {
     cache_address: Option<SessionAddress>,
     external_title: Option<SessionTitle>,
     header: HeaderRow,
+    /// The list's query the viewer opens with as its search; `None` opens
+    /// it at its top without a search.
+    carried_query: Option<String>,
 }
 
 impl OpenedRow {
-    pub(super) fn of(row: &Conversation) -> Self {
+    /// `row`, opened with `carried_query` as its search.
+    pub(super) fn of(row: &Conversation, carried_query: Option<String>) -> Self {
         Self {
             path: row.path.clone(),
             source: row.source,
@@ -428,6 +446,7 @@ impl OpenedRow {
             cache_address: row.cache_address.clone(),
             external_title: row.external_title.clone(),
             header: HeaderRow::of(row),
+            carried_query,
         }
     }
 
@@ -450,8 +469,53 @@ pub(super) struct ViewerRead<T> {
     thread: std::thread::JoinHandle<()>,
 }
 
-/// A row the viewer opens, with the viewer's read of its copy.
-pub(super) type RowRead = (OpenedRow, Option<InteractiveRead<ViewedConversation>>);
+/// A row the viewer opens, with the viewer's read of its copy and the stops
+/// of the query it carries in that copy.
+pub(super) type RowRead = (
+    OpenedRow,
+    Option<InteractiveRead<ViewedConversation>>,
+    Option<OpeningSearch>,
+);
+
+/// The list's query an open carries, with its stops and the blocks the
+/// first render shows for its first stop.
+pub(super) struct OpeningSearch {
+    search: CarriedSearch,
+    stops: ViewStops,
+    /// The first stop's blocks that show with thinking alone.
+    revealed_blocks: Vec<StopPlace>,
+    /// The tool run containing the first stop.
+    expanded_run: Option<ToolOutputId>,
+}
+
+impl OpeningSearch {
+    /// The stops of `query` in `conversation`, and the blocks that show its
+    /// first stop once `conversation` renders with `options`: found on the
+    /// thread that read it, before its first render.
+    fn find(conversation: &ParsedConversation, query: String, mut options: RenderOptions) -> Self {
+        let search = CarriedSearch::find(conversation, query);
+        let stops = ViewStops::of(&search.texts, &search.stops);
+        let (revealed_blocks, expanded_run) = match stops.current_stop() {
+            Some(stop) => {
+                let revealed: Vec<StopPlace> = if options.show_thinking {
+                    Vec::new()
+                } else {
+                    blocks_hidden_with_thinking(conversation, stop)
+                };
+                options.revealed_blocks.extend(revealed.iter().copied());
+                let run = tool_run_containing(conversation, &options, stop.place.entry_index);
+                (revealed, run)
+            }
+            None => (Vec::new(), None),
+        };
+        Self {
+            search,
+            stops,
+            revealed_blocks,
+            expanded_run,
+        }
+    }
+}
 
 /// The open session's row as its finished refresh read it, with the viewer's
 /// read of its copy; `None` for a row without an address in the cache.
@@ -489,11 +553,21 @@ impl ReloadedCopy {
 }
 
 impl ViewerRead<RowRead> {
-    /// The viewer's read of `row`'s copy in `cache`.
-    pub(super) fn of_row(row: OpenedRow, cache: InteractiveCache) -> Self {
+    /// The viewer's read of `row`'s copy in `cache`, and the stops of the
+    /// query it carries in that copy, with the blocks that show the first
+    /// one once the copy renders with `options`.
+    pub(super) fn of_row(
+        mut row: OpenedRow,
+        cache: InteractiveCache,
+        options: RenderOptions,
+    ) -> Self {
         Self::start(move || {
             let read = row.read(&cache);
-            (row, read)
+            let carried = row.carried_query.take().and_then(|query| {
+                let viewed = read.as_ref()?.copy()?;
+                Some(OpeningSearch::find(&viewed.conversation, query, options))
+            });
+            (row, read, carried)
         })
     }
 }
@@ -748,9 +822,9 @@ impl App {
         let Some(&conv_idx) = self.filtered.get(selected) else {
             return;
         };
-        let row = OpenedRow::of(&self.conversations[conv_idx]);
+        let row = OpenedRow::of(&self.conversations[conv_idx], None);
         let read = row.read(&self.interactive_cache());
-        let state = self.take_opened_view(row, read, frame_width);
+        let state = self.take_opened_view(row, read, None, frame_width);
         let options = self.view_render_options(&state);
         let rendered =
             crate::tui::viewer::render_parsed_conversation(&state.parsed_conversation, &options);
@@ -761,15 +835,15 @@ impl App {
 
     /// The viewer's state for `row`, from `read`, the viewer's read of its
     /// copy, with its render requested of `viewer-render` at `frame_width`.
-    /// [`Self::receive_view_render`] shows the viewer once its rows arrive.
+    /// [`Self::receive_view_render`] shows the viewer once its rows arrive,
+    /// at the first stop of `carried`, the search the open carries.
     pub(super) fn request_opened_view_rows(
         &mut self,
-        row: OpenedRow,
-        read: Option<InteractiveRead<ViewedConversation>>,
+        (row, read, carried): RowRead,
         frame_width: usize,
     ) -> ViewState {
         let now = self.clock().now();
-        let mut state = self.take_opened_view(row, read, frame_width);
+        let mut state = self.take_opened_view(row, read, carried, frame_width);
         let options = self.view_render_options(&state);
         request_render(
             &mut self.viewer_render,
@@ -783,12 +857,14 @@ impl App {
 
     /// The viewer's state for `row`, from `read`, before any render: without
     /// rows, at the top, nothing focused. Its first render's rows show from
-    /// the top, the first message focused ([`Self::show_render`]). Records
-    /// the read's next step.
+    /// the top, the first message focused ([`Self::show_render`]), then the
+    /// view goes to the first stop of `carried`. Records the read's next
+    /// step.
     fn take_opened_view(
         &mut self,
         row: OpenedRow,
         read: Option<InteractiveRead<ViewedConversation>>,
+        carried: Option<OpeningSearch>,
         frame_width: usize,
     ) -> ViewState {
         let OpenedRow {
@@ -799,6 +875,7 @@ impl App {
             cache_address,
             external_title,
             header,
+            carried_query: _,
         } = row;
         let copy = match read {
             Some(read) => self.take_viewer_read(&path, read, ReadCause::UserAction),
@@ -821,6 +898,9 @@ impl App {
         state.show_timing = self.show_timing;
         state.frame_width = frame_width;
         state.show_copy_header_and_adopt(copy.row, external_title.as_ref(), copy.adopted);
+        if let Some(carried) = carried {
+            state.open_carried_search(carried);
+        }
         state
     }
 
@@ -1184,26 +1264,27 @@ impl App {
         self.deferred_copy = None;
     }
 
+    /// Open the search line (`/`) with the current query for editing.
     pub(super) fn start_view_search(&mut self) {
-        self.stop_view_search();
         if let AppMode::View(ref mut state) = self.app_mode {
             state.search_mode = ViewSearchMode::Typing;
-            state.search_query.clear();
-            state.search_matches.clear();
-            state.current_match_index = 0;
         }
     }
 
+    /// Close the search (`Esc`), clearing its query and stops. The blocks
+    /// its stops revealed stay shown.
     pub(super) fn clear_view_search(&mut self) {
         self.stop_view_search();
         if let AppMode::View(ref mut state) = self.app_mode {
             state.search_mode = ViewSearchMode::Off;
             state.search_query.clear();
-            state.search_matches.clear();
+            state.search_stops = ViewStops::default();
+            state.current_stop_rows = None;
+            state.reveal = None;
         }
     }
 
-    /// Stop the viewer's running or paused search; its matches aren't shown.
+    /// Stop the viewer's running or paused search; its stops aren't shown.
     fn stop_view_search(&mut self) {
         if let Some(worker) = &self.viewer_search {
             worker.stop();
@@ -1250,40 +1331,50 @@ impl App {
         self.schedule_view_search();
     }
 
-    /// Confirm (`Enter`) in the search line: the search stays on its
-    /// matches, or closes when it didn't find any. A paused search starts at
-    /// once; once a running search returns, the search stays on its matches,
-    /// or closes when it didn't find any.
+    /// Add or remove the `"` in front of the query (`Shift+Tab`), switching
+    /// between words and exact text. An open search runs again at once.
+    pub(super) fn toggle_view_search_exact(&mut self) {
+        let AppMode::View(state) = &mut self.app_mode else {
+            return;
+        };
+        if state.search_mode == ViewSearchMode::Off {
+            return;
+        }
+        QueryKind::toggle(&mut state.search_query);
+        let is_active = state.search_mode == ViewSearchMode::Active;
+        self.schedule_view_search();
+        if is_active {
+            self.send_query_search();
+        }
+    }
+
+    /// Confirm (`Enter`) in the search line: the search stays open on its
+    /// stops, without any too (`0/0`); an empty query closes it. A paused
+    /// search starts at once.
     pub(super) fn commit_view_search(&mut self) {
         let AppMode::View(state) = &mut self.app_mode else {
             return;
         };
-        match &mut state.pending_search {
-            None if state.search_matches.is_empty() => state.search_mode = ViewSearchMode::Off,
-            None => state.search_mode = ViewSearchMode::Active,
-            Some(PendingViewSearch::Running {
-                closes_without_matches,
-                ..
-            }) => {
-                *closes_without_matches = true;
-                state.search_mode = ViewSearchMode::Active;
-            }
-            Some(PendingViewSearch::Paused { .. }) => {
-                state.search_mode = ViewSearchMode::Active;
-                self.send_query_search(true);
-            }
+        if state.search_query.is_empty() {
+            state.search_mode = ViewSearchMode::Off;
+            return;
+        }
+        state.search_mode = ViewSearchMode::Active;
+        if matches!(state.pending_search, Some(PendingViewSearch::Paused { .. })) {
+            self.send_query_search();
         }
     }
 
-    /// Clear the edited query's matches, and schedule its search for the end
+    /// Clear the edited query's stops, and schedule its search for the end
     /// of the pause after typing (`VIEW_SEARCH_PAUSE`). An empty query isn't
     /// searched.
     fn schedule_view_search(&mut self) {
         let due = self.clock().now() + VIEW_SEARCH_PAUSE;
         self.stop_view_search();
         if let AppMode::View(state) = &mut self.app_mode {
-            state.search_matches.clear();
-            state.current_match_index = 0;
+            state.search_stops = ViewStops::default();
+            state.current_stop_rows = None;
+            state.reveal = None;
             state.pending_search =
                 (!state.search_query.is_empty()).then_some(PendingViewSearch::Paused { due });
         }
@@ -1297,48 +1388,46 @@ impl App {
             && let Some(PendingViewSearch::Paused { due }) = state.pending_search
             && now >= due
         {
-            self.send_query_search(false);
+            self.send_query_search();
         }
     }
 
-    /// Send the search of the edited query: when its matches arrive, the view
-    /// scrolls to the first, unless the view moved while the search ran.
-    fn send_query_search(&mut self, closes_without_matches: bool) {
+    /// Send the search of the query: when its stops arrive, the view goes to
+    /// the first stop, unless the view moved while the search ran.
+    fn send_query_search(&mut self) {
         let AppMode::View(state) = &self.app_mode else {
             return;
         };
         let from = ViewSpot::of(state);
-        self.send_view_search(
-            MatchesArrival::AtFirstMatch { from },
-            closes_without_matches,
-        );
+        self.send_view_search(StopsArrival::AtFirstStop { from });
     }
 
-    /// Send the search of a re-render's rows: the view stays where it is when
-    /// its matches arrive.
-    fn send_rerender_search(&mut self, closes_without_matches: bool) {
-        self.send_view_search(MatchesArrival::InPlace, closes_without_matches);
-    }
-
-    /// Send the search of the view's rows for its query to the viewer's
-    /// search thread, superseding the running search.
-    fn send_view_search(&mut self, arrival: MatchesArrival, closes_without_matches: bool) {
+    /// Send the search of the conversation's texts for the view's query to
+    /// the viewer's search thread, superseding the running search. Texts
+    /// not built yet, or replaced by a reload, are built there first.
+    fn send_view_search(&mut self, arrival: StopsArrival) {
         let started = self.clock().now();
         let AppMode::View(state) = &mut self.app_mode else {
             return;
         };
+        let texts = match (&state.stop_texts, state.stop_texts_changed_from) {
+            (Some(texts), None) => SearchedTexts::Built(Arc::clone(texts)),
+            // The search takes the texts to build them again in place, and
+            // returns them with its stops.
+            (_, changed_from) => SearchedTexts::ToBuild {
+                conversation: Arc::clone(&state.parsed_conversation),
+                texts: state.stop_texts.take(),
+                first_changed: changed_from.unwrap_or(0),
+            },
+        };
         let worker = self
             .viewer_search
             .get_or_insert_with(super::viewer_search::ViewerSearchWorker::spawn);
-        let generation = worker.search(
-            Arc::clone(&state.rendered_lines),
-            state.search_query.clone(),
-        );
+        let generation = worker.search(texts, state.search_query.clone());
         state.pending_search = Some(PendingViewSearch::Running {
             generation,
             started,
             arrival,
-            closes_without_matches,
         });
     }
 
@@ -1347,11 +1436,11 @@ impl App {
         matches!(&self.app_mode, AppMode::View(state) if state.pending_search.is_some())
     }
 
-    /// Show the matches of the viewer's running search once they arrive,
-    /// waiting up to `wait` for them. Matches of an older search, or of a
-    /// search the view stopped, are dropped. A panic on the search's thread
-    /// resumes here.
-    pub(crate) fn receive_view_search_results(&mut self, wait: Duration) {
+    /// Show the stops of the viewer's running search once they arrive,
+    /// waiting up to `wait` for them, in a viewport `viewport_height` rows
+    /// high. Stops of an older search, or of a search the view stopped, are
+    /// dropped. A panic on the search's thread resumes here.
+    pub(crate) fn receive_view_search_results(&mut self, viewport_height: usize, wait: Duration) {
         let Some(found) = self
             .viewer_search
             .as_mut()
@@ -1365,81 +1454,223 @@ impl App {
         let Some(PendingViewSearch::Running {
             generation,
             arrival,
-            closes_without_matches,
             ..
-        }) = state.pending_search
+        }) = &state.pending_search
         else {
             return;
         };
-        if found.generation != generation {
+        if found.generation != *generation {
             return;
         }
+        let arrival = arrival.clone();
         state.pending_search = None;
-        state.search_matches = found.matches;
-        let first_row = state.search_matches.first().map(SearchMatch::first_row);
-        match (arrival, first_row) {
-            (MatchesArrival::AtFirstMatch { from }, Some(first_row))
-                if from == ViewSpot::of(state) =>
-            {
-                state.current_match_index = 0;
-                state.scroll_offset = first_row;
-                Self::focus_message_at_line(state, first_row);
+        let mut stops = ViewStops::of(&found.texts, &found.stops);
+        state.stop_texts = Some(found.texts);
+        state.stop_texts_changed_from = None;
+        state.current_stop_rows = None;
+        match arrival {
+            StopsArrival::AtFirstStop { from } => {
+                stops.current = stops.first_index;
+                state.search_stops = stops;
+                if from == ViewSpot::of(state) && !state.search_stops.stops.is_empty() {
+                    self.show_current_stop(viewport_height);
+                }
             }
-            (MatchesArrival::InPlace, _) => {
-                state.current_match_index =
-                    first_match_at_or_below(&state.search_matches, state.scroll_offset);
+            StopsArrival::KeepsStop { kept } => {
+                stops.current = kept.map_or(stops.first_index, |kept| stops.index_from(&kept));
+                state.search_stops = stops;
+                self.continue_stop_reveal(viewport_height);
             }
-            (MatchesArrival::KeepsSelected { selected }, _) => {
-                state.current_match_index = selected;
+        }
+    }
+
+    pub(super) fn next_search_stop(&mut self, viewport_height: usize) {
+        self.step_search_stop(viewport_height, |current, count| (current + 1) % count);
+    }
+
+    pub(super) fn prev_search_stop(&mut self, viewport_height: usize) {
+        self.step_search_stop(viewport_height, |current, count| {
+            current.checked_sub(1).unwrap_or(count - 1)
+        });
+    }
+
+    /// Move to the stop `step` gives from the current one and the count of
+    /// stops, in reading order, and show it.
+    fn step_search_stop(&mut self, viewport_height: usize, step: fn(usize, usize) -> usize) {
+        let AppMode::View(state) = &mut self.app_mode else {
+            return;
+        };
+        let count = state.search_stops.stops.len();
+        if count == 0 {
+            return;
+        }
+        state.search_stops.current = step(state.search_stops.current, count);
+        self.show_current_stop(viewport_height);
+    }
+
+    /// Show the current stop: its block shown first (see
+    /// [`Self::continue_stop_reveal`]), then its line scrolled onto the
+    /// screen and its message focused.
+    fn show_current_stop(&mut self, viewport_height: usize) {
+        if let AppMode::View(state) = &mut self.app_mode {
+            state.current_stop_rows = None;
+            state.reveal = Some(StopReveal::default());
+        }
+        self.continue_stop_reveal(viewport_height);
+    }
+
+    /// Take the next step showing the current stop once the shown rows are
+    /// the newest render's, and find the rows of its line again after a
+    /// render. Each step that changes the rows returns and waits for them:
+    ///
+    /// 1. With thinking hidden, a thinking block, sub-agent message or recap
+    ///    is revealed, and the conversation renders again. A sub-agent's
+    ///    result is revealed with its call. When the entry was inside an
+    ///    expanded tool run, the part of the run after it expands too, once
+    ///    rendered.
+    /// 2. A collapsed tool run containing the stop expands.
+    /// 3. A truncated block containing the stop shows whole, unless its
+    ///    shown rows contain the stop's line.
+    /// 4. The view scrolls to the stop's line and focuses its message, and
+    ///    its call when the stop is in one.
+    pub(crate) fn continue_stop_reveal(&mut self, viewport_height: usize) {
+        if self.is_view_render_pending() {
+            return;
+        }
+        let AppMode::View(state) = &mut self.app_mode else {
+            return;
+        };
+        let Some(stop) = state.search_stops.current_stop().cloned() else {
+            state.reveal = None;
+            return;
+        };
+        let Some(reveal) = state.reveal else {
+            if state.current_stop_rows.is_none() {
+                Self::find_current_stop_rows(state);
+            }
+            return;
+        };
+        if !state.show_thinking && reveal_hidden_with_thinking(state, &stop) {
+            let expands_run_after = run_message_containing(state, stop.place.entry_index)
+                .is_some_and(|(_, id)| state.expanded_tool_outputs.contains(&id));
+            state.reveal = Some(StopReveal { expands_run_after });
+            return self.request_view_render();
+        }
+        let mut ids = BTreeSet::new();
+        if reveal.expands_run_after {
+            state.reveal = Some(StopReveal::default());
+            ids.extend(run_part_after(state, stop.place.entry_index));
+        }
+        let query = StopQuery::parse(&state.search_query);
+        let finder = query.finder();
+        let mut shown_line = None;
+        match run_message_containing(state, stop.place.entry_index) {
+            Some((_, id)) if !state.expanded_tool_outputs.contains(&id) => {
+                ids.insert(id);
             }
             _ => {
-                state.current_match_index = state
-                    .current_match_index
-                    .min(state.search_matches.len().saturating_sub(1));
+                let area = stop_area(state, &stop);
+                let line_rows = area
+                    .as_ref()
+                    .and_then(|area| stop_line_in(state, area, &finder));
+                if let Some(area) = &area
+                    && line_rows.is_none()
+                    && let Some(id) = truncated_block_id(state, area)
+                {
+                    // Show the block on this frame; its line shows once the
+                    // block renders whole.
+                    state.current_stop_rows = Some(current_stop_rows(Some(area), None));
+                    Self::scroll_to_current_stop(state, area, viewport_height, &finder);
+                    ids.insert(id);
+                }
+                shown_line = Some((area, line_rows));
             }
         }
-        if closes_without_matches && state.search_matches.is_empty() {
-            state.search_mode = ViewSearchMode::Off;
-        }
-    }
-
-    pub(super) fn next_search_match(&mut self, viewport_height: usize) {
-        if let AppMode::View(ref mut state) = self.app_mode {
-            if state.search_matches.is_empty() {
+        let ids: BTreeSet<ToolOutputId> = ids
+            .into_iter()
+            .filter(|id| state.expanded_tool_outputs.insert(id.clone()))
+            .collect();
+        if !ids.is_empty() {
+            self.schedule_toggled_outputs_render(&ids);
+            if self.is_view_render_pending() {
                 return;
             }
-            state.current_match_index =
-                (state.current_match_index + 1) % state.search_matches.len();
-            Self::show_current_match(state, viewport_height);
+            return self.continue_stop_reveal(viewport_height);
+        }
+        let AppMode::View(state) = &mut self.app_mode else {
+            return;
+        };
+        state.reveal = None;
+        let (area, line_rows) = shown_line.unwrap_or_else(|| {
+            let area = stop_area(state, &stop);
+            let line_rows = area
+                .as_ref()
+                .and_then(|area| stop_line_in(state, area, &finder));
+            (area, line_rows)
+        });
+        state.current_stop_rows = Some(current_stop_rows(area.as_ref(), line_rows));
+        if let Some(area) = area {
+            Self::scroll_to_current_stop(state, &area, viewport_height, &finder);
         }
     }
 
-    pub(super) fn prev_search_match(&mut self, viewport_height: usize) {
-        if let AppMode::View(ref mut state) = self.app_mode {
-            if state.search_matches.is_empty() {
-                return;
-            }
-            state.current_match_index = if state.current_match_index == 0 {
-                state.search_matches.len() - 1
-            } else {
-                state.current_match_index - 1
-            };
-            Self::show_current_match(state, viewport_height);
-        }
+    /// Record the rows of the current stop's line in the shown rows, without
+    /// moving the view: a render keeps the reader's place.
+    fn find_current_stop_rows(state: &mut ViewState) {
+        let Some(stop) = state.search_stops.current_stop() else {
+            return;
+        };
+        let query = StopQuery::parse(&state.search_query);
+        let area = stop_area(state, stop);
+        let line_rows = area
+            .as_ref()
+            .and_then(|area| stop_line_in(state, area, &query.finder()));
+        state.current_stop_rows = Some(current_stop_rows(area.as_ref(), line_rows));
     }
 
-    /// Scroll the current match onto the screen, its last row too when the
-    /// match fits the viewport, and focus its message.
-    fn show_current_match(state: &mut ViewState, viewport_height: usize) {
-        let found = &state.search_matches[state.current_match_index];
-        let (first_row, last_row) = (found.first_row(), found.last_row());
-        let viewport_end = state.scroll_offset + viewport_height;
-        if first_row < state.scroll_offset || first_row >= viewport_end {
-            state.scroll_offset = first_row;
-        } else if last_row >= viewport_end && last_row - first_row < viewport_height {
-            state.scroll_offset = last_row + 1 - viewport_height;
+    /// Scroll the rows of the current stop's line, from its first coloured
+    /// term to its last, onto the screen, with the first row of `area`'s
+    /// message, or else the line's first row, above them where they fit.
+    /// Focus the message and the call, for a stop in a message.
+    fn scroll_to_current_stop(
+        state: &mut ViewState,
+        area: &StopArea,
+        viewport_height: usize,
+        finder: &StopFinder<'_>,
+    ) {
+        let Some(line_rows) = state.current_stop_rows.clone() else {
+            return;
+        };
+        let terms = term_highlights(
+            &state.rendered_lines,
+            line_rows.clone(),
+            row_content_column(state.show_timing),
+            finder,
+        );
+        let shown = match (terms.first(), terms.last()) {
+            (Some(first), Some(last)) => first.row..last.row + 1,
+            _ => line_rows.clone(),
+        };
+        let message_start = area
+            .message
+            .and_then(|message| state.message_ranges.get(message))
+            .map_or(line_rows.start, |message| message.start_line);
+        let top = [message_start, line_rows.start]
+            .into_iter()
+            .find(|&top| shown.end.saturating_sub(top) <= viewport_height)
+            .unwrap_or(shown.start);
+        let max_scroll = state.total_lines.saturating_sub(viewport_height);
+        let viewport = state.scroll_offset..state.scroll_offset + viewport_height;
+        if !viewport.contains(&shown.start) || shown.end > viewport.end {
+            state.scroll_offset = top.min(max_scroll);
         }
-        Self::focus_message_at_line(state, first_row);
+        if let Some(message) = area.message {
+            state.message_nav_active = true;
+            state.focus = Some(Focus {
+                call_index: area.call,
+                ..Focus::message(message)
+            });
+        }
     }
 
     pub(super) fn toggle_view_tools(&mut self) {
@@ -1479,9 +1710,9 @@ impl App {
     /// - A tail is put after the entries the shown conversation keeps, and
     ///   the rows render from the start [`ViewState::rows_after_tail`]
     ///   finds.
-    /// - A tail whose conversation a render shares is not put in place: the
-    ///   render is stopped, the tail waits in `pending_view_reload` for a
-    ///   later pass, and this returns false.
+    /// - A tail whose conversation a render or a search shares is not put in
+    ///   place: the tail waits in `pending_view_reload` for a later pass
+    ///   ([`Self::wait_to_extend`]), and this returns false.
     pub(super) fn show_reloaded_conversation(
         &mut self,
         reloaded: Box<ReloadedConversation>,
@@ -1526,6 +1757,15 @@ impl App {
             .iter()
             .filter_map(|id| into_new_read.tool_output_id(id))
             .collect();
+        state.revealed_blocks = std::mem::take(&mut state.revealed_blocks)
+            .into_iter()
+            .filter_map(|place| {
+                Some(StopPlace {
+                    entry_index: into_new_read.get(place.entry_index)?,
+                    ..place
+                })
+            })
+            .collect();
         state.focus_first_call_of = state
             .focus_first_call_of
             .and_then(|entry| into_new_read.get(entry));
@@ -1534,18 +1774,23 @@ impl App {
             Some(replaced) => state.rows_after_tail(replaced, &options),
             None => RowsToRender::Whole,
         };
+        let first_changed = replaced.as_ref().map_or(0, ReplacedEntries::first_changed);
+        let relocation = into_new_read.clone();
         state.rows_read = RowsRead::Earlier(into_new_read);
         state.show_reloaded_row(header, copy_row);
         state.session_id = session_id;
         request_render(&mut self.viewer_render, state, options, rows_to_render, now);
+        self.search_reloaded_texts(first_changed, &relocation);
         true
     }
 
-    /// Keep `tail` in `pending_view_reload` until no render shares the shown
-    /// conversation, and stop the render running over it. The worker frees
-    /// its share of the conversation at the render's next check, or, for a
-    /// render that already finished, once the app releases the rows it took.
-    /// The reload queued behind the tail stays queued.
+    /// Keep `tail` in `pending_view_reload` until nothing else shares the
+    /// shown conversation, and stop the render running over it. The render
+    /// worker frees its share at the render's next check, or, for a render
+    /// that already finished, once the app releases the rows it took. A
+    /// search building the conversation's texts, after a reload or on the
+    /// first `/`, frees its share once they are built. The reload queued
+    /// behind the tail stays queued.
     fn wait_to_extend(&mut self, tail: Box<ReloadedConversation>) {
         if let Some(worker) = &self.viewer_render {
             worker.stop();
@@ -1617,15 +1862,10 @@ impl App {
     }
 
     /// Render each message waiting to render again in place of its rows,
-    /// once no render is pending and no search shares the rows, keeping the
-    /// reader's place as a whole render does: each entry waiting, and the
-    /// tool run whose rows show each run output waiting. A running search
-    /// sharing the rows is stopped, and the messages render on a pass after
-    /// it frees them. The shown matches are updated in the messages' rows
-    /// alone, and the first at or below the top row is selected, as after a
-    /// whole render's search; a running search is sent again over the new
-    /// rows. A whole render is requested when the rows don't have the
-    /// extent a message rendered in place relies on.
+    /// once no render is pending, keeping the reader's place as a whole
+    /// render does: each entry waiting, and the tool run whose rows show
+    /// each run output waiting. A whole render is requested when the rows
+    /// don't have the extent a message rendered in place relies on.
     fn render_messages_again(&mut self, viewport_height: usize) {
         let AppMode::View(state) = &self.app_mode else {
             return;
@@ -1640,10 +1880,9 @@ impl App {
             return;
         };
         let place = ViewPlace::of(state, None);
-        let updates_shown_matches = state.shows_finished_search();
-        let Some(lines) = Arc::get_mut(&mut state.rendered_lines) else {
-            return self.stop_search_sharing_rows();
-        };
+        let lines =
+            Arc::get_mut(&mut state.rendered_lines).expect("nothing else shares the shown rows");
+        state.current_stop_rows = None;
         let conversation = Arc::clone(&state.parsed_conversation);
         let mut entries = std::mem::take(&mut state.entries_to_render_again);
         // Find each run output's run now: the shown rows are the newest
@@ -1661,24 +1900,16 @@ impl App {
                 calls: &mut state.call_ranges,
                 detail_calls: &mut state.detail_calls,
             };
-            let replaced = match render_message_in_place(&conversation, &options, shown, entry) {
-                MessageInPlace::Replaced(replaced) => replaced,
-                MessageInPlace::Unchanged => continue,
+            match render_message_in_place(&conversation, &options, shown, entry) {
+                MessageInPlace::Replaced(_) | MessageInPlace::Unchanged => {}
                 MessageInPlace::ExtentBroken => {
                     is_extent_broken = true;
                     break;
                 }
-            };
-            if updates_shown_matches {
-                update_matches_in_replaced_rows(
-                    &mut state.search_matches,
-                    lines,
-                    &state.search_query,
-                    &replaced,
-                );
             }
         }
         state.total_lines = lines.len();
+        state.index_calls();
         place.restore(state, viewport_height);
         if is_extent_broken {
             state.rows_options = None;
@@ -1686,12 +1917,6 @@ impl App {
         }
         if let Some(rows_options) = &mut state.rows_options {
             rows_options.expanded_tool_outputs = options.expanded_tool_outputs;
-        }
-        if updates_shown_matches {
-            state.current_match_index =
-                first_match_at_or_below(&state.search_matches, state.scroll_offset);
-        } else {
-            self.search_shown_rows_again();
         }
     }
 
@@ -1702,8 +1927,6 @@ impl App {
     ///
     /// - A render finished for an earlier request or a closed viewer isn't
     ///   shown.
-    /// - A tail's rows show on a pass when no search shares the shown rows;
-    ///   a running search sharing them is stopped.
     /// - The rows no longer shown, or the render's when it isn't shown, are
     ///   sent to the `viewer-render` thread to be freed there.
     /// - Once a reload's rows show, the reload queued behind it starts its
@@ -1712,12 +1935,18 @@ impl App {
     ///   the finished refreshes the list has not applied yet.
     /// - A panic on the `viewer-render` thread resumes here.
     /// - Then the messages waiting to render again render in the rows shown.
-    /// - Once nothing waits to show, the first call of the message of the
-    ///   entry in `focus_first_call_of` is focused.
+    /// - Once nothing waits to show, the current search stop takes its next
+    ///   step ([`Self::continue_stop_reveal`]).
+    /// - Then the first call of the message of the entry in
+    ///   `focus_first_call_of` is focused.
     /// - Then, after a render's rows showed, the deferred copy runs.
     pub(crate) fn receive_view_render(&mut self, viewport_height: usize, wait: Duration) {
         self.receive_render(viewport_height, wait);
         self.render_messages_again(viewport_height);
+        if self.is_view_render_pending() {
+            return;
+        }
+        self.continue_stop_reveal(viewport_height);
         if self.is_view_render_pending() {
             return;
         }
@@ -1758,49 +1987,17 @@ impl App {
     }
 
     /// Show `rendered`, the render the viewer awaits, and release the rows it
-    /// replaces. A tail shows in place of the shown rows from its start's row
-    /// on once no search shares them: until then it is kept for the next
-    /// pass, and a running search sharing the rows is stopped. Once a
-    /// reload's rows show, the reload queued behind it starts.
+    /// replaces: a tail in place of the shown rows from its start's row on.
+    /// Once a reload's rows show, the reload queued behind it starts.
     pub(super) fn show_awaited_render(&mut self, viewport_height: usize, rendered: Rendered) {
         let arrived = match rendered.rows_to_render {
             RowsToRender::Whole => ArrivedRows::Whole(rendered.rendered_conversation),
-            RowsToRender::Tail(_) if self.are_shown_rows_shared() => {
-                self.stop_search_sharing_rows();
-                if let Some(worker) = &mut self.viewer_render {
-                    worker.keep_for_next_take(rendered);
-                }
-                return;
-            }
             RowsToRender::Tail(start) => ArrivedRows::Tail {
                 row: start.row,
                 tail: rendered.rendered_conversation,
             },
         };
         self.show_awaited(viewport_height, arrived, rendered.options);
-    }
-
-    /// True while the viewer is open and a search shares its shown rows.
-    fn are_shown_rows_shared(&mut self) -> bool {
-        let AppMode::View(state) = &mut self.app_mode else {
-            return false;
-        };
-        Arc::get_mut(&mut state.rendered_lines).is_none()
-    }
-
-    /// Stop the running search, which shares the shown rows: it frees them
-    /// at its next check. It stays in `pending_search`, and is sent again
-    /// over the new rows once they show.
-    fn stop_search_sharing_rows(&self) {
-        if let AppMode::View(state) = &self.app_mode
-            && matches!(
-                state.pending_search,
-                Some(PendingViewSearch::Running { .. })
-            )
-            && let Some(worker) = &self.viewer_search
-        {
-            worker.stop();
-        }
     }
 
     /// Show `arrived`, the rows the viewer awaits, rendered with `options`,
@@ -1847,6 +2044,22 @@ impl App {
         state.render_options(self.today(), self.clock().zone())
     }
 
+    /// The options a session opened in a frame `frame_width` columns wide
+    /// renders with, before anything in it is expanded or revealed.
+    pub(super) fn opening_render_options(&self, frame_width: usize) -> RenderOptions {
+        RenderOptions {
+            tool_display: self.tool_display,
+            show_thinking: self.show_thinking,
+            show_timing: self.show_timing,
+            content_width: crate::tui::viewer::content_width(frame_width, self.show_timing),
+            revealed_blocks: BTreeSet::new(),
+            expanded_tool_outputs: BTreeSet::new(),
+            can_expand: true,
+            today: self.today(),
+            zone: self.clock().zone(),
+        }
+    }
+
     /// Show `arrived`, rows of the open conversation rendered with
     /// `options`, keeping the anchor message on its row and the focused call
     /// focused.
@@ -1885,8 +2098,10 @@ impl App {
         });
         let place = ViewPlace::of(state, relocation);
 
-        let (released, tail_rows) = state.put_arrived_rows(arrived);
+        let (released, _) = state.put_arrived_rows(arrived);
         state.total_lines = state.rendered_lines.len();
+        state.index_calls();
+        state.current_stop_rows = None;
         state.rows_options = Some(options);
         if !matches!(rows_read, RowsRead::Current) {
             state.is_copy_missing = false;
@@ -1923,77 +2138,41 @@ impl App {
             }
         }
 
-        match tail_rows {
-            Some(replaced) => self.update_matches_in_tail(&replaced),
-            None => self.search_shown_rows_again(),
-        }
         released
     }
 
-    /// Update the shown matches, a finished search's, in the rows a tail
-    /// `replaced`: the selected match stays when it starts above them, and
-    /// otherwise the first match at or below the top row is selected, as
-    /// after a whole render's search. A tail of more than
-    /// [`TAIL_ROWS_SEARCHED_WHILE_DRAWING`] rows sends the search of the
-    /// shown rows to `viewer-search`, and its matches arrive with the same
-    /// selection. While a search is pending, the rows are searched again.
-    fn update_matches_in_tail(&mut self, replaced: &ReplacedRows) {
+    /// Mark the search texts of the entries from `first_changed` on as
+    /// replaced by a reload whose entries `relocation` moves. An open search
+    /// runs again over the new texts and stays on the current stop, moved
+    /// with its entry, or else goes to the first stop in a later entry.
+    fn search_reloaded_texts(&mut self, first_changed: usize, relocation: &EntryRelocation) {
         let AppMode::View(state) = &mut self.app_mode else {
             return;
         };
-        if !state.shows_finished_search() {
-            return self.search_shown_rows_again();
-        }
-        let selected_above_tail = Some(state.current_match_index).filter(|&selected| {
+        state.stop_texts_changed_from = Some(
             state
-                .search_matches
-                .get(selected)
-                .is_some_and(|found| found.first_row() < replaced.old.start)
-        });
-        if replaced.new_len > TAIL_ROWS_SEARCHED_WHILE_DRAWING {
-            state.search_matches.clear();
-            let arrival = match selected_above_tail {
-                Some(selected) => MatchesArrival::KeepsSelected { selected },
-                None => MatchesArrival::InPlace,
-            };
-            return self.send_view_search(arrival, false);
-        }
-        update_matches_in_replaced_rows(
-            &mut state.search_matches,
-            &state.rendered_lines,
-            &state.search_query,
-            replaced,
+                .stop_texts_changed_from
+                .map_or(first_changed, |changed| changed.min(first_changed)),
         );
-        if selected_above_tail.is_none() {
-            state.current_match_index =
-                first_match_at_or_below(&state.search_matches, state.scroll_offset);
-        }
-    }
-
-    /// Search the query again over new rows, without the pause: the old
-    /// matches point at rows that moved. A paused search reads the new rows
-    /// when it is sent.
-    fn search_shown_rows_again(&mut self) {
-        let AppMode::View(state) = &mut self.app_mode else {
-            return;
-        };
         if state.search_mode == ViewSearchMode::Off || state.search_query.is_empty() {
             return;
         }
-        state.search_matches.clear();
+        let kept = state.search_stops.current_stop().and_then(|stop| {
+            Some(ViewStop {
+                place: StopPlace {
+                    entry_index: relocation.get_or_previous(stop.place.entry_index)?,
+                    ..stop.place
+                },
+                ..stop.clone()
+            })
+        });
         match state.pending_search {
             Some(PendingViewSearch::Paused { .. }) => {}
             Some(PendingViewSearch::Running {
-                arrival: MatchesArrival::AtFirstMatch { .. },
-                closes_without_matches,
+                arrival: StopsArrival::AtFirstStop { .. },
                 ..
-            }) => self.send_query_search(closes_without_matches),
-            Some(PendingViewSearch::Running {
-                arrival: MatchesArrival::InPlace | MatchesArrival::KeepsSelected { .. },
-                closes_without_matches,
-                ..
-            }) => self.send_rerender_search(closes_without_matches),
-            None => self.send_rerender_search(false),
+            }) => self.send_query_search(),
+            _ => self.send_view_search(StopsArrival::KeepsStop { kept }),
         }
     }
 
@@ -2104,12 +2283,6 @@ impl App {
         }
     }
 
-    fn set_focused_message(state: &mut ViewState, message_index: usize) {
-        if state.focused_message() != Some(message_index) {
-            state.focus = Some(Focus::message(message_index));
-        }
-    }
-
     /// Focus `text_block` of the focused message and scroll its first row
     /// into view, as [`Self::focus_call`] does a call's.
     fn focus_text_block(state: &mut ViewState, text_block: TextBlockFocus, viewport_height: usize) {
@@ -2119,17 +2292,6 @@ impl App {
         focus.text_block = Some(text_block);
         if let Some(text) = state.focused_text() {
             Self::ensure_line_visible(state, text.rows.start, viewport_height);
-        }
-    }
-
-    fn focus_message_at_line(state: &mut ViewState, line_idx: usize) {
-        let found = state
-            .message_ranges
-            .iter()
-            .position(|m| line_idx >= m.start_line && line_idx < m.end_line);
-        if let Some(idx) = found {
-            state.message_nav_active = true;
-            Self::set_focused_message(state, idx);
         }
     }
 
@@ -2281,7 +2443,26 @@ impl App {
             && focus.call_index.is_some()
         {
             focus.call_index = None;
+            return;
         }
+        if Self::hide_focused_revealed_blocks(state) {
+            self.request_view_render();
+        }
+    }
+
+    /// Hide the thinking blocks, sub-agent message or recap a search
+    /// revealed in the focused message. True when it hid any.
+    fn hide_focused_revealed_blocks(state: &mut ViewState) -> bool {
+        let Some(entry_index) =
+            Self::focused_message_range(state).map(|(_, message)| message.entry_index)
+        else {
+            return false;
+        };
+        let before = state.revealed_blocks.len();
+        state
+            .revealed_blocks
+            .retain(|place| place.entry_index != entry_index);
+        state.revealed_blocks.len() != before
     }
 
     pub(super) fn toggle_focused(&mut self) {
@@ -2978,13 +3159,335 @@ fn capture_anchor(
     })
 }
 
-/// The index of the first of `matches` starting at or below `top_row`; the
-/// last match when every match starts above it.
-fn first_match_at_or_below(matches: &[SearchMatch], top_row: usize) -> usize {
-    matches
+impl ViewStops {
+    /// The stops `session` found in `texts`, each ranked among the earlier
+    /// stops drawn in the same rows: a call's or a result's among its
+    /// block's, a prompt's or reply's text among its entry's text, thinking
+    /// among its entry's thinking.
+    fn of(texts: &StopTexts, session: &SessionStops) -> Self {
+        let mut earlier: HashMap<(StopBlockKind, usize, Option<usize>), usize> = HashMap::new();
+        let stops = session
+            .stops
+            .iter()
+            .map(|stop| {
+                let text = &texts.texts()[stop.text];
+                let block = matches!(text.kind, StopBlockKind::Call | StopBlockKind::Result)
+                    .then_some(text.place.block_index);
+                let rank = earlier
+                    .entry((text.kind, text.place.entry_index, block))
+                    .or_default();
+                let view_stop = ViewStop {
+                    place: text.place,
+                    kind: text.kind,
+                    line: stop.line.clone(),
+                    rank: *rank,
+                };
+                *rank += 1;
+                view_stop
+            })
+            .collect();
+        let first_index = session.first_by_precedence().unwrap_or(0);
+        Self {
+            rule: Some(session.rule),
+            stops,
+            current: first_index,
+            first_index,
+        }
+    }
+
+    /// The index of `kept`, a stop of an earlier search of the same query,
+    /// among these stops; otherwise of the first stop in a later entry, or
+    /// of the first stop.
+    fn index_from(&self, kept: &ViewStop) -> usize {
+        self.stops
+            .iter()
+            .position(|stop| stop.place == kept.place && stop.line == kept.line)
+            .or_else(|| {
+                self.stops
+                    .iter()
+                    .position(|stop| stop.place.entry_index > kept.place.entry_index)
+            })
+            .unwrap_or(0)
+    }
+}
+
+/// The places `stop`'s blocks are revealed at while thinking is hidden:
+/// none for a block that shows; the place of a thinking block, sub-agent
+/// message or recap; and with a sub-agent's result, the place of the call
+/// it answers, without which summary mode draws neither.
+fn blocks_hidden_with_thinking(
+    conversation: &ParsedConversation,
+    stop: &ViewStop,
+) -> Vec<StopPlace> {
+    let Some(entry) = conversation.entry(stop.place.entry_index) else {
+        return Vec::new();
+    };
+    let is_hidden = stop.kind == StopBlockKind::Thinking
+        || match entry {
+            LogEntry::User {
+                parent_tool_use_id, ..
+            }
+            | LogEntry::Assistant {
+                parent_tool_use_id, ..
+            } => parent_tool_use_id.is_some(),
+            LogEntry::PiMetadata { label, .. } => label == RECAP_LABEL,
+            _ => false,
+        };
+    if !is_hidden {
+        return Vec::new();
+    }
+    let call = (stop.kind == StopBlockKind::Result)
+        .then(|| conversation.subagent_call_answered_at(stop.place))
+        .flatten();
+    std::iter::once(stop.place).chain(call).collect()
+}
+
+/// Reveal the blocks of `stop` that show with thinking alone. True when any
+/// wasn't revealed yet.
+fn reveal_hidden_with_thinking(state: &mut ViewState, stop: &ViewStop) -> bool {
+    blocks_hidden_with_thinking(&state.parsed_conversation, stop)
+        .into_iter()
+        .fold(false, |revealed_any, place| {
+            state.revealed_blocks.insert(place) | revealed_any
+        })
+}
+
+/// The index of the message that starts at or before the entry at
+/// `entry_index`: the entry's own, or the message whose rows contain it.
+fn message_containing_entry(state: &ViewState, entry_index: usize) -> Option<usize> {
+    state
+        .message_ranges
+        .partition_point(|message| message.entry_index <= entry_index)
+        .checked_sub(1)
+}
+
+/// The tool run whose rows contain the entry at `entry_index`, with its
+/// id: the message starting at or before the entry, when its first row is a
+/// run's.
+fn run_message_containing(state: &ViewState, entry_index: usize) -> Option<(usize, ToolOutputId)> {
+    let index = message_containing_entry(state, entry_index)?;
+    let id = run_id_at(state, state.message_ranges[index].start_line)?;
+    Some((index, id))
+}
+
+/// The id of the tool run right after the message containing the entry at
+/// `entry_index`: the part of a run that the entry, once revealed, split.
+fn run_part_after(state: &ViewState, entry_index: usize) -> Option<ToolOutputId> {
+    let index = message_containing_entry(state, entry_index)?;
+    run_id_at(state, state.message_ranges.get(index + 1)?.start_line)
+}
+
+/// The id of the tool run whose rows start at `row`.
+fn run_id_at(state: &ViewState, row: usize) -> Option<ToolOutputId> {
+    let id = state.rendered_lines.get(row)?.tool_output_id.clone()?;
+    id.is_run().then_some(id)
+}
+
+/// The id of the truncated output shown in `area`, as its rows show it:
+/// collapsed while a click on them expands it.
+fn truncated_block_id(state: &ViewState, area: &StopArea) -> Option<ToolOutputId> {
+    state
+        .rendered_lines
+        .get(area.rows.clone())?
         .iter()
-        .position(|found| found.first_row() >= top_row)
-        .unwrap_or(matches.len().saturating_sub(1))
+        .find_map(|line| {
+            let id = line.tool_output_id.as_ref()?;
+            (line.clickable && !id.is_run() && !state.expanded_tool_outputs.contains(id))
+                .then(|| id.clone())
+        })
+}
+
+/// The rows a stop's block shows in, with the message containing them and,
+/// for a call or result inside an expanded tool run, the call. A metadata
+/// row's block is outside every message.
+struct StopArea {
+    rows: std::ops::Range<usize>,
+    message: Option<usize>,
+    call: Option<usize>,
+}
+
+/// The shown rows of `stop`'s block: a call's or result's own rows; for
+/// text, its message's rows before its calls; for thinking, those after
+/// them; for a metadata row, the rows between the messages around it. A
+/// block inside a collapsed tool run shows in the run's rows.
+fn stop_area(state: &ViewState, stop: &ViewStop) -> Option<StopArea> {
+    let entry_index = stop.place.entry_index;
+    if matches!(stop.kind, StopBlockKind::Call | StopBlockKind::Result)
+        && let Some(block) = state.call_index.blocks.get(&BlockLocation {
+            entry_index,
+            block_index: stop.place.block_index,
+        })
+    {
+        return Some(StopArea {
+            message: App::message_idx_at_line(&state.message_ranges, block.rows.start),
+            rows: block.rows.clone(),
+            call: block.call,
+        });
+    }
+    let entry = state.parsed_conversation.entry(entry_index)?;
+    if matches!(entry, LogEntry::PiMetadata { .. }) {
+        return Some(StopArea {
+            rows: rows_between_messages_around(state, entry_index),
+            message: None,
+            call: None,
+        });
+    }
+    let message = message_containing_entry(state, entry_index)?;
+    let is_own_message = state.message_ranges[message].entry_index == entry_index;
+    if !is_own_message && run_message_containing(state, entry_index).is_none() {
+        return None;
+    }
+    let rows = state.message_ranges[message].rows();
+    let rows = match (state.call_index.message_calls.get(&message), stop.kind) {
+        (_, StopBlockKind::Call | StopBlockKind::Result) | (None, _) => rows,
+        (Some(calls), kind) if is_drawn_before_calls(entry, kind) => rows.start..calls.start,
+        (Some(calls), _) => calls.end.min(rows.end)..rows.end,
+    };
+    Some(StopArea {
+        rows,
+        message: Some(message),
+        call: None,
+    })
+}
+
+/// True when `entry` draws its blocks of `kind` before its calls
+/// ([`drawn_block_order`]).
+fn is_drawn_before_calls(entry: &LogEntry, kind: StopBlockKind) -> bool {
+    let order = drawn_block_order(entry);
+    let place_of = |kind| order.iter().position(|drawn| *drawn == kind);
+    matches!(
+        (place_of(kind), place_of(StopBlockKind::Call)),
+        (Some(place), Some(calls)) if place < calls
+    )
+}
+
+/// The rows between the messages around the entry at `entry_index`, which
+/// a metadata row draws in without a message of its own.
+fn rows_between_messages_around(state: &ViewState, entry_index: usize) -> std::ops::Range<usize> {
+    let next = state
+        .message_ranges
+        .partition_point(|message| message.entry_index < entry_index);
+    let start = next
+        .checked_sub(1)
+        .map_or(0, |previous| state.message_ranges[previous].end_line);
+    let end = state
+        .message_ranges
+        .get(next)
+        .map_or(state.rendered_lines.len(), |message| message.start_line);
+    start..end
+}
+
+/// The rows of the current stop's line in `area`: the wrapped line after
+/// as many earlier lines of the stop rule as the stop's rank among the
+/// stops `area` shows; `None` when `area` doesn't show that many.
+fn stop_line_in(
+    state: &ViewState,
+    area: &StopArea,
+    finder: &StopFinder<'_>,
+) -> Option<std::ops::Range<usize>> {
+    stop_line_rows(
+        &state.rendered_lines,
+        area.rows.clone(),
+        row_content_column(state.show_timing),
+        shown_rank_of_current_stop(state),
+        finder.stop_line_test(state.search_stops.rule?),
+    )
+}
+
+/// The current stop's rank among the stops drawn before it in its rows. With
+/// thinking hidden, only revealed thinking blocks draw, so a thinking stop
+/// counts the earlier stops in its entry's revealed thinking blocks alone.
+fn shown_rank_of_current_stop(state: &ViewState) -> usize {
+    let stops = &state.search_stops;
+    let Some(stop) = stops.current_stop() else {
+        return 0;
+    };
+    if stop.kind != StopBlockKind::Thinking || state.show_thinking {
+        return stop.rank;
+    }
+    stops.stops[..stops.current]
+        .iter()
+        .rev()
+        .take_while(|earlier| earlier.place.entry_index == stop.place.entry_index)
+        .filter(|earlier| {
+            earlier.kind == StopBlockKind::Thinking
+                && state.revealed_blocks.contains(&earlier.place)
+        })
+        .count()
+}
+
+/// The rows the current stop shows on: `line_rows`, its line's, or else the
+/// first row of `area`, its block's; none without an area.
+fn current_stop_rows(
+    area: Option<&StopArea>,
+    line_rows: Option<std::ops::Range<usize>>,
+) -> std::ops::Range<usize> {
+    match (line_rows, area) {
+        (Some(line_rows), _) => line_rows,
+        (None, Some(area)) => area.rows.start..area.rows.start + 1,
+        (None, None) => 0..0,
+    }
+}
+
+/// The shown rows' call inputs and results by block, and the rows each
+/// message's calls draw on: built once for each render's rows, so a step
+/// onto a stop doesn't scan every call.
+#[derive(Clone, Debug, Default)]
+pub struct CallIndex {
+    blocks: HashMap<BlockLocation, CallBlockRows>,
+    /// By message index: from the first row of the message's first call to
+    /// the last row its calls draw on.
+    message_calls: HashMap<usize, std::ops::Range<usize>>,
+}
+
+/// The rows of a call's input or result, and the call's index in
+/// `ViewState::call_ranges` for a call inside an expanded tool run.
+#[derive(Clone, Debug)]
+struct CallBlockRows {
+    rows: std::ops::Range<usize>,
+    call: Option<usize>,
+}
+
+impl CallIndex {
+    /// The index of the calls of an expanded run, `calls`, and the calls the
+    /// detail modes drew, `detail_calls`, in the rows `messages` divide.
+    fn of(messages: &[MessageRange], calls: &[CallRange], detail_calls: &[DetailCall]) -> Self {
+        let mut index = Self::default();
+        for call in detail_calls {
+            index.add_block(call.input, call.rows.input.clone(), None);
+            if let (Some(location), Some(rows)) = (call.result, call.rows.result.clone()) {
+                index.add_block(location, rows, None);
+            }
+            index.add_message_calls(messages, call.rows.touched_rows());
+        }
+        for (call_index, call) in calls.iter().enumerate() {
+            for area in call.areas() {
+                index.add_block(area.location, area.rows(), Some(call_index));
+            }
+            index.add_message_calls(messages, call.rows().touched_rows());
+        }
+        index
+    }
+
+    fn add_block(
+        &mut self,
+        location: BlockLocation,
+        rows: std::ops::Range<usize>,
+        call: Option<usize>,
+    ) {
+        self.blocks.insert(location, CallBlockRows { rows, call });
+    }
+
+    /// Extend the call rows of the message whose rows contain the first of
+    /// `rows`, a call's, to cover them.
+    fn add_message_calls(&mut self, messages: &[MessageRange], rows: std::ops::Range<usize>) {
+        let Some(message) = App::message_idx_at_line(messages, rows.start) else {
+            return;
+        };
+        let covered = self.message_calls.entry(message).or_insert(rows.clone());
+        covered.start = covered.start.min(rows.start);
+        covered.end = covered.end.max(rows.end);
+    }
 }
 
 fn find_message_idx_or_prev(ranges: &[MessageRange], entry_index: usize) -> Option<usize> {

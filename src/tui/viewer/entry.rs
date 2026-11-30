@@ -54,7 +54,9 @@ pub(super) fn render_entry<'a>(
             searchable: false, ..
         }
         | LogEntry::Unknown => Vec::new(),
-        LogEntry::PiMetadata { label, .. } if label == RECAP_LABEL && !options.show_thinking => {
+        LogEntry::PiMetadata { label, .. }
+            if label == RECAP_LABEL && !options.shows_thinking_entry(entry_index) =>
+        {
             Vec::new()
         }
         LogEntry::PiMetadata {
@@ -89,7 +91,7 @@ pub(super) fn render_entry<'a>(
             parent_tool_use_id,
             ..
         } => {
-            if parent_tool_use_id.is_some() && !options.show_thinking {
+            if parent_tool_use_id.is_some() && !options.shows_thinking_entry(entry_index) {
                 return Vec::new();
             }
             let parent_id = parent_tool_use_id.as_deref();
@@ -117,7 +119,7 @@ pub(super) fn render_entry<'a>(
             parent_tool_use_id,
             ..
         } => {
-            if parent_tool_use_id.is_some() && !options.show_thinking {
+            if parent_tool_use_id.is_some() && !options.shows_thinking_entry(entry_index) {
                 return Vec::new();
             }
             let parent_id = parent_tool_use_id.as_deref();
@@ -587,15 +589,16 @@ fn step_thinking(
     timing: &mut RowTiming<'_>,
     blocks: &[ContentBlock],
 ) -> bool {
-    if !ctx.options.show_thinking {
-        return false;
-    }
     let mut printed = false;
-    for block in blocks {
+    for (block_index, block) in blocks.iter().enumerate() {
         let ContentBlock::Thinking { thinking, .. } = block else {
             continue;
         };
-        if thinking.is_empty() {
+        if thinking.is_empty()
+            || !ctx
+                .options
+                .shows_thinking_block(ctx.entry_index, block_index)
+        {
             continue;
         }
         let md_lines = render_markdown_to_lines(thinking, ctx.options.content_width);

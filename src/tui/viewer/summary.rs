@@ -254,10 +254,17 @@ pub(super) fn summarize_tool_activity(blocks: &[ContentBlock]) -> ToolActivitySu
     summary
 }
 
-fn assistant_blocks_are_tool_only(blocks: &[ContentBlock], show_thinking: bool) -> bool {
-    blocks.iter().all(|block| {
+/// True when the entry at `entry_index` contains calls and thinking `options`
+/// hides, and nothing else.
+fn assistant_blocks_are_tool_only(
+    blocks: &[ContentBlock],
+    entry_index: usize,
+    options: &RenderOptions,
+) -> bool {
+    blocks.iter().enumerate().all(|(block_index, block)| {
         matches!(block, ContentBlock::ToolUse { .. })
-            || (!show_thinking && matches!(block, ContentBlock::Thinking { .. }))
+            || (matches!(block, ContentBlock::Thinking { .. })
+                && !options.shows_thinking_block(entry_index, block_index))
     })
 }
 
@@ -272,6 +279,7 @@ pub(super) struct ToolOnlyReply<'a> {
 
 pub(super) fn tool_only_assistant_summary<'a>(
     entry: &'a LogEntry,
+    entry_index: usize,
     options: &RenderOptions,
 ) -> Option<ToolOnlyReply<'a>> {
     let LogEntry::Assistant {
@@ -285,11 +293,11 @@ pub(super) fn tool_only_assistant_summary<'a>(
         return None;
     };
 
-    if parent_tool_use_id.is_some() && !options.show_thinking {
+    if parent_tool_use_id.is_some() && !options.shows_thinking_entry(entry_index) {
         return None;
     }
     if message.content.is_empty()
-        || !assistant_blocks_are_tool_only(&message.content, options.show_thinking)
+        || !assistant_blocks_are_tool_only(&message.content, entry_index, options)
     {
         return None;
     }
@@ -325,6 +333,7 @@ pub(super) enum UserToolEntry<'a> {
 /// results alone answer the run already open.
 pub(super) fn classify_user_tool_entry<'a>(
     entry: &'a LogEntry,
+    entry_index: usize,
     options: &RenderOptions,
     session_agent: Option<&str>,
 ) -> Option<UserToolEntry<'a>> {
@@ -336,7 +345,7 @@ pub(super) fn classify_user_tool_entry<'a>(
     else {
         return None;
     };
-    let blocks = user_tool_blocks(entry, options)?;
+    let blocks = user_tool_blocks(entry, entry_index, options)?;
     let summary = summarize_tool_activity(blocks);
 
     let author = if blocks
@@ -365,6 +374,7 @@ pub(super) fn classify_user_tool_entry<'a>(
 /// else, or `None` for any other entry.
 fn user_tool_blocks<'a>(
     entry: &'a LogEntry,
+    entry_index: usize,
     options: &RenderOptions,
 ) -> Option<&'a [ContentBlock]> {
     let LogEntry::User {
@@ -375,7 +385,7 @@ fn user_tool_blocks<'a>(
     else {
         return None;
     };
-    if parent_tool_use_id.is_some() && !options.show_thinking {
+    if parent_tool_use_id.is_some() && !options.shows_thinking_entry(entry_index) {
         return None;
     }
     let UserContent::Blocks(blocks) = &message.content else {

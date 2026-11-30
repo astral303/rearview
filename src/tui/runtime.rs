@@ -326,7 +326,8 @@ impl Runtime {
             .receive_view_render(frame_state.viewport_height, Duration::ZERO);
         self.app.receive_search_results();
         self.app.send_due_view_search();
-        self.app.receive_view_search_results(Duration::ZERO);
+        self.app
+            .receive_view_search_results(frame_state.viewport_height, Duration::ZERO);
         self.app.receive_fork_read();
         self.app.note_open_session_update();
         draw_frame(&self.app, terminal)?;

@@ -44,5 +44,5 @@
 │                                                                                                                                                              │
 │                                                                                                                                                              │
 │                                                                                                                                                              │
-│  Enter open  ^X actions  Ctrl+T semantic·lex  ?help  Esc quit  ^R refresh                                                                                    │
+│  Enter open  ^X actions  Ctrl+T semantic·lex  Shift+Tab exact  ?help  Esc quit  ^R refresh                                                                   │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯

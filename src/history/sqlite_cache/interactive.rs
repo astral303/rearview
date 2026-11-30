@@ -65,6 +65,16 @@ pub struct AdoptedCopy {
 }
 
 impl<T> InteractiveRead<T> {
+    /// The copy read, current or older; `None` when it is missing.
+    pub fn copy(&self) -> Option<&T> {
+        match &self.read {
+            CachedRead::Current(CurrentCopy(copy, _)) | CachedRead::Older { copy, .. } => {
+                Some(copy)
+            }
+            CachedRead::Missing { .. } => None,
+        }
+    }
+
     /// This read with its copy converted by `convert`.
     pub fn map<U>(self, convert: impl FnOnce(T) -> U) -> InteractiveRead<U> {
         let read = match self.read {

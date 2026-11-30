@@ -42,9 +42,9 @@ pub use rerender::{
     render_message_in_place,
 };
 #[cfg(test)]
-pub use search_rows::find_matches;
-pub use search_rows::{SearchMatch, find_matches_while, update_matches_in_replaced_rows};
-pub use stop_texts::{StopBlockKind, StopPlace, StopText, StopTexts};
+pub use search_rows::RowRange;
+pub use search_rows::{stop_line_rows, term_highlights};
+pub use stop_texts::{StopBlockKind, StopPlace, StopTexts};
 pub(crate) use summary::format_coarse_duration;
 pub(crate) use tail::{RowsToRender, ShownRender, splice_tail, tail_render_start};
 #[cfg(test)]
@@ -80,6 +80,13 @@ pub fn content_width(frame_width: usize, show_timing: bool) -> usize {
 /// space that ends the separator, then the text.
 pub fn content_area_column(show_timing: bool) -> usize {
     ledger_width(show_timing) - 1
+}
+
+/// The column of a rendered row's text where its content area starts:
+/// [`content_area_column`] without the gutter, which the ui draws in front
+/// of the row.
+pub fn row_content_column(show_timing: bool) -> usize {
+    content_area_column(show_timing) - GUTTER_WIDTH
 }
 
 fn ledger_width(show_timing: bool) -> usize {
@@ -152,6 +159,9 @@ pub struct RenderOptions {
     pub show_timing: bool,
     pub content_width: usize,
     pub expanded_tool_outputs: BTreeSet<ToolOutputId>,
+    /// Blocks a search showed while thinking is hidden: a thinking block, or
+    /// any block of a sub-agent message or a recap, which then shows whole.
+    pub revealed_blocks: BTreeSet<StopPlace>,
     /// False under `--render`: task reports and sub-agent replies render
     /// whole. Tool results ignore it.
     pub can_expand: bool,
@@ -159,6 +169,29 @@ pub struct RenderOptions {
     pub today: NaiveDate,
     /// The zone times and day labels are shown in.
     pub zone: Zone,
+}
+
+impl RenderOptions {
+    /// True when the sub-agent message or recap at `entry_index` shows:
+    /// with thinking shown, or once a search revealed one of its blocks.
+    fn shows_thinking_entry(&self, entry_index: usize) -> bool {
+        self.show_thinking
+            || self
+                .revealed_blocks
+                .range(StopPlace::first_of(entry_index)..)
+                .next()
+                .is_some_and(|place| place.entry_index == entry_index)
+    }
+
+    /// True when the thinking block at `block_index` of the entry at
+    /// `entry_index` shows.
+    fn shows_thinking_block(&self, entry_index: usize, block_index: usize) -> bool {
+        self.show_thinking
+            || self.revealed_blocks.contains(&StopPlace {
+                entry_index,
+                block_index,
+            })
+    }
 }
 
 /// Tracks the line range of a single message (User or Assistant entry) in the rendered output
@@ -237,7 +270,7 @@ pub struct CallArea {
 
 /// A content block's place in the conversation: the entry's index among the
 /// parsed entries and the block's index within that entry.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct BlockLocation {
     pub entry_index: usize,
     pub block_index: usize,
@@ -370,6 +403,51 @@ impl ParsedConversation {
             .binary_search_by_key(&entry_index, |parsed| parsed.entry_index)
             .ok()?;
         Some(&self.entries[position].entry)
+    }
+
+    /// The place of the call that the sub-agent's result at `result`
+    /// answers: the same sub-agent's call before it, with the id the result
+    /// names. `None` for a block other than a sub-agent's result.
+    pub fn subagent_call_answered_at(&self, result: StopPlace) -> Option<StopPlace> {
+        let LogEntry::User {
+            message,
+            parent_tool_use_id: Some(parent),
+            ..
+        } = self.entry(result.entry_index)?
+        else {
+            return None;
+        };
+        let crate::log_entry::UserContent::Blocks(blocks) = &message.content else {
+            return None;
+        };
+        let crate::log_entry::ContentBlock::ToolResult { tool_use_id, .. } =
+            blocks.get(result.block_index)?
+        else {
+            return None;
+        };
+        let before = self
+            .entries
+            .partition_point(|parsed| parsed.entry_index < result.entry_index);
+        self.entries[..before].iter().rev().find_map(|parsed| {
+            let LogEntry::Assistant {
+                message,
+                parent_tool_use_id: Some(call_parent),
+                ..
+            } = &parsed.entry
+            else {
+                return None;
+            };
+            if call_parent != parent {
+                return None;
+            }
+            let block_index = message.content.iter().position(|block| {
+                matches!(block, crate::log_entry::ContentBlock::ToolUse { id, .. } if id == tool_use_id)
+            })?;
+            Some(StopPlace {
+                entry_index: parsed.entry_index,
+                block_index,
+            })
+        })
     }
 
     /// Put `tail`'s entries in place of the entries from its first changed
@@ -746,6 +824,37 @@ pub fn render_tail_while(
     )
 }
 
+/// The id of the tool run whose rows contain the entry numbered
+/// `entry_index` once `conversation` renders with `options`; `None` outside
+/// summary mode and for an entry outside every run. Renders the entries up
+/// to it, as a whole render steps through them, and none after it.
+pub fn tool_run_containing(
+    conversation: &ParsedConversation,
+    options: &RenderOptions,
+    entry_index: usize,
+) -> Option<ToolOutputId> {
+    if !options.tool_display.is_summary() {
+        return None;
+    }
+    let position = conversation
+        .entries
+        .binary_search_by_key(&entry_index, |parsed| parsed.entry_index)
+        .ok()?;
+    let mut stepper = RenderStepper::new(
+        &conversation.entries,
+        &conversation.links,
+        &conversation.lanes,
+        options,
+    );
+    for parsed_idx in 0..=position {
+        stepper.step(parsed_idx);
+    }
+    stepper
+        .pending_tool_summary
+        .filter(|run| run.last_parsed_idx == position)
+        .map(|run| run.id)
+}
+
 /// `lanes` are the lanes of `entries`' top-level calls.
 fn render_entries(
     entries: &[RenderableEntry],
@@ -1036,7 +1145,7 @@ fn try_extend_or_start_pending_summary(
         agent,
         timestamp,
         summary,
-    }) = tool_only_assistant_summary(entry, options)
+    }) = tool_only_assistant_summary(entry, entry_index, options)
     {
         extend_or_start(
             rendered,
@@ -1056,7 +1165,7 @@ fn try_extend_or_start_pending_summary(
         return true;
     }
 
-    match classify_user_tool_entry(entry, options, session_agent) {
+    match classify_user_tool_entry(entry, entry_index, options, session_agent) {
         Some(UserToolEntry::Opens {
             author,
             parent_id,

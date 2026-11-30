@@ -1,0 +1,855 @@
+//! Enter on a result of the session list's search opens the viewer with the
+//! list's query as its search, at its first stop, and `n` and `N` step
+//! between the stops: keys in, rendered rows out.
+
+use super::claude_home::{ClaudeHome, app_reading, viewer_text};
+use super::search_texts_tests::{cached_rows, caching_environment, receive_until};
+use super::test_waits::{finish_pending_open, finish_view_render, finish_view_search};
+use super::viewer_search_tests::status_bar;
+use super::*;
+use crate::cache_file::test_support::TemporaryCacheDirectory;
+use crate::search::lexical::stops::StopRule;
+use crate::tui::viewer::StopBlockKind;
+use serde_json::{Value, json};
+
+const VIEWPORT: usize = 20;
+const FRAME_WIDTH: usize = 120;
+
+fn press(app: &mut App, code: KeyCode) {
+    app.handle_key(code, KeyModifiers::NONE, VIEWPORT);
+}
+
+fn type_into(app: &mut App, text: &str) {
+    for c in text.chars() {
+        press(app, KeyCode::Char(c));
+    }
+}
+
+fn view(app: &App) -> &ViewState {
+    match app.app_mode() {
+        AppMode::View(state) => state,
+        AppMode::List => panic!("the viewer is closed"),
+    }
+}
+
+/// A record sent `second` seconds past noon.
+fn record(kind: &str, second: u32, content: Value) -> Value {
+    json!({
+        "type": kind,
+        "timestamp": format!("2026-10-01T12:00:{second:02}Z"),
+        "message": {"role": kind, "content": content},
+    })
+}
+
+fn prompt(second: u32, text: &str) -> Value {
+    record("user", second, json!(text))
+}
+
+fn reply(second: u32, blocks: Value) -> Value {
+    record("assistant", second, blocks)
+}
+
+fn call(second: u32, id: &str, tool: &str, input: Value) -> Value {
+    reply(
+        second,
+        json!([{"type": "tool_use", "id": id, "name": tool, "input": input}]),
+    )
+}
+
+fn result(second: u32, id: &str, text: &str) -> Value {
+    record(
+        "user",
+        second,
+        json!([{"type": "tool_result", "tool_use_id": id, "content": text}]),
+    )
+}
+
+/// The session of the mockup: a prompt, a run of a read, an edit and a shell
+/// command, and a reply. The edit and the reply contain `assertNotIn`, `Fix`
+/// and `Version`; the read's long result contains `Fix Version` below its
+/// truncation.
+fn release_notes_session() -> Vec<Value> {
+    let read: String = (1..=64)
+        .map(|line| match line {
+            41 => "    41→    def test_notes_skip_unversioned(self):\n".to_owned(),
+            43 => "    43→        self.assertIn(\"Fix Version\", notes)\n".to_owned(),
+            line => format!("    {line}→        pass\n"),
+        })
+        .collect();
+    vec![
+        prompt(
+            0,
+            "Change the test: a ticket without one is left out of the notes.",
+        ),
+        call(
+            1,
+            "toolu_read",
+            "Read",
+            json!({"file_path": "tests/test_release_notes.py"}),
+        ),
+        result(2, "toolu_read", &read),
+        call(
+            3,
+            "toolu_edit",
+            "Edit",
+            json!({
+                "file_path": "tests/test_release_notes.py",
+                "old_string": "        self.assertIn(\"Fix Version\", notes)",
+                "new_string": "        self.assertNotIn(\"Fix Version\", notes)",
+            }),
+        ),
+        result(
+            4,
+            "toolu_edit",
+            "The file tests/test_release_notes.py has been updated successfully.",
+        ),
+        call(
+            5,
+            "toolu_bash",
+            "Bash",
+            json!({"command": "python -m pytest tests/test_release_notes.py -q"}),
+        ),
+        result(
+            6,
+            "toolu_bash",
+            "..............  [100%]\n14 passed in 0.41s",
+        ),
+        reply(
+            7,
+            json!([{"type": "text", "text": "The test now uses assertNotIn for \"Fix Version\": a triage ticket no longer appears in the notes. 14 tests pass."}]),
+        ),
+    ]
+}
+
+/// `home`'s sessions listed over a session cache, `query` typed in the
+/// list's search, and Enter on the first result, with the viewer shown.
+/// The cache comes first so the app drops before it.
+fn opened_from_search(home: &ClaudeHome, query: &str) -> (TemporaryCacheDirectory, App) {
+    let (cache, mut app) = showing_first_rows_from_search(home, query);
+    finish_view_render(&mut app, VIEWPORT);
+    (cache, app)
+}
+
+/// [`opened_from_search`] once the viewer shows its first rows, before any
+/// render after them.
+fn showing_first_rows_from_search(
+    home: &ClaudeHome,
+    query: &str,
+) -> (TemporaryCacheDirectory, App) {
+    let (cache, environment) = caching_environment(home);
+    let rows = cached_rows(home, &environment);
+    let mut app = app_reading(rows, environment);
+    receive_until(&mut app, |app| !app.is_reading_search_texts());
+    type_into(&mut app, query);
+    receive_until(&mut app, |app| !app.has_search_work_in_flight());
+    assert!(
+        !app.filtered.is_empty(),
+        "the list finds a session for {query:?}"
+    );
+    press(&mut app, KeyCode::Enter);
+    assert!(finish_pending_open(&mut app, FRAME_WIDTH));
+    (cache, app)
+}
+
+/// The text of the rows of the current stop's line.
+fn current_stop_text(app: &App) -> String {
+    let state = view(app);
+    let rows = state
+        .current_stop_rows
+        .clone()
+        .expect("the current stop's rows are found");
+    state.rendered_lines[rows]
+        .iter()
+        .map(crate::tui::viewer::RenderedLine::text)
+        .collect()
+}
+
+/// True when the current stop's rows show on screen.
+fn current_stop_is_on_screen(app: &App) -> bool {
+    let state = view(app);
+    let rows = state.current_stop_rows.clone().unwrap_or_default();
+    let screen = state.scroll_offset..state.scroll_offset + VIEWPORT;
+    !rows.is_empty() && screen.contains(&rows.start) && rows.end <= screen.end
+}
+
+#[test]
+fn enter_on_result_opens_at_stop_inside_collapsed_run_with_run_expanded() {
+    let home = ClaudeHome::new();
+    home.write_records("release-notes", &release_notes_session());
+
+    let (_cache, app) = opened_from_search(&home, "assertNotIn Fix Version");
+
+    let state = view(&app);
+    assert!(
+        state.tool_display.is_summary() && !state.show_thinking,
+        "the tools mode and the thinking mode stay"
+    );
+    assert_eq!(state.search_stops.current, 0, "the edit is the first stop");
+    assert_eq!(
+        state.search_stops.current_stop().map(|stop| stop.kind),
+        Some(StopBlockKind::Call)
+    );
+    let text = viewer_text(&app);
+    assert!(
+        text.contains("Edit: tests/test_release_notes.py") && text.contains("Bash: python"),
+        "the run shows expanded: {text}"
+    );
+    assert!(
+        current_stop_text(&app).contains("self.assertNotIn(\"Fix Version\", notes)"),
+        "the current stop is the edit's new line: {:?}",
+        current_stop_text(&app)
+    );
+    assert!(current_stop_is_on_screen(&app), "the current stop shows");
+    assert!(
+        status_bar(&app).contains(&format!(
+            "/ words: assertNotIn Fix Version  1/{}  next  Nprev  ",
+            state.search_stops.stops.len()
+        )),
+        "the bar shows the query and the position: {:?}",
+        status_bar(&app)
+    );
+}
+
+#[test]
+fn first_rows_shown_show_first_stops_run_expanded() {
+    let home = ClaudeHome::new();
+    home.write_records("release-notes", &release_notes_session());
+
+    let (_cache, app) = showing_first_rows_from_search(&home, "assertNotIn Fix Version");
+
+    let text = viewer_text(&app);
+    assert!(
+        text.contains("Edit: tests/test_release_notes.py") && text.contains("Bash: python"),
+        "the first rows show the run expanded: {text}"
+    );
+    assert!(
+        !app.is_view_render_pending(),
+        "no render follows the first to expand the run"
+    );
+    assert!(
+        current_stop_text(&app).contains("self.assertNotIn(\"Fix Version\", notes)"),
+        "the view is on the stop from the first rows: {:?}",
+        current_stop_text(&app)
+    );
+}
+
+#[test]
+fn next_stop_in_thinking_with_thinking_off_shows_that_block_only() {
+    let home = ClaudeHome::new();
+    home.write_records(
+        "thinking",
+        &[
+            prompt(0, "Check the granite seam before we cut."),
+            reply(1, json!([{"type": "text", "text": "Looking."}])),
+            reply(
+                2,
+                json!([
+                    {"type": "thinking", "thinking": "The granite seam runs north.", "signature": "a"},
+                    {"type": "text", "text": "It runs north."},
+                ]),
+            ),
+            reply(
+                3,
+                json!([
+                    {"type": "thinking", "thinking": "Another thought entirely.", "signature": "b"},
+                    {"type": "text", "text": "Done."},
+                ]),
+            ),
+        ],
+    );
+    let (_cache, mut app) = opened_from_search(&home, "granite seam");
+    assert_eq!(
+        view(&app).search_stops.current_stop().map(|stop| stop.kind),
+        Some(StopBlockKind::Text),
+        "the session opens at the prompt"
+    );
+    assert!(
+        !viewer_text(&app).contains("The granite seam runs north."),
+        "thinking is hidden before the step"
+    );
+
+    press(&mut app, KeyCode::Char('n'));
+    finish_view_render(&mut app, VIEWPORT);
+
+    let state = view(&app);
+    let text = viewer_text(&app);
+    assert!(
+        text.contains("The granite seam runs north.") && !text.contains("Another thought"),
+        "the stop's thinking block shows, and no other: {text}"
+    );
+    assert!(
+        !state.show_thinking && state.tool_display.is_summary(),
+        "the thinking mode and the tools mode stay"
+    );
+    assert!(current_stop_is_on_screen(&app), "the current stop shows");
+}
+
+#[test]
+fn stop_in_truncated_result_shows_result_whole() {
+    let home = ClaudeHome::new();
+    let output: String = (1..=100)
+        .map(|line| match line {
+            60 => "needle in the haystack\n".to_owned(),
+            line => format!("line {line}\n"),
+        })
+        .collect();
+    home.write_records(
+        "truncated",
+        &[
+            prompt(0, "Search the logs."),
+            call(1, "toolu_cat", "Bash", json!({"command": "cat build.log"})),
+            result(2, "toolu_cat", &output),
+            reply(3, json!([{"type": "text", "text": "Found it."}])),
+        ],
+    );
+
+    let (_cache, app) = opened_from_search(&home, "needle haystack");
+
+    assert!(
+        viewer_text(&app).contains("needle in the haystack"),
+        "the result shows whole: {}",
+        viewer_text(&app)
+    );
+    assert!(current_stop_text(&app).contains("needle in the haystack"));
+    assert!(current_stop_is_on_screen(&app), "the current stop shows");
+}
+
+#[test]
+fn stop_on_shown_line_of_truncated_result_keeps_result_truncated() {
+    let home = ClaudeHome::new();
+    let output: String = (1..=100)
+        .map(|line| match line {
+            2 => "needle in the haystack\n".to_owned(),
+            line => format!("line {line}\n"),
+        })
+        .collect();
+    home.write_records(
+        "truncated",
+        &[
+            prompt(0, "Search the logs."),
+            call(1, "toolu_cat", "Bash", json!({"command": "cat build.log"})),
+            result(2, "toolu_cat", &output),
+            reply(3, json!([{"type": "text", "text": "Found it."}])),
+        ],
+    );
+
+    let (_cache, app) = opened_from_search(&home, "needle haystack");
+
+    let text = viewer_text(&app);
+    assert!(
+        text.contains("more lines...") && !text.contains("line 100"),
+        "the result stays truncated: {text}"
+    );
+    assert!(current_stop_text(&app).contains("needle in the haystack"));
+    assert!(current_stop_is_on_screen(&app), "the current stop shows");
+}
+
+#[test]
+fn next_stop_in_recap_with_thinking_off_shows_recap_line() {
+    let home = ClaudeHome::new();
+    home.write_records(
+        "recap",
+        &[
+            prompt(0, "Survey the granite quarry."),
+            reply(1, json!([{"type": "text", "text": "Surveying."}])),
+            json!({
+                "type": "system",
+                "subtype": "away_summary",
+                "timestamp": "2026-10-01T12:00:02Z",
+                "content": "Goal: finish the survey.\nThe granite quarry has two seams.",
+            }),
+            prompt(3, "Carry on."),
+        ],
+    );
+    let (_cache, mut app) = opened_from_search(&home, "granite quarry");
+    assert!(
+        !viewer_text(&app).contains("two seams"),
+        "the recap is hidden before the step"
+    );
+
+    press(&mut app, KeyCode::Char('n'));
+    finish_view_render(&mut app, VIEWPORT);
+
+    assert_eq!(
+        view(&app).search_stops.current_stop().map(|stop| stop.kind),
+        Some(StopBlockKind::Text)
+    );
+    assert!(
+        current_stop_text(&app).contains("The granite quarry has two seams."),
+        "the current stop is the recap's line: {:?}",
+        current_stop_text(&app)
+    );
+    assert!(current_stop_is_on_screen(&app), "the current stop shows");
+    assert!(!view(&app).show_thinking, "the thinking mode stays off");
+}
+
+#[test]
+fn next_stop_in_subagents_tool_result_shows_its_call_and_result() {
+    let home = ClaudeHome::new();
+    let parent = home.write("parent", 10, &["delegate the granite quarry survey"]);
+    home.write_subagent_records(
+        &parent,
+        "a1",
+        &[
+            prompt(0, "Survey it."),
+            call(1, "toolu_cat", "Bash", json!({"command": "cat survey.txt"})),
+            result(
+                2,
+                "toolu_cat",
+                "first line\nthe granite quarry survey is complete",
+            ),
+            reply(3, json!([{"type": "text", "text": "Done."}])),
+        ],
+    );
+    let (_cache, mut app) = opened_from_search(&home, "granite quarry");
+    assert_eq!(
+        view(&app).search_stops.current_stop().map(|stop| stop.kind),
+        Some(StopBlockKind::Text),
+        "the session opens at the prompt"
+    );
+
+    press(&mut app, KeyCode::Char('n'));
+    finish_view_render(&mut app, VIEWPORT);
+
+    let state = view(&app);
+    assert_eq!(
+        state.search_stops.current_stop().map(|stop| stop.kind),
+        Some(StopBlockKind::Result)
+    );
+    assert!(
+        viewer_text(&app).contains("cat survey.txt"),
+        "the sub-agent's call shows: {}",
+        viewer_text(&app)
+    );
+    assert!(
+        current_stop_text(&app).contains("the granite quarry survey is complete"),
+        "the current stop is the result's line: {:?}",
+        current_stop_text(&app)
+    );
+    assert!(current_stop_is_on_screen(&app), "the current stop shows");
+    assert!(!state.show_thinking, "the thinking mode stays off");
+}
+
+#[test]
+fn stop_in_second_thinking_block_with_thinking_off_finds_its_line() {
+    let home = ClaudeHome::new();
+    home.write_records(
+        "thinking",
+        &[
+            prompt(0, "Check the granite seam."),
+            reply(
+                1,
+                json!([
+                    {"type": "thinking", "thinking": "The granite seam runs north.", "signature": "a"},
+                    {"type": "thinking", "thinking": "Second thoughts.\n\nThe granite seam runs south.", "signature": "b"},
+                    {"type": "text", "text": "Done."},
+                ]),
+            ),
+        ],
+    );
+    let (_cache, mut app) = opened_from_search(&home, "granite seam");
+
+    press(&mut app, KeyCode::Char('N'));
+    finish_view_render(&mut app, VIEWPORT);
+
+    let text = viewer_text(&app);
+    assert!(
+        text.contains("runs south") && !text.contains("runs north"),
+        "the second thinking block shows alone: {text}"
+    );
+    assert!(
+        current_stop_text(&app).contains("The granite seam runs south."),
+        "the current stop is the second block's line: {:?}",
+        current_stop_text(&app)
+    );
+}
+
+#[test]
+fn stop_in_subagent_message_shows_that_message_with_thinking_off() {
+    let home = ClaudeHome::new();
+    let parent = home.write("parent", 10, &["delegate the survey"]);
+    home.write_subagent(&parent, "a1", 10, &["survey the granite quarry"]);
+
+    let (_cache, app) = opened_from_search(&home, "granite quarry");
+
+    let state = view(&app);
+    assert!(!state.show_thinking, "the thinking mode stays off");
+    assert!(
+        viewer_text(&app).contains("survey the granite quarry"),
+        "the sub-agent's message shows: {}",
+        viewer_text(&app)
+    );
+    assert!(current_stop_text(&app).contains("granite quarry"));
+}
+
+#[test]
+fn query_without_line_of_every_term_stops_on_lines_with_most_terms() {
+    let home = ClaudeHome::new();
+    home.write(
+        "split",
+        10,
+        &["rename the cache folder", "then flush the index", "done"],
+    );
+
+    let (_cache, app) = opened_from_search(&home, "cache index");
+
+    let state = view(&app);
+    assert_eq!(state.search_stops.rule, Some(StopRule::MostTerms(1)));
+    assert_eq!(state.search_stops.stops.len(), 2);
+    assert!(
+        status_bar(&app).contains("/ words: cache index  1/2"),
+        "{:?}",
+        status_bar(&app)
+    );
+}
+
+#[test]
+fn quoted_phrase_stops_on_exact_text_with_its_case() {
+    let home = ClaudeHome::new();
+    home.write_records("release-notes", &release_notes_session());
+
+    let (_cache, app) = opened_from_search(&home, "\"Fix Version\"");
+
+    let state = view(&app);
+    assert!(
+        !state.search_stops.stops.is_empty() && current_stop_text(&app).contains("Fix Version"),
+        "the current stop contains the phrase: {:?}",
+        current_stop_text(&app)
+    );
+    assert!(
+        status_bar(&app).contains("/ exact: \"Fix Version\""),
+        "the bar labels the query exact: {:?}",
+        status_bar(&app)
+    );
+    assert!(status_bar(&app).contains("Shift+Tab words"));
+}
+
+#[test]
+fn word_with_underscore_stops_on_exact_text() {
+    let home = ClaudeHome::new();
+    home.write(
+        "underscore",
+        10,
+        &["run test_release_notes", "test the release notes"],
+    );
+
+    let (_cache, app) = opened_from_search(&home, "test_release");
+
+    let state = view(&app);
+    assert_eq!(
+        state.search_stops.stops.len(),
+        1,
+        "{:?}",
+        state.search_stops
+    );
+    assert!(current_stop_text(&app).contains("run test_release_notes"));
+}
+
+#[test]
+fn empty_query_opens_at_top_without_search() {
+    let home = ClaudeHome::new();
+    home.write_records("release-notes", &release_notes_session());
+
+    let (_cache, app) = opened_from_search(&home, "");
+
+    let state = view(&app);
+    assert!(
+        state.search_mode == ViewSearchMode::Off && state.scroll_offset == 0,
+        "the session opens at its top without a search"
+    );
+    assert!(!status_bar(&app).contains("words:"));
+}
+
+#[test]
+fn header_only_match_opens_at_top_with_zero_of_zero() {
+    let home = ClaudeHome::new();
+    home.write_records(
+        "header",
+        &[
+            json!({"type": "summary", "summary": "Quarry survey notes", "leafUuid": "leaf"}),
+            prompt(0, "start the work"),
+            reply(1, json!([{"type": "text", "text": "Started."}])),
+        ],
+    );
+
+    let (_cache, app) = opened_from_search(&home, "quarry");
+
+    let state = view(&app);
+    assert!(
+        state.search_mode == ViewSearchMode::Active
+            && state.scroll_offset == 0
+            && state.search_stops.stops.is_empty(),
+        "the session opens at its top with the search open"
+    );
+    assert!(
+        status_bar(&app).contains("/ words: quarry  0/0"),
+        "{:?}",
+        status_bar(&app)
+    );
+}
+
+#[test]
+fn semantic_result_opens_at_first_stop_of_its_query() {
+    use super::semantic_test_helpers::{
+        connect_semantic_search_channels, send_semantic_complete_response, test_semantic_metadata,
+    };
+    let home = ClaudeHome::new();
+    home.write(
+        "semantic",
+        10,
+        &[
+            "plan the trip",
+            "survey the granite quarry",
+            "pack the bags",
+        ],
+    );
+    let (_cache, environment) = caching_environment(&home);
+    let rows = cached_rows(&home, &environment);
+    let mut app = app_reading(rows, environment);
+    receive_until(&mut app, |app| !app.is_reading_search_texts());
+    app.list_search_mode = ListSearchMode::Semantic;
+    let (_request_tx, _request_rx, response_tx) = connect_semantic_search_channels(&mut app);
+    type_into(&mut app, "granite quarry");
+    app.dispatch_search();
+    send_semantic_complete_response(
+        &response_tx,
+        app.search_generation(),
+        vec![0],
+        std::collections::HashMap::from([(0, test_semantic_metadata(0, "survey the granite"))]),
+        SemanticProgress::Complete,
+    );
+    receive_until(&mut app, |app| !app.has_search_work_in_flight());
+
+    press(&mut app, KeyCode::Enter);
+    assert!(finish_pending_open(&mut app, FRAME_WIDTH));
+    finish_view_render(&mut app, VIEWPORT);
+
+    assert_eq!(view(&app).search_query, "granite quarry");
+    assert!(
+        current_stop_text(&app).contains("survey the granite quarry"),
+        "the session opens at the line with every word: {:?}",
+        current_stop_text(&app)
+    );
+}
+
+#[test]
+fn esc_clears_carried_search_and_slash_searches_new_query_and_list_keeps_its_query() {
+    let home = ClaudeHome::new();
+    home.write_records("release-notes", &release_notes_session());
+    let (_cache, mut app) = opened_from_search(&home, "assertNotIn Fix Version");
+
+    press(&mut app, KeyCode::Esc);
+    let state = view(&app);
+    assert!(
+        state.search_mode == ViewSearchMode::Off && state.search_query.is_empty(),
+        "Esc clears the search"
+    );
+
+    press(&mut app, KeyCode::Char('/'));
+    type_into(&mut app, "pytest");
+    press(&mut app, KeyCode::Enter);
+    finish_view_search(&mut app);
+    assert!(
+        current_stop_text(&app).contains("pytest"),
+        "the new query's first stop is current: {:?}",
+        current_stop_text(&app)
+    );
+    assert!(status_bar(&app).contains("/ words: pytest  1/"));
+
+    // Esc clears the search, ends message navigation, then leaves.
+    for _ in 0..3 {
+        press(&mut app, KeyCode::Esc);
+    }
+    assert!(matches!(app.app_mode(), AppMode::List), "the list shows");
+    assert_eq!(
+        app.query(),
+        "assertNotIn Fix Version",
+        "the list keeps its own query"
+    );
+}
+
+/// The status bar of the frame the app draws `width` columns wide, without
+/// trailing spaces.
+fn status_bar_at(app: &App, width: u16) -> String {
+    let mut terminal =
+        ratatui::Terminal::new(ratatui::backend::TestBackend::new(width, 20)).unwrap();
+    terminal
+        .draw(|frame| crate::tui::ui::render(frame, app))
+        .unwrap();
+    let buffer = terminal.backend().buffer();
+    let y = buffer.area.height - 1;
+    (0..buffer.area.width)
+        .map(|x| buffer[(x, y)].symbol())
+        .collect::<String>()
+        .trim_end()
+        .to_owned()
+}
+
+/// The viewer opened from the list's search for `query`, over a session
+/// whose one message contains every word of it.
+fn viewer_searching(query: &str) -> (ClaudeHome, TemporaryCacheDirectory, App) {
+    let home = ClaudeHome::new();
+    home.write(
+        "field-notes",
+        10,
+        &["survey the granite quarry north seam report"],
+    );
+    let (cache, app) = opened_from_search(&home, query);
+    (home, cache, app)
+}
+
+#[test]
+fn viewer_status_bar_shows_whole_search_at_120_columns() {
+    let (_home, _cache, app) = viewer_searching("granite");
+
+    let bar = status_bar_at(&app, 120);
+
+    assert!(
+        bar.ends_with("│  / words: granite  1/1  next  Nprev  Shift+Tab exact  Esc clear"),
+        "{bar:?}"
+    );
+}
+
+#[test]
+fn viewer_status_bar_drops_exact_toggle_then_truncates_query_at_120_columns() {
+    let (_home, _cache, app) = viewer_searching("granite quarry survey north seam report");
+
+    let bar = status_bar_at(&app, 120);
+
+    assert!(
+        bar.contains("│  / words: granite quarry")
+            && bar.ends_with("…  1/1  next  Nprev  Esc clear")
+            && !bar.contains("Shift+Tab"),
+        "{bar:?}"
+    );
+    assert_eq!(bar.chars().count(), 120, "the bar fills the row: {bar:?}");
+}
+
+#[test]
+fn viewer_status_bar_drops_query_and_keeps_count_and_keys_at_80_columns() {
+    let (_home, _cache, app) = viewer_searching("granite");
+
+    let bar = status_bar_at(&app, 80);
+
+    assert!(bar.ends_with("│  1/1  next  Nprev  Esc clear"), "{bar:?}");
+}
+
+#[test]
+fn slash_opens_search_line_with_carried_query() {
+    let home = ClaudeHome::new();
+    home.write_records("release-notes", &release_notes_session());
+    let (_cache, mut app) = opened_from_search(&home, "assertNotIn Fix Version");
+
+    press(&mut app, KeyCode::Char('/'));
+
+    let state = view(&app);
+    assert_eq!(state.search_mode, ViewSearchMode::Typing);
+    assert_eq!(
+        state.search_query, "assertNotIn Fix Version",
+        "the search line opens with the query for editing"
+    );
+}
+
+#[test]
+fn session_id_lookup_opens_at_top_without_search() {
+    const SESSION_ID: &str = "0b9e5f3a-1d2c-4e8f-9a7b-6c5d4e3f2a1b";
+    let home = ClaudeHome::new();
+    home.write(SESSION_ID, 10, &["start the work", "carry on"]);
+
+    let (_cache, app) = opened_from_search(&home, SESSION_ID);
+
+    let state = view(&app);
+    assert!(
+        state.search_mode == ViewSearchMode::Off
+            && state.search_query.is_empty()
+            && state.scroll_offset == 0,
+        "the session opens at its top without a search: {:?} {:?}",
+        state.search_mode,
+        state.search_query
+    );
+}
+
+/// The list over `home`'s sessions, its search texts read, with `query`
+/// typed in its search bar.
+fn list_with_query(home: &ClaudeHome, query: &str) -> (TemporaryCacheDirectory, App) {
+    let (cache, environment) = caching_environment(home);
+    let rows = cached_rows(home, &environment);
+    let mut app = app_reading(rows, environment);
+    receive_until(&mut app, |app| !app.is_reading_search_texts());
+    type_into(&mut app, query);
+    receive_until(&mut app, |app| !app.has_search_work_in_flight());
+    (cache, app)
+}
+
+#[test]
+fn each_exact_toggle_form_toggles_quote_in_list_query_and_keeps_cursor_after_same_character() {
+    let home = ClaudeHome::new();
+    home.write("cache", 10, &["cache rebuild"]);
+    for (code, modifiers) in super::viewer_search_tests::EXACT_TOGGLES {
+        let (_cache, mut app) = list_with_query(&home, "cache");
+        press(&mut app, KeyCode::Left);
+
+        app.handle_key(code, modifiers, VIEWPORT);
+        assert_eq!(
+            (app.query(), app.cursor_pos()),
+            ("\"cache", 5),
+            "{code:?} with {modifiers:?} adds the quote, the cursor still before `e`"
+        );
+
+        app.handle_key(code, modifiers, VIEWPORT);
+        assert_eq!(
+            (app.query(), app.cursor_pos()),
+            ("cache", 4),
+            "{code:?} with {modifiers:?} removes the quote"
+        );
+    }
+}
+
+#[test]
+fn exact_toggle_doesnt_change_semantic_query() {
+    let home = ClaudeHome::new();
+    home.write("cache", 10, &["cache rebuild"]);
+    let (_cache, mut app) = list_with_query(&home, "cache");
+    app.list_search_mode = ListSearchMode::Semantic;
+
+    for (code, modifiers) in super::viewer_search_tests::EXACT_TOGGLES {
+        app.handle_key(code, modifiers, VIEWPORT);
+    }
+
+    assert_eq!(app.query(), "cache");
+}
+
+#[test]
+fn session_growing_while_open_keeps_carried_search_and_its_stop() {
+    let home = ClaudeHome::new();
+    let path = home.write(
+        "growing",
+        10,
+        &["cache rebuild one", "something else", "cache rebuild two"],
+    );
+    let (_cache, mut app) = opened_from_search(&home, "cache rebuild");
+    press(&mut app, KeyCode::Char('n'));
+    finish_view_render(&mut app, VIEWPORT);
+    assert!(current_stop_text(&app).contains("cache rebuild two"));
+
+    home.append(&path, 11, "cache rebuild three");
+    super::viewer_refresh_tests::press_refresh(&mut app);
+    finish_view_search(&mut app);
+
+    let state = view(&app);
+    assert!(
+        state.search_mode == ViewSearchMode::Active && state.search_query == "cache rebuild",
+        "the search stays open"
+    );
+    assert_eq!(
+        state.search_stops.stops.len(),
+        3,
+        "the new message is a stop"
+    );
+    assert!(
+        current_stop_text(&app).contains("cache rebuild two"),
+        "the current stop stays: {:?}",
+        current_stop_text(&app)
+    );
+    assert!(viewer_text(&app).contains("cache rebuild three"));
+}
