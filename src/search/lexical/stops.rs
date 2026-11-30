@@ -87,6 +87,14 @@ impl SessionStops {
     }
 }
 
+/// A session's text as [`StopFinder::session_stops`] counted it whole.
+struct CountedText<'t> {
+    origin: SearchOrigin,
+    text: SearchedText<'t>,
+    /// The count of the query's terms the whole text contains.
+    terms: usize,
+}
+
 /// A [`StopQuery`] with its byte searches built, for one search.
 pub(crate) struct StopFinder<'q> {
     query: &'q StopQuery,
@@ -102,20 +110,26 @@ impl StopFinder<'_> {
     /// false.
     pub(crate) fn session_stops<'t>(
         &self,
-        texts: impl Iterator<Item = (SearchOrigin, &'t str)> + Clone,
+        texts: impl Iterator<Item = (SearchOrigin, &'t str)>,
         keep_going: &dyn Fn() -> bool,
     ) -> Option<SessionStops> {
         let mut matcher = self.raw.matcher();
         let mut scratch = matcher.counts();
         let mut line = matcher.counts();
         let mut stops = Vec::new();
-        for (index, (origin, text)) in texts.clone().enumerate() {
+        let mut counted = Vec::new();
+        for (index, (origin, text)) in texts.enumerate() {
             if index.is_multiple_of(TEXTS_BETWEEN_STOP_CHECKS) && !keep_going() {
                 return None;
             }
             scratch.clear();
             let searched = SearchedText::new(text);
             matcher.count_searched(searched, &mut scratch);
+            counted.push(CountedText {
+                origin,
+                text: searched,
+                terms: scratch.distinct_terms(),
+            });
             if !scratch.contains_every_term() {
                 continue;
             }
@@ -139,30 +153,35 @@ impl StopFinder<'_> {
                 stops,
             });
         }
-        self.lines_with_most_terms(&mut matcher, texts, keep_going)
+        self.lines_with_most_terms(&mut matcher, &counted, keep_going)
     }
 
     /// The lines containing the most terms, when no line contains every
-    /// term: every line is counted.
-    fn lines_with_most_terms<'t>(
+    /// term. Skips a text containing fewer terms than the most found so far:
+    /// none of its lines can contain more. In the others, counts the lines
+    /// where a term occurs, or every line when a word is outside ASCII or the
+    /// text follows the exact path.
+    fn lines_with_most_terms(
         &self,
         matcher: &mut RawMatcher<'_>,
-        texts: impl Iterator<Item = (SearchOrigin, &'t str)>,
+        counted: &[CountedText<'_>],
         keep_going: &dyn Fn() -> bool,
     ) -> Option<SessionStops> {
         let mut line_counts = matcher.counts();
         let mut most = 0;
         let mut stops = Vec::new();
-        for (index, (origin, text)) in texts.enumerate() {
+        for (index, text) in counted.iter().enumerate() {
             if index.is_multiple_of(TEXTS_BETWEEN_STOP_CHECKS) && !keep_going() {
                 return None;
             }
-            for line in line_ranges(text) {
-                line_counts.clear();
-                matcher.count_searched(SearchedText::new(&text[line.clone()]), &mut line_counts);
-                let terms = line_counts.distinct_terms();
+            if text.terms == 0 || text.terms < most {
+                continue;
+            }
+            let origin = text.origin;
+            matcher.for_each_line_with_a_term(text.text, &mut line_counts, |line, counts| {
+                let terms = counts.distinct_terms();
                 if terms == 0 || terms < most {
-                    continue;
+                    return;
                 }
                 if terms > most {
                     most = terms;
@@ -173,7 +192,7 @@ impl StopFinder<'_> {
                     line,
                     origin,
                 });
-            }
+            });
         }
         Some(SessionStops {
             rule: StopRule::MostTerms(most),
@@ -218,16 +237,6 @@ impl StopFinder<'_> {
         }
         merged(ranges)
     }
-}
-
-/// The byte range of each line of `text`, each ending at a line feed.
-fn line_ranges(text: &str) -> impl Iterator<Item = Range<usize>> + '_ {
-    let mut start = 0;
-    text.split('\n').map(move |line| {
-        let range = start..start + line.len();
-        start = range.end + 1;
-        range
-    })
 }
 
 /// `ranges` sorted, overlapping ranges joined.
@@ -384,6 +393,143 @@ mod tests {
             stop_lines("alpha beta gamma", &texts),
             ["alpha beta", "beta gamma"]
         );
+    }
+
+    #[test]
+    fn later_text_with_more_terms_replaces_earlier_most_terms_stops() {
+        let texts = [
+            (Said, "alpha\ngamma"),
+            (Ran, "beta"),
+            (Read, "alpha beta\nbeta"),
+            (Said, "gamma"),
+            (Wrote, "gamma beta"),
+        ];
+        let found = stops("alpha beta gamma", &texts);
+        assert_eq!(found.rule, StopRule::MostTerms(2));
+        assert_eq!(
+            found.stops,
+            [
+                Stop {
+                    text: 2,
+                    line: 0..10,
+                    origin: Read,
+                },
+                Stop {
+                    text: 4,
+                    line: 0..10,
+                    origin: Wrote,
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn most_terms_ties_across_texts_stop_in_text_order() {
+        let texts = [
+            (Wrote, "beta gamma"),
+            (Ran, "alpha\ngamma"),
+            (Said, "x\ngamma alpha\ny"),
+            (Read, "alpha beta"),
+        ];
+        assert_eq!(
+            stop_lines("alpha beta gamma", &texts),
+            ["beta gamma", "gamma alpha", "alpha beta"],
+            "a text's terms spread over its lines don't make a stop"
+        );
+    }
+
+    #[test]
+    fn line_with_repeated_term_is_one_stop() {
+        let texts = [(Said, "beta beta beta\nalpha gamma alpha")];
+        let found = stops("alpha beta gamma", &texts);
+        assert_eq!(found.rule, StopRule::MostTerms(2));
+        assert_eq!(
+            stop_lines("alpha beta gamma", &texts),
+            ["alpha gamma alpha"],
+            "the line is one stop, whatever the count of its occurrences"
+        );
+    }
+
+    #[test]
+    fn most_terms_line_with_word_found_only_by_lowercasing_is_stop() {
+        let texts = [(Said, "\u{212A}elvin\nalpha")];
+        assert_eq!(
+            stop_lines("kelvin alpha beta", &texts),
+            ["\u{212A}elvin", "alpha"],
+            "the line whose Kelvin sign lowercases to `k` is a stop"
+        );
+    }
+
+    #[test]
+    fn phrase_across_line_break_is_not_term_of_either_line() {
+        let texts = [(Said, "alpha\nbeta gamma"), (Ran, "alpha beta")];
+        assert_eq!(
+            stop_lines("gamma \"alpha beta\"", &texts),
+            ["beta gamma", "alpha beta"]
+        );
+    }
+
+    /// Each line of `texts` as a stop would name it.
+    fn every_line(texts: &[(SearchOrigin, &str)]) -> Vec<Stop> {
+        let mut lines = Vec::new();
+        for (index, (origin, text)) in texts.iter().enumerate() {
+            let mut start = 0;
+            for line in text.split('\n') {
+                lines.push(Stop {
+                    text: index,
+                    line: start..start + line.len(),
+                    origin: *origin,
+                });
+                start += line.len() + 1;
+            }
+        }
+        lines
+    }
+
+    #[test]
+    fn stops_are_exactly_lines_passing_their_rule() {
+        let texts = [
+            (Said, "fix the version\nversion alone\nnothing here"),
+            (Ran, "Café au lait\ncafé fix\n"),
+            (Read, "\u{130}stanbul fix\nistanbul version\nplain fix line"),
+            (Wrote, "session\ncache miss\nthe session cache"),
+            (Output, "Session Cache\nkelvin \u{212A}elvin"),
+        ];
+        let queries = [
+            "fix version",
+            "fix version zzz",
+            "\"session cache\"",
+            "\"Session Cache\" fix",
+            "session cache zzz",
+            "café fix",
+            "lait zzz \"au lait\"",
+            "istanbul fix",
+            "kelvin zzz",
+        ];
+        let lines = every_line(&texts);
+        let line_text = |stop: &Stop| &texts[stop.text].1[stop.line.clone()];
+        for query in queries {
+            let found = stops(query, &texts);
+            let stop_query = StopQuery::parse(query);
+            let finder = stop_query.finder();
+            let mut is_stop = finder.stop_line_test(found.rule);
+            let expected: Vec<Stop> = lines
+                .iter()
+                .filter(|line| is_stop(line_text(line)))
+                .cloned()
+                .collect();
+            assert_eq!(
+                found.stops, expected,
+                "{query}: stops are the lines passing their rule"
+            );
+            if let StopRule::MostTerms(most) = found.rule {
+                let mut contains_more = finder.stop_line_test(StopRule::MostTerms(most + 1));
+                assert!(
+                    !lines.iter().any(|line| contains_more(line_text(line))),
+                    "{query}: no line contains more than {most} terms"
+                );
+            }
+        }
     }
 
     #[test]

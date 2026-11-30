@@ -130,9 +130,9 @@ pub(super) struct RawQuery<'q> {
 
 /// The term the line check searches a text for: it counts only the lines
 /// containing the term, because a line containing every term contains it.
+/// A text following the exact path has every line checked.
 enum LineAnchor {
-    /// The longest ASCII word, by its index. A text following the exact path
-    /// has every line checked.
+    /// The longest ASCII word, by its index.
     Word(usize),
     /// The first literal, for a query without an ASCII word.
     FirstLiteral,
@@ -181,16 +181,9 @@ impl<'q> RawQuery<'q> {
     /// line is checked.
     fn line_candidate(&self, text: SearchedText<'_>, from: usize) -> Option<usize> {
         match self.line_anchor {
-            LineAnchor::Word(index) if !text.words_need_exact_path => {
-                match &self.words[index].ascii {
-                    Some(AsciiForm::Word(finder)) => finder.find(text.text.as_bytes(), from),
-                    _ => Some(from),
-                }
-            }
-            LineAnchor::FirstLiteral => self.literals[0]
-                .first_match_start(&text.text[from..])
-                .map(|start| from + start),
-            LineAnchor::Word(_) | LineAnchor::EveryLine => Some(from),
+            LineAnchor::Word(index) => self.next_occurrence(text, index, from),
+            LineAnchor::FirstLiteral => self.next_occurrence(text, self.words.len(), from),
+            LineAnchor::EveryLine => Some(from),
         }
     }
 
@@ -222,6 +215,37 @@ impl<'q> RawQuery<'q> {
             pair_states: self.pairs.iter().map(PatternState::new).collect(),
             prefixes_before: Vec::with_capacity(self.words.len()),
             literals_before: Vec::with_capacity(self.literals.len()),
+            next_occurrences: Vec::with_capacity(self.words.len() + self.literals.len()),
+        }
+    }
+
+    /// The first byte at or after `from` where a term occurs in `text`: an
+    /// ASCII word anywhere its bytes occur, ignoring ASCII case, and a
+    /// literal where a match starts. `term_index` indexes the words, then
+    /// the literals. `from` itself when the byte search can't find the term:
+    /// a word outside ASCII, or any term of a text following the exact path.
+    /// `None` when the term doesn't occur again at or after `from`, or
+    /// `from` is past the end of `text`.
+    fn next_occurrence(
+        &self,
+        text: SearchedText<'_>,
+        term_index: usize,
+        from: usize,
+    ) -> Option<usize> {
+        if from > text.text.len() {
+            return None;
+        }
+        if text.words_need_exact_path {
+            return Some(from);
+        }
+        match self.words.get(term_index) {
+            Some(word) => match &word.ascii {
+                Some(AsciiForm::Word(finder)) => finder.find(text.text.as_bytes(), from),
+                _ => Some(from),
+            },
+            None => self.literals[term_index - self.words.len()]
+                .first_match_start_without_capitals(&text.text[from..])
+                .map(|start| from + start),
         }
     }
 }
@@ -236,6 +260,9 @@ pub(super) struct RawMatcher<'a> {
     /// [`Self::count_and_find_every_term`] counted last.
     prefixes_before: Vec<usize>,
     literals_before: Vec<usize>,
+    /// Each term's next occurrence in the text
+    /// [`Self::for_each_line_with_a_term`] reads.
+    next_occurrences: Vec<Option<usize>>,
 }
 
 impl RawMatcher<'_> {
@@ -316,6 +343,38 @@ impl RawMatcher<'_> {
             from = line.end + 1;
         }
         ControlFlow::Continue(())
+    }
+
+    /// Calls `on_line` with the byte range and the counts of each line of
+    /// `text` containing an occurrence of a term
+    /// ([`RawQuery::next_occurrence`]), in order. `scratch` receives each
+    /// counted line's counts.
+    pub(super) fn for_each_line_with_a_term(
+        &mut self,
+        text: SearchedText<'_>,
+        scratch: &mut Counts,
+        mut on_line: impl FnMut(Range<usize>, &Counts),
+    ) {
+        let query = self.query;
+        let mut next = std::mem::take(&mut self.next_occurrences);
+        next.clear();
+        next.extend(
+            (0..query.words.len() + query.literals.len())
+                .map(|term_index| query.next_occurrence(text, term_index, 0)),
+        );
+        while let Some(candidate) = next.iter().flatten().min().copied() {
+            let line = line_around(text.text, candidate);
+            scratch.clear();
+            self.count_searched(text.part(line.clone()), scratch);
+            on_line(line.clone(), scratch);
+            let from = line.end + 1;
+            for (term_index, at) in next.iter_mut().enumerate() {
+                if at.is_some_and(|at| at < from) {
+                    *at = query.next_occurrence(text, term_index, from);
+                }
+            }
+        }
+        self.next_occurrences = next;
     }
 
     /// Adds `text` to `counts` as [`Self::count`] does. Returns true when
