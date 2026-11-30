@@ -100,6 +100,15 @@ impl CachedClaudeSessions {
         );
     }
 
+    /// Damages the input of each tool call of row `index`'s session: a read
+    /// of one of those calls fails.
+    pub fn damage_call_inputs(&self, index: usize) {
+        crate::history::sqlite_cache::tests::damage_call_inputs_of(
+            self.cache.path(),
+            &self.names[index],
+        );
+    }
+
     /// Row `index`'s session as the cache lists it now.
     pub fn listed_row(&self, index: usize) -> Conversation {
         use crate::history::Source;

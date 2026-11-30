@@ -6,6 +6,8 @@ use crate::agent::transcript::{
 };
 use crate::agent::visibility::ContentVisibility;
 use crate::parallel::ParallelThreshold;
+use crate::search::SearchOrigin;
+use crate::search::hit_lines::{HitLine, HitLines, LinePlace, ResultPlace};
 use crate::search::literal::Literal;
 use crate::search::query::ParsedQuery;
 use crate::text_match::{contains_cjk, contains_prefix_match, normalize_for_search};
@@ -15,6 +17,40 @@ use rayon::prelude::*;
 use std::cmp::Ordering;
 
 const MAX_PREVIEW_CHARS: usize = 160;
+
+/// The characters a preview shows of a tool call's first line before the
+/// hit's line.
+const CALL_LINE_CHARS: usize = 40;
+
+/// The characters a preview shows before a line's first term.
+const CHARS_BEFORE_TERM: usize = 40;
+
+/// The facts of a hit's line its record shows, `origin=` and `terms=`, and
+/// the line's place among its session's hits.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LineFacts {
+    pub origin: SearchOrigin,
+    pub place: LinePlace,
+    /// The count of the query's terms the line contains.
+    pub terms: usize,
+    /// The count of the query's terms.
+    pub term_count: usize,
+    /// The tool result the line is in, whose call's first line the preview
+    /// doesn't show yet.
+    pub result: Option<ResultPlace>,
+}
+
+impl LineFacts {
+    /// The key a session's hits sort by first: the session list's line,
+    /// then the other stops, then the lines of messages without a stop,
+    /// each by origin precedence, then hits without a line.
+    pub fn order_of(line: Option<Self>) -> (bool, Option<(LinePlace, usize)>) {
+        (
+            line.is_none(),
+            line.map(|line| (line.place, line.origin.index())),
+        )
+    }
+}
 
 /// Messages per rayon task when a transcript's messages run on the pool.
 const MESSAGES_PER_TASK: usize = 32;
@@ -54,6 +90,24 @@ pub struct AgentSearchHit {
     pub preview: String,
     pub hit_range: MessageRange,
     pub render_options: AgentHitRenderOptions,
+    /// The line the preview shows; `None` for a session without texts read,
+    /// a message without a line containing a term, or a message whose own
+    /// line the limit of hits per session drops.
+    pub line: Option<LineFacts>,
+}
+
+impl AgentSearchHit {
+    /// Shows `line`, of a query of `term_count` terms, as the preview.
+    fn show_line(&mut self, line: &HitLine, term_count: usize) {
+        self.preview = line_preview(line);
+        self.line = Some(LineFacts {
+            origin: line.origin,
+            place: line.place,
+            terms: line.terms,
+            term_count,
+            result: line.result,
+        });
+    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -83,10 +137,13 @@ pub struct AgentTranscriptSearchTarget<'a> {
     pub transcript: &'a AgentTranscript,
     pub conversation_ref: Option<&'a str>,
     pub timestamp: Option<DateTime<Local>>,
+    /// The lines of the session's messages; a message containing a stop is
+    /// a hit whichever terms it contains.
+    pub lines: Option<&'a HitLines>,
 }
 
 impl<'a> AgentTranscriptSearchTarget<'a> {
-    /// A target holding every message of `transcript`.
+    /// A target holding every message of `transcript`, without lines.
     pub fn whole(
         transcript: &'a AgentTranscript,
         conversation_ref: Option<&'a str>,
@@ -96,6 +153,7 @@ impl<'a> AgentTranscriptSearchTarget<'a> {
             transcript,
             conversation_ref,
             timestamp,
+            lines: None,
         }
     }
 }
@@ -192,6 +250,9 @@ fn retrieve_agent_hit_candidates(
     } else {
         lexical_candidates(&segments, target, &parsed, options)
     };
+    if let Some(lines) = target.lines {
+        candidates = show_own_lines(candidates, lines, options.limit, options.parallel);
+    }
     sort_candidates(&mut candidates, parsed.is_quoted_only());
     candidates.truncate(options.limit);
     candidates
@@ -240,11 +301,10 @@ fn lexical_candidates(
         options.parallel,
         |message_segments| {
             let body = join_segment_text(&message_segments);
-            let normalized = normalize_for_search(&body);
-            if !message_matches_words(&normalized, &query_words) {
-                return None;
-            }
-            if !matches_each_within_one_segment(&message_segments, &literal_filters) {
+            if !contains_stop(target, &message_segments)
+                && (!message_matches_words(&normalize_for_search(&body), &query_words)
+                    || !matches_each_within_one_segment(&message_segments, &literal_filters))
+            {
                 return None;
             }
             let ranges = collect_match_ranges(&message_segments, &query_words, &literal_filters);
@@ -286,7 +346,9 @@ fn exact_candidates_for_literals(
         segments_by_message(segments),
         options.parallel,
         |message_segments| {
-            if !matches_each_within_one_segment(&message_segments, literals) {
+            if !contains_stop(target, &message_segments)
+                && !matches_each_within_one_segment(&message_segments, literals)
+            {
                 return None;
             }
             let body = join_segment_text(&message_segments);
@@ -304,6 +366,14 @@ fn exact_candidates_for_literals(
             }))
         },
     )
+}
+
+/// True when the message of `message_segments` contains a stop of
+/// `target`'s lines: it is a hit whichever terms it contains.
+fn contains_stop(target: AgentTranscriptSearchTarget<'_>, message_segments: &[&Segment]) -> bool {
+    target
+        .lines
+        .is_some_and(|lines| lines.contains_stop(message_segments[0].message_ordinal))
 }
 
 struct CandidateInput<'a> {
@@ -352,19 +422,53 @@ fn candidate_from_ranges(input: CandidateInput<'_>) -> Candidate {
         + (adjacency as f64 * 2.0)
         + (1.0 / span as f64);
 
+    let mut hit = AgentSearchHit {
+        conversation_ref: input.target.conversation_ref.map(str::to_string),
+        score,
+        source,
+        preview: preview(input.body, first_start, last_end),
+        hit_range,
+        render_options,
+        line: None,
+    };
+    if let Some(lines) = input.target.lines
+        && let Some(line) = lines.stop_line_of(input.message_ordinal)
+    {
+        hit.show_line(&line, lines.term_count());
+    }
     Candidate {
-        hit: AgentSearchHit {
-            conversation_ref: input.target.conversation_ref.map(str::to_string),
-            score,
-            source,
-            preview: preview(input.body, first_start, last_end),
-            hit_range,
-            render_options,
-        },
+        hit,
         timestamp: input.target.timestamp,
         message_ordinal: input.message_ordinal,
         first_offset: first_start,
     }
+}
+
+/// Gives each of `candidates` without a stop its message's own line from
+/// `lines`, unless the candidates with a stop fill `limit`: an own line
+/// sorts after every stop, so the limit would drop it.
+fn show_own_lines(
+    candidates: Vec<Candidate>,
+    lines: &HitLines,
+    limit: usize,
+    parallel: ParallelThreshold,
+) -> Vec<Candidate> {
+    if candidates
+        .iter()
+        .filter(|candidate| candidate.hit.line.is_some())
+        .count()
+        >= limit
+    {
+        return candidates;
+    }
+    filter_map_messages(candidates, parallel, |mut candidate| {
+        if candidate.hit.line.is_none()
+            && let Some(line) = lines.own_line_of(candidate.message_ordinal)
+        {
+            candidate.hit.show_line(&line, lines.term_count());
+        }
+        Some(candidate)
+    })
 }
 
 fn build_segments(
@@ -572,6 +676,59 @@ fn preview(body: &str, start: usize, end: usize) -> String {
     format_evidence_preview(&body[prefix_start..suffix_end])
 }
 
+/// The preview of a hit's line: the line from [`CHARS_BEFORE_TERM`] before
+/// its first term, after the first line of the tool call it is in, within
+/// [`MAX_PREVIEW_CHARS`].
+fn line_preview(line: &HitLine) -> String {
+    let before = line.text[..line.first_term]
+        .char_indices()
+        .rev()
+        .nth(CHARS_BEFORE_TERM - 1)
+        .map_or(0, |(index, _)| index);
+    let shown = format_evidence_preview(&line.text[before..]);
+    match &line.call {
+        Some(call) => preview_after_call(&shown, call),
+        None => shown,
+    }
+}
+
+/// `preview` after the tool call's first line `call`, within
+/// [`MAX_PREVIEW_CHARS`].
+pub(crate) fn preview_after_call(preview: &str, call: &str) -> String {
+    truncate_chars(
+        &format!("{} · {preview}", call_line(call)),
+        MAX_PREVIEW_CHARS,
+    )
+}
+
+/// A tool call's first line within [`CALL_LINE_CHARS`]: the tool's name,
+/// then the end of the rest, truncated from the left at a path separator so
+/// the file name stays.
+fn call_line(call: &str) -> String {
+    let normalized = sanitize_agent_text(call)
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    if normalized.chars().count() <= CALL_LINE_CHARS {
+        return normalized;
+    }
+    let (tool, rest) = match normalized.split_once(": ") {
+        Some((tool, rest)) => (format!("{tool}: "), rest),
+        None => (String::new(), normalized.as_str()),
+    };
+    let kept = CALL_LINE_CHARS.saturating_sub(tool.chars().count() + 1);
+    let tail_start = rest
+        .char_indices()
+        .rev()
+        .nth(kept.saturating_sub(1))
+        .map_or(0, |(index, _)| index);
+    let tail = &rest[tail_start..];
+    let tail = tail
+        .find(['/', '\\'])
+        .map_or(tail, |separator| &tail[separator..]);
+    format!("{tool}…{tail}")
+}
+
 pub(crate) fn format_evidence_preview(text: &str) -> String {
     let sanitized = sanitize_agent_text(text);
     let normalized = sanitized.split_whitespace().collect::<Vec<_>>().join(" ");
@@ -594,6 +751,9 @@ fn ceil_char_boundary(text: &str, mut index: usize) -> usize {
     index
 }
 
+/// Sorts a session's candidates by their lines' order
+/// ([`LineFacts::order_of`]), then dialogue first when `prefer_dialogue`,
+/// then by score, time and place.
 fn sort_candidates(candidates: &mut [Candidate], prefer_dialogue: bool) {
     candidates.sort_by(|a, b| {
         let source_order = if prefer_dialogue {
@@ -601,7 +761,9 @@ fn sort_candidates(candidates: &mut [Candidate], prefer_dialogue: bool) {
         } else {
             Ordering::Equal
         };
-        source_order
+        LineFacts::order_of(a.hit.line)
+            .cmp(&LineFacts::order_of(b.hit.line))
+            .then(source_order)
             .then_with(|| {
                 b.hit
                     .score

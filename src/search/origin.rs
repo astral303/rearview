@@ -56,6 +56,16 @@ impl SearchOrigin {
         }
     }
 
+    /// True for the text of a tool call other than a sub-agent's.
+    pub fn is_tool_call(self) -> bool {
+        matches!(self, Self::Wrote | Self::Ran)
+    }
+
+    /// True for the text of a tool result other than a sub-agent's.
+    pub fn is_tool_result(self) -> bool {
+        matches!(self, Self::Output | Self::Read)
+    }
+
     /// The origin's position in [`Self::ALL`].
     pub fn index(self) -> usize {
         self as usize

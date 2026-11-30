@@ -574,8 +574,10 @@ fn key_of_row<'k>(
     keys.iter().find(|key| key.path == row.path)
 }
 
-/// The hit messages `hits` of `conversation`, a ranked session, read alone,
-/// with its failure worded for the agent protocol. When another write
+/// The hit messages `hits` of `conversation`, a ranked session, read alone
+/// with their lines, with its failure worded for the agent protocol. In a
+/// session without a line containing every term, also the first
+/// `hits_per_session` messages containing a stop. When another write
 /// replaced the copy the ranking counted, the hit messages of the copy the
 /// cache holds are counted and read, in one read snapshot. `None` when the
 /// session is no longer in the session cache or its cached copy is not
@@ -586,6 +588,7 @@ pub(crate) fn read_hit_messages(
     ranking: &search::AgentRanking,
     conversation: &history::Conversation,
     hits: &search::SessionHitMessages,
+    hits_per_session: usize,
     key: &agent::refs::AgentConversationKey,
 ) -> std::result::Result<Option<agent::search::SearchedTranscript>, AgentError> {
     let Some(copy) = conversation.cached_session.clone() else {
@@ -603,6 +606,7 @@ pub(crate) fn read_hit_messages(
             },
             places: agent::address::HitPlaces::default(),
             copy_generation: Some(hits.generation),
+            lines: None,
         }));
     }
     let read = history::sqlite_cache::read_copy_when_unlocked(
@@ -611,11 +615,20 @@ pub(crate) fn read_hit_messages(
         &history::Cancellation::default(),
         || {
             copy.read_copy(|held| {
-                if held.generation() == hits.generation {
-                    held.agent_messages(&key.path, &hits.ordinals)
+                let ranked = if held.generation() == hits.generation {
+                    std::borrow::Cow::Borrowed(hits)
                 } else {
-                    held.agent_messages(&key.path, &ranking.hit_messages_in(held)?.ordinals)
-                }
+                    std::borrow::Cow::Owned(ranking.hit_messages_in(held)?)
+                };
+                let (ordinals, lines) = search::hit_lines::read_hit_lines(
+                    held,
+                    &ranked,
+                    ranking.stop_query(),
+                    hits_per_session,
+                )?;
+                let mut searched = held.agent_messages(&key.path, &ordinals)?;
+                searched.lines = Some(lines);
+                Ok(searched)
             })
         },
     );
@@ -625,21 +638,93 @@ pub(crate) fn read_hit_messages(
     })
 }
 
+/// Reads from the session cache under `base` the first line of the call
+/// each printed hit of `output` in a tool result answers, and shows it
+/// before the hit's line. `output` is a search of `conversations`. A
+/// session no longer in the session cache, and a session whose read fails,
+/// keep their hits' lines alone; each failed read is a warning naming its
+/// session.
+pub(crate) fn read_and_show_answered_calls(
+    clock: &dyn Clock,
+    wait: &history::WaitStatus,
+    base: &history::CacheBase,
+    output: &mut agent::search::AgentSearchOutput,
+    conversations: &[history::Conversation],
+    keys: &[agent::refs::AgentConversationKey],
+) -> Result<Vec<AgentWarning>> {
+    let wanted = output.answered_results();
+    if wanted.is_empty() {
+        return Ok(Vec::new());
+    }
+    let paths = agent::refs::resolved_conversations_for_keys(keys)
+        .into_iter()
+        .map(|resolved| (resolved.reference.canonical(), resolved.key.path))
+        .collect::<HashMap<_, _>>();
+    let copies = wanted
+        .into_iter()
+        .filter_map(|(reference, results)| {
+            let copy = paths
+                .get(&reference)
+                .and_then(|path| conversations.iter().find(|row| &row.path == path))?
+                .cached_session
+                .as_ref()?;
+            Some((reference, copy.address(), results))
+        })
+        .collect::<Vec<_>>();
+    let read = history::sqlite_cache::read_copy_when_unlocked(
+        clock,
+        wait,
+        &history::Cancellation::default(),
+        || {
+            history::sqlite_cache::read_each_copy_without_waiting(
+                base,
+                &copies
+                    .iter()
+                    .map(|(_, address, _)| *address)
+                    .collect::<Vec<_>>(),
+                |index, held| search::hit_lines::read_answered_calls(held, &copies[index].2),
+            )
+        },
+    );
+    let mut calls = HashMap::new();
+    let mut warnings = Vec::new();
+    let reads = history::sqlite_cache::found(read)?.unwrap_or_default();
+    for ((reference, ..), read) in copies.iter().zip(reads) {
+        match history::sqlite_cache::found(read) {
+            Ok(Some(found)) => {
+                calls.insert(reference.clone(), found);
+            }
+            Ok(None) => {}
+            Err(error) => warnings.push(AgentWarning::from_app_error(&error, Some(reference))),
+        }
+    }
+    output.show_answered_calls(&calls);
+    Ok(warnings)
+}
+
 /// The estimated bytes the hit read of `conversation`, the ranked session at
-/// `index`, reads: its transcript's size in the share of its messages that
-/// hold hits; the whole size for a session read whole.
+/// `index`, reads: its transcript's size in the share of the messages it
+/// reads, once for the messages and once for their search texts; the whole
+/// size for a session read whole. A session without a message containing
+/// every term reads its messages containing a term.
 fn hit_read_bytes(
     ranking: &search::AgentRanking,
     conversation: &history::Conversation,
     index: usize,
     key: &agent::refs::AgentConversationKey,
 ) -> Option<u64> {
+    const MESSAGES_AND_SEARCH_TEXTS: u64 = 2;
     let bytes = key.transcript_bytes?;
     let Some(hits) = ranking.hit_messages.of(index) else {
         return Some(bytes);
     };
+    let read = if hits.ordinals.is_empty() {
+        hits.term_counts.len()
+    } else {
+        hits.ordinals.len()
+    };
     let messages = conversation.message_count.max(1) as u64;
-    Some(bytes.saturating_mul(hits.ordinals.len() as u64) / messages)
+    Some(bytes.saturating_mul(MESSAGES_AND_SEARCH_TEXTS * read as u64) / messages)
 }
 
 /// `key`'s transcript parsed with the refresh owner's `permit`, for a session
@@ -1830,6 +1915,7 @@ impl AgentService {
                             &ranking,
                             &conversations[index],
                             hits,
+                            agent::search::retrieval_hits_per_session(request),
                             key,
                         ),
                         None => read_cached_transcript(environment, wait, key)
@@ -1863,6 +1949,14 @@ impl AgentService {
             SearchMode::Lexical | SearchMode::Exact => {
                 let run = search_transcripts(&request)?;
                 let mut output = run.output;
+                warnings.borrow_mut().extend(read_and_show_answered_calls(
+                    clock,
+                    wait,
+                    environment.cache_base(),
+                    &mut output,
+                    &conversations,
+                    &keys,
+                )?);
                 set_recipe_visibility(&mut output, &args.recipe_visibility, &agent_config);
                 let warnings = self.with_stale_cache_record(warnings.into_inner(), &output);
                 Ok(self.render_search(&output, args.context.hit_context(), warnings))
@@ -1935,6 +2029,14 @@ impl AgentService {
                         output
                     }
                 };
+                warnings.borrow_mut().extend(read_and_show_answered_calls(
+                    clock,
+                    wait,
+                    environment.cache_base(),
+                    &mut output,
+                    &conversations,
+                    &keys,
+                )?);
                 set_recipe_visibility(&mut output, &args.recipe_visibility, &agent_config);
                 let warnings = self.with_stale_cache_record(warnings.into_inner(), &output);
                 Ok(self.render_search(&output, args.context.hit_context(), warnings))
@@ -2119,14 +2221,29 @@ impl AgentService {
                 &resolved.key,
                 self.clock().as_ref(),
             );
+            let lines = if matches!(mode, SearchMode::Semantic) {
+                None
+            } else {
+                self.within_lines(key, &request, &transcript, mode)
+                    .unwrap_or_else(|error| {
+                        warnings.push(AgentWarning::from_app_error(
+                            &error,
+                            Some(&resolved.reference.canonical()),
+                        ));
+                        None
+                    })
+            };
             Ok(match mode {
-                SearchMode::Lexical | SearchMode::Exact => agent::search::run_within_search(
-                    &request,
-                    &conversation,
-                    &resolved,
-                    &transcript,
-                    &[],
-                ),
+                SearchMode::Lexical | SearchMode::Exact => {
+                    agent::search::run_within_search_with_lines(
+                        &request,
+                        &conversation,
+                        &resolved,
+                        &transcript,
+                        lines.as_ref(),
+                        &[],
+                    )
+                }
                 SearchMode::Semantic => {
                     let (output, semantic_warnings) = run_agent_within_semantic(
                         self,
@@ -2135,40 +2252,60 @@ impl AgentService {
                         &conversation,
                         &resolved,
                         &transcript,
+                        None,
                     )?;
                     warnings.extend(semantic_warnings);
                     output
                 }
-                SearchMode::Hybrid => match run_agent_within_semantic(
-                    self,
-                    SemanticEngine::of_command(self.clock().clone()),
-                    &request,
-                    &conversation,
-                    &resolved,
-                    &transcript,
-                ) {
-                    Ok((output, semantic_warnings)) => {
-                        warnings.extend(semantic_warnings);
-                        output
+                SearchMode::Hybrid => {
+                    match run_agent_within_semantic(
+                        self,
+                        SemanticEngine::of_command(self.clock().clone()),
+                        &request,
+                        &conversation,
+                        &resolved,
+                        &transcript,
+                        lines.as_ref(),
+                    ) {
+                        Ok((output, semantic_warnings)) => {
+                            warnings.extend(semantic_warnings);
+                            output
+                        }
+                        Err(error) => {
+                            warnings.push(AgentWarning::from_app_error(&error, None));
+                            let mut output = agent::search::run_within_search_with_lines(
+                                &agent::search::AgentWithinRequest {
+                                    cli_mode: Some(SearchMode::Lexical),
+                                    ..request.clone()
+                                },
+                                &conversation,
+                                &resolved,
+                                &transcript,
+                                lines.as_ref(),
+                                &[],
+                            );
+                            output.mode = SearchMode::Hybrid;
+                            output
+                        }
                     }
-                    Err(error) => {
-                        warnings.push(AgentWarning::from_app_error(&error, None));
-                        let mut output = agent::search::run_within_search(
-                            &agent::search::AgentWithinRequest {
-                                cli_mode: Some(SearchMode::Lexical),
-                                ..request.clone()
-                            },
-                            &conversation,
-                            &resolved,
-                            &transcript,
-                            &[],
-                        );
-                        output.mode = SearchMode::Hybrid;
-                        output
-                    }
-                },
+                }
             })
         })?;
+        // Every hit of `agent within` is in its one session.
+        if let Some((reference, results)) = output.answered_results().pop_first() {
+            let read = self.read_copy_when_unlocked(|| {
+                history::sqlite_cache::read_copy_without_waiting(
+                    self.environment.cache_base(),
+                    &key.address,
+                    |held| search::hit_lines::read_answered_calls(held, &results),
+                )
+            });
+            match history::sqlite_cache::found(read) {
+                Ok(Some(calls)) => output.show_answered_calls(&HashMap::from([(reference, calls)])),
+                Ok(None) => {}
+                Err(error) => warnings.push(AgentWarning::from_app_error(&error, Some(&reference))),
+            }
+        }
         let warnings = self.with_stale_cache_record(warnings, &CommandTargets);
         let records = perf.time(Stage::Render, || {
             set_recipe_visibility(&mut output, &args.recipe_visibility, &agent_config);
@@ -2181,6 +2318,37 @@ impl AgentService {
         });
         operation.finish().fail_if_low_space()?;
         Ok(CommandOutput { records, warnings })
+    }
+
+    /// The lines of the messages `request` searches in `transcript`, of
+    /// `key`'s copy the session cache holds, for a search in `mode`; `None`
+    /// for a session not in the session cache.
+    fn within_lines(
+        &self,
+        key: &agent::refs::AgentConversationKey,
+        request: &agent::search::AgentWithinRequest,
+        transcript: &agent::transcript::AgentTranscript,
+        mode: SearchMode,
+    ) -> Result<Option<search::hit_lines::HitLines>> {
+        let query = match mode {
+            SearchMode::Exact => agent::search::exact_phrase_query(&request.query),
+            _ => request.query.clone(),
+        };
+        let ordinals = agent::search::within_messages(request, transcript);
+        let read = self.read_copy_when_unlocked(|| {
+            history::sqlite_cache::read_copy_without_waiting(
+                self.environment.cache_base(),
+                &key.address,
+                |held| {
+                    search::hit_lines::read_lines_of_messages(
+                        held,
+                        &ordinals,
+                        search::lexical::stops::StopQuery::parse(&query),
+                    )
+                },
+            )
+        });
+        history::sqlite_cache::found(read)
     }
 }
 
@@ -3573,6 +3741,7 @@ fn read_semantic_messages(
         transcript,
         places,
         copy_generation: Some(generation),
+        lines: None,
     })
 }
 
@@ -3874,8 +4043,9 @@ fn partial_index_warning(
     )))
 }
 
-/// `request`'s semantic or hybrid search of the session `transcript` holds.
-/// Its semantic hits come from the session's stored semantic turns
+/// `request`'s semantic or hybrid search of the session `transcript` holds,
+/// a hybrid search's lexical hits with their lines from `lines`. Its
+/// semantic hits come from the session's stored semantic turns
 /// ([`stored_turns_candidate`]), every passage of them whatever the window;
 /// the window applies after chunking.
 pub(crate) fn run_agent_within_semantic<Embedder, Open>(
@@ -3885,6 +4055,7 @@ pub(crate) fn run_agent_within_semantic<Embedder, Open>(
     conversation: &history::Conversation,
     resolved: &agent::refs::ResolvedConversation,
     transcript: &agent::transcript::AgentTranscript,
+    lines: Option<&search::hit_lines::HitLines>,
 ) -> Result<(agent::search::AgentSearchOutput, Vec<AgentWarning>)>
 where
     Embedder: semantic::embed::SemanticEmbedder,
@@ -3904,11 +4075,12 @@ where
         request.window,
         &service.perf,
     )?;
-    let output = agent::search::run_within_search(
+    let output = agent::search::run_within_search_with_lines(
         request,
         conversation,
         resolved,
         transcript,
+        lines,
         &semantic.chunks,
     );
     Ok((output, warnings))
@@ -7279,6 +7451,28 @@ mod tests {
         assert!(wrong.is_empty(), "{}", wrong.join("\n\n"));
     }
 
+    /// `output`'s records, sorted, each hit without its line: its
+    /// `origin=`, `terms=` and preview. A session without a copy in the
+    /// session cache doesn't have lines, and its hits sort by score alone.
+    fn records_without_lines(output: &str) -> Vec<String> {
+        let mut records = output
+            .lines()
+            .map(|record| {
+                let Some(hit) = record.strip_prefix("hit ") else {
+                    return record.to_owned();
+                };
+                let atoms = hit.split(" | ").next().unwrap_or_default();
+                atoms
+                    .split(' ')
+                    .filter(|atom| !atom.starts_with("origin=") && !atom.starts_with("terms="))
+                    .collect::<Vec<_>>()
+                    .join(" ")
+            })
+            .collect::<Vec<_>>();
+        records.sort();
+        records
+    }
+
     /// When the write to an empty cache fails, `agent within` titles the hits
     /// from the read's row, the title kept outside the transcript included.
     #[test]
@@ -7301,7 +7495,7 @@ mod tests {
                 .find_map(|atom| atom.strip_prefix("ref="))
                 .expect("agent sessions lists the session")
                 .to_owned();
-            let within = ["within", &reference, "the"];
+            let within = ["within", &reference, "the", "--top", "1000", "--no-budget"];
             let uncached = crate::tui::claude_home::admitted_cache();
             let failing = fail_the_first_data_commit(uncached.path(), || {});
 
@@ -7310,10 +7504,10 @@ mod tests {
             let from_copy = run(cached.path(), &within);
 
             let source = fixture.provider().source();
-            if from_parse != from_copy {
+            if records_without_lines(&from_parse) != records_without_lines(&from_copy) {
                 wrong.push(format!(
-                    "{source:?}: the parse prints what the copy prints; the parse:\n{from_parse}\n\
-                     the copy:\n{from_copy}"
+                    "{source:?}: the parse prints what the copy prints but its hits' lines; \
+                     the parse:\n{from_parse}\nthe copy:\n{from_copy}"
                 ));
             }
             if !from_copy.contains("\ntitle ") {
@@ -7323,6 +7517,36 @@ mod tests {
             }
         }
         assert!(wrong.is_empty(), "{}", wrong.join("\n\n"));
+    }
+
+    #[test]
+    fn within_whose_lines_fail_to_read_warns_and_shows_earlier_previews() {
+        let fixture = registered_fixture(history::Source::Claude);
+        let home = tempfile::tempdir().unwrap();
+        fixture.write_every_record_session(home.path(), &fixture.every_record_session());
+        let storage = history::provider::contract_tests::kept_storage_under(fixture, home.path());
+        let cache = crate::tui::claude_home::admitted_cache();
+        let run = |args: &[&str]| {
+            AgentService::new(test_environment(vec![storage], Some(cache.path())))
+                .execute(agent_command(args))
+                .unwrap_or_else(crate::error_report)
+        };
+        let reference = run(&["sessions", "--all"])
+            .split_whitespace()
+            .find_map(|atom| atom.strip_prefix("ref="))
+            .expect("agent sessions lists the session")
+            .to_owned();
+        history::sqlite_cache::tests::damage_search_origins(cache.path());
+
+        let output = run(&["within", &reference, "the"]);
+
+        assert!(
+            output.contains(&format!("protocol agent-warning kind=io ref={reference} "))
+                && output.contains("\nhit ")
+                && !output.contains(" origin="),
+            "the failed read of the lines is a warning, and the hits show the earlier \
+             previews:\n{output}"
+        );
     }
 
     /// `agent read` of each provider's session without a row reads the
@@ -7688,6 +7912,7 @@ mod tests {
                     &ranking,
                     &sessions.rows[index],
                     hits,
+                    usize::MAX,
                     &keys[index],
                 )
                 .unwrap()
@@ -7704,33 +7929,43 @@ mod tests {
     }
 
     /// The read-ahead limit counts a hit read as the share of the transcript
-    /// its hit messages hold, not the whole file.
+    /// the messages it reads hold, twice for the messages and their search
+    /// texts, not the whole file. A session without a message containing
+    /// every term reads its messages containing a term.
     #[test]
-    fn hit_read_counts_share_of_transcript_its_hit_messages_hold() {
+    fn hit_read_counts_share_of_transcript_the_messages_it_reads_hold() {
         use crate::search::test_fixtures::cached_claude_sessions;
         let sessions = cached_claude_sessions(&[(
             "session",
-            october_messages(&["zebrafish", "plain", "plain", "plain"]),
+            october_messages(&["zebrafish", "plain", "plain", "other"]),
         )]);
         let (keys, _) = keyed_inputs(&sessions.rows);
-        let ranking = lexically_rank_scoped(
-            &sessions.rows,
-            "zebrafish",
-            ScopedSessions {
-                indices: &[0],
-                scope: agent::search::AgentSearchScope::Global,
-            },
-            SearchMode::Lexical,
-            &TimeFilter::default(),
-            &TestClock::default(),
-        )
-        .unwrap();
+        let read_bytes = |query: &str| {
+            let ranking = lexically_rank_scoped(
+                &sessions.rows,
+                query,
+                ScopedSessions {
+                    indices: &[0],
+                    scope: agent::search::AgentSearchScope::Global,
+                },
+                SearchMode::Lexical,
+                &TimeFilter::default(),
+                &TestClock::default(),
+            )
+            .unwrap();
+            hit_read_bytes(&ranking, &sessions.rows[0], 0, &keys[0])
+        };
         let bytes = keys[0].transcript_bytes.expect("the key holds the size");
 
         assert_eq!(
-            hit_read_bytes(&ranking, &sessions.rows[0], 0, &keys[0]),
-            Some(bytes / 4),
+            read_bytes("zebrafish"),
+            Some(bytes * 2 / 4),
             "one of four messages holds a hit"
+        );
+        assert_eq!(
+            read_bytes("zebrafish plain"),
+            Some(bytes * 2 * 3 / 4),
+            "three of four messages contain a term, none every term"
         );
     }
 
@@ -8122,6 +8357,7 @@ mod tests {
             input.conversation,
             &input.resolved,
             &transcript,
+            None,
         );
 
         let Err(AppError::Agent(error)) = searched else {

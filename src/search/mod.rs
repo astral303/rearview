@@ -1,5 +1,6 @@
 pub(crate) mod byte_search;
 pub mod evidence;
+pub mod hit_lines;
 pub mod lexical;
 pub mod list_line;
 #[cfg(test)]

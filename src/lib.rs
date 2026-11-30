@@ -504,12 +504,7 @@ fn run_with(
             .map(|(index, score)| search::ListResult::new(*index, score))
             .collect::<Vec<_>>();
         let shown = perf.time("evidence", || {
-            search::list_line::lines_and_evidence(
-                &conversations,
-                &texts,
-                &list_results,
-                query,
-            )
+            search::list_line::lines_and_evidence(&conversations, &texts, &list_results, query)
         });
         // The search worker finds these lines after the results show, and
         // the counts' thread counts the selected result's stops.
@@ -1613,6 +1608,7 @@ mod agent_command_tests {
                     hit: agent::refs::ThreadRange::one(agent::refs::Thread::Parent, 2),
                     thread_length: 3,
                 }),
+                line: None,
             }],
             groups: vec![],
             flat: true,
@@ -1717,7 +1713,7 @@ mod agent_command_tests {
             window: time_filter::TimeFilter::default(),
             address: None,
         };
-        let within = agent::search::format_agent_output(&agent::search::run_within_search(
+        let within = agent::search::format_agent_output(&agent::search::tests::run_within_search(
             &within_request,
             &conversation,
             &resolved,
@@ -1891,7 +1887,7 @@ mod agent_command_tests {
             window: time_filter::TimeFilter::default(),
             address: None,
         };
-        let within = agent::search::format_agent_output(&agent::search::run_within_search(
+        let within = agent::search::format_agent_output(&agent::search::tests::run_within_search(
             &within_request,
             &conversation,
             &resolved,
@@ -1950,7 +1946,7 @@ mod agent_command_tests {
             window: time_filter::TimeFilter::default(),
             address: None,
         };
-        let within = agent::search::format_agent_output(&agent::search::run_within_search(
+        let within = agent::search::format_agent_output(&agent::search::tests::run_within_search(
             &within_request,
             &conversation,
             &resolved,
@@ -2008,7 +2004,7 @@ mod agent_command_tests {
             window: time_filter::TimeFilter::default(),
             address: None,
         };
-        let within = agent::search::format_agent_output(&agent::search::run_within_search(
+        let within = agent::search::format_agent_output(&agent::search::tests::run_within_search(
             &within_request,
             &conversation,
             &resolved,
@@ -2429,7 +2425,7 @@ mod agent_command_tests {
                 window: time_filter::TimeFilter::default(),
                 address: None,
             };
-            agent::search::format_agent_output(&agent::search::run_within_search(
+            agent::search::format_agent_output(&agent::search::tests::run_within_search(
                 &request,
                 &conversations[0],
                 &resolved,
@@ -2781,7 +2777,7 @@ mod agent_command_tests {
                 window,
                 address: None,
             };
-            agent::search::format_agent_output(&agent::search::run_within_search(
+            agent::search::format_agent_output(&agent::search::tests::run_within_search(
                 &request,
                 &conversations[0],
                 &resolved,
@@ -2898,13 +2894,14 @@ mod agent_command_tests {
             window: time_filter::TimeFilter::default(),
             address: None,
         };
-        let rendered = agent::search::format_agent_output(&agent::search::run_within_search(
-            &within_request,
-            &conversation,
-            &resolved,
-            &transcript,
-            &[semantic_hit],
-        ));
+        let rendered =
+            agent::search::format_agent_output(&agent::search::tests::run_within_search(
+                &within_request,
+                &conversation,
+                &resolved,
+                &transcript,
+                &[semantic_hit],
+            ));
 
         assert!(rendered.contains("hit=s1:m1 "), "{rendered}");
         assert!(rendered.contains("tools=false tool-results=false thinking=false subagents=true"));

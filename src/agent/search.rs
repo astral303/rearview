@@ -11,23 +11,25 @@ use crate::agent::protocol::{
 use crate::agent::refs::{AgentConversationKey, MessageRange, ResolvedConversation};
 use crate::agent::retrieval::{
     AgentHitRenderOptions, AgentHitSource, AgentRetrievalOptions, AgentSearchHit as RetrievalHit,
-    AgentTranscriptSearchTarget, format_evidence_preview, retrieve_agent_hits_for_target,
+    AgentTranscriptSearchTarget, LineFacts, format_evidence_preview, preview_after_call,
+    retrieve_agent_hits_for_target,
 };
 use crate::agent::time_span::{TimeSpan, output_offset, time_atoms, tz_atom};
 use crate::agent::transcript::{AgentMessage, AgentTranscript};
 use crate::clock::Zone;
 use crate::error::{AppError, Result};
 use crate::history::Conversation;
-use crate::search::RankedSession;
+use crate::search::hit_lines::{HitLines, ResultPlace};
 use crate::search::mode::{SearchMode, SearchModeResolution, resolve_search_mode};
 use crate::search::query::ParsedQuery;
+use crate::search::{RankedSession, SearchOrigin};
 use crate::semantic::rank::RankedHits;
 use crate::semantic::types::{ChunkHits, SemanticHit, SemanticScoreBreakdown};
 use crate::time_filter::TimeFilter;
 use chrono::{DateTime, FixedOffset};
 use std::borrow::Cow;
 use std::cmp::Ordering;
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 const SHORTLIST_MIN: usize = 50;
 const SHORTLIST_FACTOR: usize = 5;
@@ -218,6 +220,41 @@ impl AgentSearchOutput {
                 .flat_map(|group| group.hits.iter_mut()),
         )
     }
+
+    /// The tool results the printed hits' lines are in, by conversation
+    /// reference: the results whose calls [`Self::show_answered_calls`]
+    /// shows.
+    pub fn answered_results(&self) -> BTreeMap<String, Vec<ResultPlace>> {
+        let mut results: BTreeMap<String, BTreeSet<ResultPlace>> = BTreeMap::new();
+        for hit in self.every_hit() {
+            if let Some(result) = hit.line.and_then(|line| line.result) {
+                results
+                    .entry(hit.conversation_ref.clone())
+                    .or_default()
+                    .insert(result);
+            }
+        }
+        results
+            .into_iter()
+            .map(|(reference, results)| (reference, results.into_iter().collect()))
+            .collect()
+    }
+
+    /// Puts the first line of the call each printed hit in a tool result
+    /// answers before the hit's line: `calls`, by conversation reference,
+    /// then by result. A hit whose call `calls` doesn't contain keeps its
+    /// line alone.
+    pub fn show_answered_calls(&mut self, calls: &HashMap<String, BTreeMap<ResultPlace, String>>) {
+        for hit in self.every_hit_mut() {
+            if let Some(result) = hit.line.and_then(|line| line.result)
+                && let Some(call) = calls
+                    .get(&hit.conversation_ref)
+                    .and_then(|calls| calls.get(&result))
+            {
+                hit.preview = preview_after_call(&hit.preview, call);
+            }
+        }
+    }
 }
 
 pub struct LexicalSearchRun {
@@ -251,6 +288,9 @@ pub struct SearchedTranscript {
     /// The generation of the cached copy the messages were read from;
     /// `None` for a transcript read whole.
     pub copy_generation: Option<i64>,
+    /// The lines of the messages, found in the copy's search texts; `None`
+    /// for a transcript read whole.
+    pub lines: Option<HitLines>,
 }
 
 impl From<AgentTranscript> for SearchedTranscript {
@@ -260,6 +300,7 @@ impl From<AgentTranscript> for SearchedTranscript {
             places: places_in_whole(&transcript),
             transcript,
             copy_generation: None,
+            lines: None,
         }
     }
 }
@@ -269,15 +310,17 @@ impl SearchedTranscript {
         TranscriptPlaces {
             transcript: &self.transcript,
             places: &self.places,
+            lines: self.lines.as_ref(),
         }
     }
 }
 
-/// A session's messages a search read, and their places.
+/// A session's messages a search read, their places and their lines.
 #[derive(Clone, Copy)]
 pub struct TranscriptPlaces<'a> {
     pub transcript: &'a AgentTranscript,
     pub places: &'a HitPlaces,
+    pub lines: Option<&'a HitLines>,
 }
 
 /// The places of every message of `transcript`, a session read whole.
@@ -333,6 +376,9 @@ pub struct AgentOutputHit {
     /// The hit's `hit=` and its thread's length. A semantic hit gets them
     /// with its anchors; `None` when its read failed.
     pub addresses: Option<HitAddresses>,
+    /// The line the preview shows: `origin=` and `terms=`. `None` for a
+    /// semantic hit and a hit without lines.
+    pub line: Option<LineFacts>,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -647,6 +693,17 @@ fn score_breakdown_atoms(breakdown: Option<SemanticScoreBreakdown>) -> String {
     })
 }
 
+/// The `origin=` of a hit's line, and `terms=` when the line contains fewer
+/// than every term.
+fn line_atoms(line: LineFacts) -> String {
+    let terms = if line.terms < line.term_count {
+        format!(" terms={}/{}", line.terms, line.term_count)
+    } else {
+        String::new()
+    };
+    format!(" origin={}{terms}", line.origin.name())
+}
+
 /// The `hit` record and its `read` recipe covering `context`, its times in
 /// `zone`, below a header whose `tz=` names `header_offset`. A hit without
 /// addresses prints neither `hit=` nor the recipe: its session failed to
@@ -664,11 +721,12 @@ fn push_hit_lines(
         .map(|addresses| format!(" hit={}", addresses.hit))
         .unwrap_or_default();
     rendered.push_str(&format!(
-        "hit project={} uuid={} ref={reference} anchors={} source={} score={:.6}{}{hit_atom}{} | {}\n",
+        "hit project={} uuid={} ref={reference} anchors={} source={}{} score={:.6}{}{hit_atom}{} | {}\n",
         crate::agent::protocol::escape_atom(&hit.project_id),
         crate::agent::protocol::escape_atom(&hit.conversation_uuid),
         hit.anchors.join(","),
         output_source_atom(hit),
+        hit.line.map(line_atoms).unwrap_or_default(),
         hit.score,
         score_breakdown_atoms(hit.semantic_score_breakdown),
         time_atoms(hit.times, header_offset, zone),
@@ -683,11 +741,33 @@ fn push_hit_lines(
     }
 }
 
-pub fn run_within_search(
+/// The messages of `transcript` an `agent within` of `request` searches: at
+/// its address, inside its window.
+pub fn within_messages(request: &AgentWithinRequest, transcript: &AgentTranscript) -> Vec<usize> {
+    transcript
+        .messages
+        .iter()
+        .filter(|message| {
+            request
+                .address
+                .as_ref()
+                .is_none_or(|address| address.messages.contains(&message.ordinal))
+                && request
+                    .window
+                    .contains_message(TimeSpan::of_message(message))
+        })
+        .map(|message| message.ordinal)
+        .collect()
+}
+
+/// `agent within`'s hits of `request` in `transcript`, each lexical hit's
+/// line from `lines`, the lines of [`within_messages`].
+pub fn run_within_search_with_lines(
     request: &AgentWithinRequest,
     conversation: &Conversation,
     resolved: &ResolvedConversation,
     transcript: &AgentTranscript,
+    lines: Option<&HitLines>,
     semantic_hits: &[SemanticHit],
 ) -> AgentSearchOutput {
     let mode = effective_agent_mode(
@@ -709,6 +789,7 @@ pub fn run_within_search(
     let searched = TranscriptPlaces {
         transcript: at_address.as_ref().unwrap_or(transcript),
         places: &places,
+        lines,
     };
     let semantic_hits: Cow<'_, [SemanticHit]> = match &request.address {
         Some(address) => semantic_hits
@@ -866,9 +947,7 @@ pub fn run_global_lexical_search_reporting(
             ))
         })
         .collect::<Vec<_>>();
-    let hits_per_session = request
-        .retrieval_hits_per_conversation
-        .unwrap_or_else(|| lexical_per_conversation_candidate_depth(request));
+    let hits_per_session = retrieval_hits_per_session(request);
 
     let mut hits = Vec::new();
     let mut ranked_with_hits = Vec::new();
@@ -963,8 +1042,12 @@ pub fn run_global_lexical_search_reporting(
         reads.add_retrieval_time(retrieval_time);
     }
     sort_output_hits(&mut hits);
-    let (hits, groups) =
-        finalize_global_hits(hits, request, GroupOrder::Ranking(&ranked_with_hits));
+    let (hits, groups) = finalize_global_hits(
+        hits,
+        request,
+        GroupOrder::Ranking(&ranked_with_hits),
+        HitOrder::LineFirst,
+    );
 
     Ok(LexicalSearchRun {
         output: AgentSearchOutput {
@@ -1062,7 +1145,8 @@ pub fn run_global_semantic_search(
     sort_output_hits(&mut hits);
     deduplicate_hits_by_identity(&mut hits);
     apply_semantic_conversation_order(&mut hits, &semantic_order);
-    let (hits, groups) = finalize_global_hits(hits, request, GroupOrder::FirstHitScore);
+    let (hits, groups) =
+        finalize_global_hits(hits, request, GroupOrder::FirstHitScore, HitOrder::Score);
     AgentSearchOutput {
         protocol: AgentProtocolKind::Search,
         target: None,
@@ -1098,7 +1182,8 @@ pub fn run_global_hybrid_search(
     sort_output_hits(&mut semantic_hits);
     deduplicate_hits_by_identity(&mut semantic_hits);
     let hits = hybrid_hits_with_orders(lexical.hits, lexical_order, semantic_hits, &semantic_order);
-    let (hits, groups) = finalize_global_hits(hits, request, GroupOrder::FirstHitScore);
+    let (hits, groups) =
+        finalize_global_hits(hits, request, GroupOrder::FirstHitScore, HitOrder::Score);
     AgentSearchOutput {
         protocol: AgentProtocolKind::Search,
         target: None,
@@ -1171,6 +1256,13 @@ fn modality_candidate_depth_for_hits(requested_hits: usize) -> usize {
         .clamp(MODALITY_CANDIDATE_MIN, MODALITY_CANDIDATE_MAX)
 }
 
+/// The most hits a lexical search of `request` retrieves from one session.
+pub fn retrieval_hits_per_session(request: &AgentSearchRequest) -> usize {
+    request
+        .retrieval_hits_per_conversation
+        .unwrap_or_else(|| lexical_per_conversation_candidate_depth(request))
+}
+
 fn lexical_per_conversation_candidate_depth(request: &AgentSearchRequest) -> usize {
     if request.flat {
         request.top
@@ -1195,11 +1287,14 @@ fn retrieval_hits(
         query.to_string()
     };
     retrieve_agent_hits_for_target(
-        AgentTranscriptSearchTarget::whole(
-            searched.transcript,
-            Some(&resolved.reference.canonical()),
-            Some(conversation.timestamp),
-        ),
+        AgentTranscriptSearchTarget {
+            lines: searched.lines,
+            ..AgentTranscriptSearchTarget::whole(
+                searched.transcript,
+                Some(&resolved.reference.canonical()),
+                Some(conversation.timestamp),
+            )
+        },
         &search_query,
         AgentRetrievalOptions {
             limit,
@@ -1243,6 +1338,7 @@ fn retrieval_output_hit(
         hit_range: hit.hit_range,
         times: metadata.times,
         addresses: metadata.addresses,
+        line: hit.line,
     }
 }
 
@@ -1261,7 +1357,9 @@ impl HitMetadata {
         resolved: &ResolvedConversation,
         hit: MessageRange,
     ) -> Self {
-        let TranscriptPlaces { transcript, places } = searched;
+        let TranscriptPlaces {
+            transcript, places, ..
+        } = searched;
         let messages: Vec<&AgentMessage> = transcript
             .messages
             .iter()
@@ -1330,6 +1428,7 @@ fn semantic_output_hit_candidates(
                 hit_range,
                 times: None,
                 addresses: None,
+                line: None,
             })
         })
         .collect()
@@ -1377,6 +1476,7 @@ fn finalize_global_hits(
     mut hits: Vec<AgentOutputHit>,
     request: &AgentSearchRequest,
     order: GroupOrder<'_>,
+    hit_order: HitOrder,
 ) -> (Vec<AgentOutputHit>, Vec<AgentConversationGroup>) {
     if request.flat {
         sort_output_hits(&mut hits);
@@ -1387,9 +1487,12 @@ fn finalize_global_hits(
 
     let groups = build_conversation_groups(
         hits,
-        request.top,
-        request.hits_per_conversation,
-        request.all_hits,
+        GroupLimits {
+            top: request.top,
+            hits_per_conversation: request.hits_per_conversation,
+            all_hits: request.all_hits,
+            hit_order,
+        },
         order,
     );
     let output_hits = flatten_groups(&groups, request.top);
@@ -1411,11 +1514,18 @@ fn deduplicate_hits_by_identity(hits: &mut Vec<AgentOutputHit>) {
     *hits = unique;
 }
 
-fn build_conversation_groups(
-    hits: Vec<AgentOutputHit>,
+/// The hits a grouped search keeps, and their order in each group.
+#[derive(Clone, Copy)]
+struct GroupLimits {
     top: usize,
     hits_per_conversation: usize,
     all_hits: bool,
+    hit_order: HitOrder,
+}
+
+fn build_conversation_groups(
+    hits: Vec<AgentOutputHit>,
+    limits: GroupLimits,
     order: GroupOrder<'_>,
 ) -> Vec<AgentConversationGroup> {
     let mut by_ref = Vec::<AgentConversationGroup>::new();
@@ -1425,7 +1535,7 @@ fn build_conversation_groups(
             .find(|group| group.conversation_ref == hit.conversation_ref)
         {
             group.total_hits += 1;
-            push_group_hit(group, hit, hits_per_conversation, all_hits);
+            push_group_hit(group, hit, limits);
         } else {
             let mut group = AgentConversationGroup {
                 conversation_ref: hit.conversation_ref.clone(),
@@ -1437,13 +1547,13 @@ fn build_conversation_groups(
                 total_hits: 1,
                 hits: Vec::new(),
             };
-            push_group_hit(&mut group, hit, hits_per_conversation, all_hits);
+            push_group_hit(&mut group, hit, limits);
             by_ref.push(group);
         }
     }
     for group in &mut by_ref {
-        sort_group_hits(&mut group.hits);
-        group.hits.truncate(hits_per_conversation);
+        sort_group_hits(&mut group.hits, limits.hit_order);
+        group.hits.truncate(limits.hits_per_conversation);
         group.score = group
             .hits
             .first()
@@ -1476,17 +1586,12 @@ fn build_conversation_groups(
                 .collect()
         }
     };
-    ordered.truncate(top);
+    ordered.truncate(limits.top);
     ordered
 }
 
-fn push_group_hit(
-    group: &mut AgentConversationGroup,
-    hit: AgentOutputHit,
-    hits_per_conversation: usize,
-    all_hits: bool,
-) {
-    if !all_hits
+fn push_group_hit(group: &mut AgentConversationGroup, hit: AgentOutputHit, limits: GroupLimits) {
+    if !limits.all_hits
         && let Some(existing) = group
             .hits
             .iter_mut()
@@ -1496,8 +1601,8 @@ fn push_group_hit(
         return;
     }
     group.hits.push(hit);
-    sort_group_hits(&mut group.hits);
-    group.hits.truncate(hits_per_conversation);
+    sort_group_hits(&mut group.hits, limits.hit_order);
+    group.hits.truncate(limits.hits_per_conversation);
 }
 
 fn same_evidence_identity(existing: &AgentOutputHit, candidate: &AgentOutputHit) -> bool {
@@ -1538,10 +1643,25 @@ fn merge_duplicate_hit(existing: &mut AgentOutputHit, candidate: &AgentOutputHit
     );
 }
 
-fn sort_group_hits(hits: &mut [AgentOutputHit]) {
+/// The order of a session's hits in a grouped search.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum HitOrder {
+    /// By line ([`LineFacts::order_of`]), then by score: a lexical or exact
+    /// search's hits.
+    LineFirst,
+    /// By score: a semantic or hybrid search's hits.
+    Score,
+}
+
+fn sort_group_hits(hits: &mut [AgentOutputHit], order: HitOrder) {
+    let line_order = |hit: &AgentOutputHit| match order {
+        HitOrder::LineFirst => LineFacts::order_of(hit.line),
+        HitOrder::Score => LineFacts::order_of(None),
+    };
     hits.sort_by(|a, b| {
-        score_bucket(b.score)
-            .cmp(&score_bucket(a.score))
+        line_order(a)
+            .cmp(&line_order(b))
+            .then_with(|| score_bucket(b.score).cmp(&score_bucket(a.score)))
             .then_with(|| {
                 evidence_source_rank(a.evidence_source)
                     .cmp(&evidence_source_rank(b.evidence_source))
@@ -1715,14 +1835,25 @@ fn semantic_score(score: SemanticScoreBreakdown) -> f64 {
     score.hybrid as f64
 }
 
+/// The rank a hit's order across sessions gives it within its score bucket:
+/// its line's origin precedence. A hit without a line, such as a semantic
+/// passage of prompts and replies, ranks as `said`, and among such hits
+/// dialogue precedes tools, then thinking.
+fn origin_rank(hit: &AgentOutputHit) -> (usize, u8) {
+    match hit.line {
+        Some(line) => (line.origin.index(), 0),
+        None => (
+            SearchOrigin::Said.index(),
+            evidence_source_rank(hit.evidence_source),
+        ),
+    }
+}
+
 fn sort_output_hits(hits: &mut [AgentOutputHit]) {
     hits.sort_by(|a, b| {
         score_bucket(b.score)
             .cmp(&score_bucket(a.score))
-            .then_with(|| {
-                evidence_source_rank(a.evidence_source)
-                    .cmp(&evidence_source_rank(b.evidence_source))
-            })
+            .then_with(|| origin_rank(a).cmp(&origin_rank(b)))
             .then_with(|| b.score.partial_cmp(&a.score).unwrap_or(Ordering::Equal))
             .then_with(|| {
                 b.evidence_score
@@ -1781,8 +1912,26 @@ fn hit_source_atom(source: AgentHitKind) -> &'static str {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
+
+    /// `agent within`'s hits of `request` in `transcript`, without lines.
+    pub(crate) fn run_within_search(
+        request: &AgentWithinRequest,
+        conversation: &Conversation,
+        resolved: &ResolvedConversation,
+        transcript: &AgentTranscript,
+        semantic_hits: &[SemanticHit],
+    ) -> AgentSearchOutput {
+        run_within_search_with_lines(
+            request,
+            conversation,
+            resolved,
+            transcript,
+            None,
+            semantic_hits,
+        )
+    }
     use crate::agent::refs::{AgentConversationKey, Thread, ThreadRange};
     use crate::agent::test_support::{
         assert_each_budget_cuts_short_or_ends_with_warnings, cuts_checking_full, text_message,
@@ -1976,7 +2125,27 @@ mod tests {
             hit_range,
             times: None,
             addresses: Some(parent_addresses(hit_range, read_range)),
+            line: None,
         }
+    }
+
+    /// The groups of `hits` in a search ordering hits and groups by score.
+    fn groups_by_score(
+        hits: Vec<AgentOutputHit>,
+        top: usize,
+        hits_per_conversation: usize,
+        all_hits: bool,
+    ) -> Vec<AgentConversationGroup> {
+        build_conversation_groups(
+            hits,
+            GroupLimits {
+                top,
+                hits_per_conversation,
+                all_hits,
+                hit_order: HitOrder::Score,
+            },
+            GroupOrder::FirstHitScore,
+        )
     }
 
     /// The addresses of a hit on `hit`, ordinals of a session without
@@ -2015,6 +2184,7 @@ mod tests {
             hit_range,
             times: None,
             addresses: Some(parent_addresses(hit_range, read_range)),
+            line: None,
         }
     }
 
@@ -2043,6 +2213,7 @@ mod tests {
             hit_range,
             times: None,
             addresses: Some(parent_addresses(hit_range, read_range)),
+            line: None,
         }
     }
 
@@ -2269,13 +2440,8 @@ mod tests {
         semantic.score = 0.02;
         for all_hits in [false, true] {
             for limit in [1, 2] {
-                let groups = build_conversation_groups(
-                    vec![lexical.clone(), semantic.clone()],
-                    1,
-                    limit,
-                    all_hits,
-                    GroupOrder::FirstHitScore,
-                );
+                let groups =
+                    groups_by_score(vec![lexical.clone(), semantic.clone()], 1, limit, all_hits);
                 let output = AgentSearchOutput {
                     protocol: AgentProtocolKind::Search,
                     target: None,
@@ -2814,7 +2980,7 @@ mod tests {
 
     #[test]
     fn grouped_search_caps_hits_per_conversation_and_prefers_dialogue_bucket() {
-        let group = build_conversation_groups(
+        let group = groups_by_score(
             vec![
                 lexical_tool_hit(
                     "ch_a",
@@ -2844,7 +3010,6 @@ mod tests {
             10,
             2,
             false,
-            GroupOrder::FirstHitScore,
         )
         .pop()
         .unwrap();
@@ -2856,8 +3021,40 @@ mod tests {
     }
 
     #[test]
+    fn hits_without_line_order_dialogue_before_tool_in_same_bucket() {
+        let mut hits = vec![
+            lexical_tool_hit(
+                "ch_a",
+                "title a",
+                10.02,
+                "tool evidence",
+                MessageRange::single(2),
+                MessageRange::single(2),
+            ),
+            lexical_dialogue_hit(
+                "ch_b",
+                "title b",
+                10.01,
+                "dialogue evidence",
+                MessageRange::single(1),
+                MessageRange::single(1),
+            ),
+        ];
+
+        sort_output_hits(&mut hits);
+
+        assert_eq!(
+            hits.iter()
+                .map(|hit| hit.preview.as_str())
+                .collect::<Vec<_>>(),
+            ["dialogue evidence", "tool evidence"],
+            "the dialogue hit precedes the tool hit of the same score bucket"
+        );
+    }
+
+    #[test]
     fn grouped_search_keeps_higher_bucket_tool_before_dialogue() {
-        let group = build_conversation_groups(
+        let group = groups_by_score(
             vec![
                 lexical_tool_hit(
                     "ch_a",
@@ -2879,7 +3076,6 @@ mod tests {
             10,
             2,
             false,
-            GroupOrder::FirstHitScore,
         )
         .pop()
         .unwrap();
@@ -2912,15 +3108,10 @@ mod tests {
                 MessageRange::single(ordinal),
                 MessageRange::single(ordinal),
             )),
+            line: None,
         };
 
-        let groups = build_conversation_groups(
-            vec![hit(1), hit(2)],
-            10,
-            10,
-            false,
-            GroupOrder::FirstHitScore,
-        );
+        let groups = groups_by_score(vec![hit(1), hit(2)], 10, 10, false);
 
         assert_eq!(groups[0].hits.len(), 2);
         assert_eq!(groups[0].hits[0].hit_range, MessageRange::single(1));
@@ -2938,9 +3129,7 @@ mod tests {
             MessageRange::single(1),
         );
 
-        let groups = |hits, all_hits| {
-            build_conversation_groups(hits, 10, 10, all_hits, GroupOrder::FirstHitScore)
-        };
+        let groups = |hits, all_hits| groups_by_score(hits, 10, 10, all_hits);
         let deduped = groups(vec![hit.clone(), hit.clone()], false);
         let all = groups(vec![hit.clone(), hit], true);
 
@@ -3000,7 +3189,7 @@ mod tests {
 
     #[test]
     fn grouped_search_ranks_groups_by_best_retained_display_hit() {
-        let groups = build_conversation_groups(
+        let groups = groups_by_score(
             vec![
                 lexical_tool_hit(
                     "ch_a",
@@ -3030,7 +3219,6 @@ mod tests {
             2,
             2,
             false,
-            GroupOrder::FirstHitScore,
         );
 
         assert_eq!(groups[0].conversation_ref, "ch_b");
@@ -3359,6 +3547,7 @@ mod tests {
                 TranscriptPlaces {
                     transcript: &transcript,
                     places: &places,
+                    lines: None,
                 },
             );
             output.hits[0].render_options
@@ -4377,8 +4566,12 @@ mod tests {
                 )
             })
             .collect();
-        let (hits, groups) =
-            finalize_global_hits(candidate_hits, &request, GroupOrder::FirstHitScore);
+        let (hits, groups) = finalize_global_hits(
+            candidate_hits,
+            &request,
+            GroupOrder::FirstHitScore,
+            HitOrder::Score,
+        );
         let rendered = format_agent_output(&AgentSearchOutput {
             protocol: AgentProtocolKind::Search,
             target: None,

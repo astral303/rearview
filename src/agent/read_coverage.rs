@@ -48,7 +48,8 @@ use crate::agent::retrieval::{
     AgentRetrievalOptions, AgentTranscriptSearchTarget, retrieve_agent_hits_for_target,
 };
 use crate::agent::search::{
-    AgentWithinRequest, exact_phrase_query, format_agent_output_with_warnings, run_within_search,
+    AgentWithinRequest, exact_phrase_query, format_agent_output_with_warnings,
+    tests::run_within_search,
 };
 use crate::agent::test_support::{
     MessageKey, PositionalRecord, addressed_messages, atom, lines_around, message_address,

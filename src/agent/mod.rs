@@ -5,6 +5,8 @@ mod composed_address_coverage;
 pub mod diagnostic;
 pub mod hidden_parts;
 #[cfg(test)]
+mod hit_line_coverage;
+#[cfg(test)]
 mod hit_read_coverage;
 pub mod message_numbering;
 #[cfg(test)]

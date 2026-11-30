@@ -359,6 +359,21 @@ impl AgentRanking {
         self.terms.words.trim().is_empty() && self.terms.literals.is_empty()
     }
 
+    /// The terms a hit's line is matched with: the ranking's, or in exact
+    /// mode the phrase alone, as retrieval requires it of a hit.
+    pub(crate) fn stop_query(&self) -> stops::StopQuery {
+        stops::StopQuery::of_terms(match &self.retrieval {
+            RetrievalTerms::WordsAndLiterals => CountedTerms {
+                words: self.terms.words.clone(),
+                literals: self.terms.literals.clone(),
+            },
+            RetrievalTerms::Phrase(phrase) => CountedTerms {
+                words: String::new(),
+                literals: phrase.clone(),
+            },
+        })
+    }
+
     /// The hit messages of `held`, its texts read alone: the copy another
     /// write gave a ranked session after the ranking scan.
     pub(crate) fn hit_messages_in(

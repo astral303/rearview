@@ -25,7 +25,10 @@ pub(crate) struct StopQuery {
 
 impl StopQuery {
     pub(crate) fn parse(query: &str) -> Self {
-        let terms = CountedTerms::of_query(&ParsedQuery::parse(query));
+        Self::of_terms(CountedTerms::of_query(&ParsedQuery::parse(query)))
+    }
+
+    pub(super) fn of_terms(terms: CountedTerms) -> Self {
         let word_chars = terms
             .words()
             .iter()
@@ -40,7 +43,7 @@ impl StopQuery {
     }
 
     /// The count of the query's words and literals.
-    fn term_count(&self) -> usize {
+    pub(crate) fn term_count(&self) -> usize {
         self.word_chars.len() + self.terms.literals.len()
     }
 
@@ -196,6 +199,23 @@ impl StopFinder<'_> {
         line_origin: SearchOrigin,
     ) -> Option<FirstStop> {
         self.first_line_with_every_term(|origin| texts.viewer_texts_of(origin), line_origin)
+    }
+
+    /// The first line by precedence of the texts the viewer shows at
+    /// `indices` in `texts`, under their own rule: a line containing every
+    /// term, else a line containing the most terms. `None` when no line
+    /// contains a term.
+    pub(crate) fn first_line_at(
+        &self,
+        texts: &SessionSearchTexts,
+        indices: &[usize],
+    ) -> Option<FirstStop> {
+        self.first_stop(
+            |origin| texts.viewer_texts_at(indices, origin),
+            Some(SearchOrigin::ALL[0]),
+            &|| true,
+        )
+        .expect("a search that keeps going finishes")
     }
 
     /// [`Self::session_stops`] of texts with their line breaks.

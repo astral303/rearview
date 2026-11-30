@@ -49,7 +49,9 @@ pub(crate) use cached_session::HeldCopy;
 pub use cached_session::{CachedSession, Publication, SessionAddress};
 pub(crate) use cached_session::{CopyHandles, Currency};
 pub(crate) use cached_session::{CopyKey, SessionKey};
-pub(crate) use cached_session::{read_copy_waiting, read_copy_without_waiting};
+pub(crate) use cached_session::{
+    read_copy_waiting, read_copy_without_waiting, read_each_copy_without_waiting,
+};
 #[cfg(test)]
 pub(crate) use catalogue::RecordEntries;
 pub(crate) use catalogue::{ListedRecord, RecordPlace, SessionRecord, SessionStatus, StubStamps};
