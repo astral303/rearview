@@ -57,6 +57,143 @@ pub(super) fn cached_rows(home: &ClaudeHome, environment: &Environment) -> Vec<C
     rows
 }
 
+/// The texts the viewer shows of `texts`, in its order.
+fn viewer_texts(texts: &SessionSearchTexts) -> Vec<&str> {
+    (0..texts.viewer_text_count())
+        .map(|index| texts.viewer_text(index))
+        .collect()
+}
+
+/// A search worker's loop over `rows`, their texts read, and the app's ends
+/// of its channels.
+pub(super) struct WorkerOverRows {
+    pub(super) worker: super::search_worker::SearchWorkerLoop,
+    pub(super) generation: super::request_generation::RequestGeneration,
+    pub(super) results: std::sync::mpsc::Receiver<super::search_worker::SearchResponse>,
+    pub(super) found: std::sync::mpsc::Receiver<super::search_worker::FoundLine>,
+    pub(super) texts_held: std::sync::mpsc::Receiver<super::search_worker::TextsHeld>,
+    rows: Vec<Conversation>,
+    _reader: std::sync::mpsc::Receiver<super::search_worker::TextsToRead>,
+}
+
+impl WorkerOverRows {
+    pub(super) fn new(rows: Vec<Conversation>) -> Self {
+        use super::search_worker::{PendingWork, SearchWorkerLoop, SearchWorkerState, WorkerInput};
+        let (copies_to_read, reader) = std::sync::mpsc::channel();
+        let (generation, awaited) = super::request_generation::RequestGeneration::start();
+        let (texts_reply, _) = std::sync::mpsc::channel();
+        let (results_to_app, results) = std::sync::mpsc::channel();
+        let (found_to_app, found) = std::sync::mpsc::channel();
+        let (texts_held_to_app, texts_held) = std::sync::mpsc::channel();
+        let mut over_rows = Self {
+            worker: SearchWorkerLoop::new(
+                SearchWorkerState::new(copies_to_read, texts_reply, awaited),
+                results_to_app,
+                found_to_app,
+                texts_held_to_app,
+            ),
+            generation,
+            results,
+            found,
+            texts_held,
+            rows,
+            _reader: reader,
+        };
+        over_rows
+            .worker
+            .state
+            .apply(over_rows.update(), &mut PendingWork::default());
+        let batches = std::sync::Mutex::new(Vec::new());
+        CopiesToRead::EachSession {
+            copies: SearchTextsInMemory::default()
+                .keep_copies_of(&over_rows.rows)
+                .copies()
+                .to_vec(),
+            held: std::collections::HashMap::new(),
+        }
+        .read_in_batches(&|batch| batches.lock().unwrap().push(batch));
+        for batch in batches.into_inner().unwrap() {
+            over_rows
+                .worker
+                .state
+                .apply(WorkerInput::texts_read(batch), &mut PendingWork::default());
+        }
+        over_rows
+    }
+
+    /// An `UpdateData` command of the rows.
+    pub(super) fn update(&self) -> super::search_worker::WorkerInput {
+        super::search_worker::SearchCommand::UpdateData {
+            searchable: Arc::new(crate::search::precompute_search_text(&self.rows)),
+            conversations: Arc::new(self.rows.iter().cloned().map(Arc::new).collect()),
+        }
+        .into()
+    }
+
+    /// The work of a lexical search for `query` of the current generation.
+    pub(super) fn search(&mut self, query: &str) -> super::search_worker::PendingWork {
+        let mut pending = super::search_worker::PendingWork::default();
+        self.worker.state.apply(
+            super::search_worker::SearchCommand::Search {
+                query: query.to_owned(),
+                generation: self.generation.current(),
+                mode: super::ListSearchMode::Lexical,
+            }
+            .into(),
+            &mut pending,
+        );
+        pending
+    }
+}
+
+#[test]
+fn search_worker_applies_update_before_its_line_finds_end() {
+    use super::search_worker::{FoundLine, PendingWork};
+    use std::ops::ControlFlow;
+    let home = ClaudeHome::new();
+    home.write("a", 5, &["rename the granite seam", "survey the quarry"]);
+    home.write("b", 10, &["granite quarry", "the seam"]);
+    let (_cache, environment) = caching_environment(&home);
+    let mut over_rows = WorkerOverRows::new(cached_rows(&home, &environment));
+    over_rows.generation.advance();
+    let search = over_rows.search("granite quarry seam");
+    let waiting = std::cell::RefCell::new(Some(over_rows.update()));
+
+    let stopped_for = over_rows
+        .worker
+        .run(search, Local::now(), &|| waiting.borrow_mut().take());
+    let ControlFlow::Continue(Some(update)) = stopped_for else {
+        panic!("the finds stop for the waiting update");
+    };
+    let found_before_update = over_rows.found.try_iter().count();
+    let mut pending = PendingWork::default();
+    over_rows.worker.state.apply(update, &mut pending);
+    let _ = over_rows.worker.run(pending, Local::now(), &|| None);
+
+    let updates_applied = over_rows
+        .texts_held
+        .try_iter()
+        .map(|held| held.updates_applied)
+        .collect::<Vec<_>>();
+    let found_after_update = over_rows.found.try_iter().collect::<Vec<_>>();
+    assert_eq!(
+        (found_before_update, updates_applied),
+        (0, vec![2]),
+        "the waiting update is applied before a line is found"
+    );
+    assert!(
+        matches!(
+            found_after_update.as_slice(),
+            [
+                FoundLine::Line { .. },
+                FoundLine::Line { .. },
+                FoundLine::Ended { .. }
+            ]
+        ),
+        "the next run finds both rows' lines, then ends"
+    );
+}
+
 /// Holds the read of each of `copies`.
 fn finish_reads(texts: &mut SearchTextsInMemory, copies: &[CachedSession]) {
     for cached in copies {
@@ -265,6 +402,11 @@ fn reread_after_appended_write_call_finds_the_content_it_wrote() {
         &**whole_read(&appended, "a").joined(),
         "the reread holds the whole read's texts"
     );
+    assert_eq!(
+        viewer_texts(&held),
+        viewer_texts(&whole_read(&appended, "a")),
+        "the reread orders the texts as the viewer shows them, as a whole read does"
+    );
     assert!(
         held.joined().contains("quillwort grows in the marsh"),
         "the reread contains the written file's content: {}",
@@ -332,6 +474,16 @@ fn reread_after_appended_messages_keeps_held_texts_of_later_messages_and_outside
             .replace("altered outside", "noted outside")
             .as_str(),
         "the reread keeps the held texts of a later message and outside every message"
+    );
+    assert_eq!(
+        viewer_texts(&held),
+        viewer_texts(&whole)
+            .into_iter()
+            .map(|text| text
+                .replace("altered second", "second question")
+                .replace("altered outside", "noted outside"))
+            .collect::<Vec<_>>(),
+        "the reread orders the texts as the viewer shows them, as a whole read does"
     );
 }
 

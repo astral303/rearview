@@ -8,8 +8,8 @@ fn debug_search_reports_each_stage_and_evidence_row_count() {
     let home = tempfile::tempdir().expect("home");
     let project = config.path().join("projects").join("-tmp-debug-search");
     std::fs::create_dir_all(&project).expect("create project");
-    // Evidence covers a match the row's preview hides. A needle in the opening
-    // question is hidden: the default preview holds the last three messages.
+    // Each result gets the line containing the needle, whether or not its
+    // preview, the last three messages, shows the needle.
     write_session(&project, "first", "needle question", "answer");
     write_session(&project, "second", "needle question", "answer");
     write_session(&project, "visible", "question", "needle answer");
@@ -36,11 +36,13 @@ fn debug_search_reports_each_stage_and_evidence_row_count() {
             "perf stage=search-data ms=<n>",
             "perf stage=search ms=<n>",
             "perf stage=evidence ms=<n>",
-            "perf evidence rows=2",
+            "perf stage=lines-after-results ms=<n>",
+            "perf stage=first-result-counts ms=<n>",
+            "perf evidence rows=3",
             "perf total ms=<n>",
         ],
-        "one record per stage in the order they ran, then evidence for the two \
-         sessions whose preview hides the needle, then the total:\n{stderr}"
+        "one record per stage in the order they ran, then the three results with a \
+         line, then the total:\n{stderr}"
     );
 }
 

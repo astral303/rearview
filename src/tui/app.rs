@@ -31,22 +31,26 @@ mod actions_state;
 mod dialog_state;
 mod exact_literal;
 mod input_controller;
+mod list_lines;
 mod list_state;
 mod refresh_state;
 mod request_generation;
 mod search_state;
 mod search_worker;
 mod session_store;
+mod stop_counts;
 mod text_block_focus;
 mod types;
 mod view_state;
 mod viewer_render;
 mod viewer_search;
+pub use list_lines::{RowCounts, RowLine};
 #[allow(unused_imports)]
 use search_state::{SemanticSearchState, SessionIdQuery};
 #[allow(unused_imports)]
 use search_worker::{
-    SearchCommand, SearchCommands, SearchResponse, SearchWorker, TextsHeld, spawn_search_worker,
+    ResultLines, SearchCommand, SearchCommands, SearchResponse, SearchWorker, TextsHeld,
+    spawn_search_worker,
 };
 pub(crate) use session_store::RefreshFailure;
 #[allow(unused_imports)]
@@ -123,6 +127,8 @@ pub struct App {
     search_tx: SearchCommands,
     /// Channel to receive results from the background search worker
     search_rx: mpsc::Receiver<SearchResponse>,
+    /// The lines the search worker found after its results
+    search_lines_rx: mpsc::Receiver<search_worker::FoundLine>,
     /// The search worker's count of sessions without texts held, whenever it
     /// may have changed
     texts_held_rx: mpsc::Receiver<TextsHeld>,
@@ -152,6 +158,8 @@ pub struct App {
     semantic_search: SemanticSearchState,
     /// Cached lexical evidence produced outside the render path
     lexical_evidence: HashMap<usize, search::LexicalEvidence>,
+    /// The lines under the lexical results, and the selected one's counts
+    row_lines: list_lines::RowLines,
     /// The viewer's search thread, started by the first viewer search
     viewer_search: Option<viewer_search::ViewerSearchWorker>,
     /// The `viewer-render` thread, started by the first render request of
@@ -326,15 +334,21 @@ fn deleting_activity(count: usize) -> String {
 /// [`spinner_status`] for work running for `elapsed`, showing the whole
 /// seconds of `counted` in place of `elapsed`'s.
 fn spinner_status_counting(label: &str, elapsed: Duration, counted: Duration) -> Option<String> {
-    if elapsed < SPINNER_DELAY {
-        return None;
-    }
-    let frame = (elapsed.as_millis() / SPINNER_FRAME.as_millis()) as usize;
-    let glyph = SPINNER_GLYPHS[frame % SPINNER_GLYPHS.len()];
+    let glyph = spinner_glyph(elapsed)?;
     Some(match counted.as_secs() {
         0 => format!("{glyph} {label}"),
         seconds => format!("{glyph} {label} {seconds}s"),
     })
+}
+
+/// The spinner's glyph for work running for `elapsed`: none before
+/// `SPINNER_DELAY`, then the next glyph every `SPINNER_FRAME`.
+fn spinner_glyph(elapsed: Duration) -> Option<char> {
+    if elapsed < SPINNER_DELAY {
+        return None;
+    }
+    let frame = (elapsed.as_millis() / SPINNER_FRAME.as_millis()) as usize;
+    Some(SPINNER_GLYPHS[frame % SPINNER_GLYPHS.len()])
 }
 
 struct AppParts {
@@ -391,6 +405,7 @@ impl App {
             excluded_projects: parts.excluded_projects,
             search_tx: parts.search_worker.commands,
             search_rx: parts.search_worker.results,
+            search_lines_rx: parts.search_worker.lines,
             texts_held_rx: parts.search_worker.texts_held,
             texts_held: TextsHeld {
                 updates_applied: 0,
@@ -406,6 +421,7 @@ impl App {
             list_search_mode: parts.list_search_mode,
             semantic_search: parts.semantic_search,
             lexical_evidence: HashMap::new(),
+            row_lines: list_lines::RowLines::default(),
             viewer_search: None,
             viewer_render: None,
             session_id_query: None,

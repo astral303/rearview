@@ -193,6 +193,27 @@ pub fn claude_user_record(text: &str, time: DateTime<Local>) -> serde_json::Valu
     })
 }
 
+/// A Claude Code record at `time` in which the assistant calls the tool
+/// `name` with `input`, the call's id `id`.
+pub fn claude_call_record(
+    time: DateTime<Local>,
+    id: &str,
+    name: &str,
+    input: serde_json::Value,
+) -> serde_json::Value {
+    serde_json::json!({"type": "assistant", "timestamp": time.to_rfc3339(),
+        "message": {"role": "assistant", "content": [
+            {"type": "tool_use", "id": id, "name": name, "input": input}]}})
+}
+
+/// A Claude Code record at `time` with `content`, the result of the call
+/// `id`.
+pub fn claude_result_record(time: DateTime<Local>, id: &str, content: &str) -> serde_json::Value {
+    serde_json::json!({"type": "user", "timestamp": time.to_rfc3339(),
+        "message": {"role": "user", "content": [
+            {"type": "tool_result", "tool_use_id": id, "content": content}]}})
+}
+
 /// Claude Code user messages with `texts`, an hour apart from noon on
 /// 10 October.
 pub fn october_messages(texts: &[&str]) -> Vec<serde_json::Value> {

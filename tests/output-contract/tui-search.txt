@@ -3,22 +3,22 @@
 │ ❯ words: answer                                                                                                                 start with " for exact   1/6 │
 │──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────│
 │ ▌ CDX  · project                                                                                                                73 msgs · 3m · Aug 01, 06:03 │
-│ ▌ …odex question codex answer searchable tool ou…searchable closing answer [Notice] Conversat…ntil I stop it. TYPED_ANSWER_SENTINEL: then save…              │
+│ ▌ said    child answer searchable                                                                                                                     said 5 │
 │──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────│
 │ ▌ OMP  · omp-project · Updated OMP title                                                                                             28 msgs · Jan 01, 22:04 │
-│ ▌ Updated OMP title OMP root question OMP root answer OMP active question OMP active answer [/clear] Context cleared Is the build clean?…                    │
+│ ▌ said    OMP root answer                                                                                                                                    │
 │──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────│
 │ ▌ KIMI · kimi-project · kimi title                                                                                              34 msgs · 3m · Aug 06, 06:03 │
-│ ▌ kimi title active kimi question kimi answer searchable kimi tool output searchable steer follow-up question f…                                             │
+│ ▌ said    kimi child answer searchable                                                                                                                       │
 │──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────│
 │ ▌ GROK · grok-project · summary text                                                                                                 26 msgs · Dec 31, 19:00 │
-│ ▌ summary text active grok question grok answer searchable grok tool output searchable a.rs b.rs NUMBERED_REPLY_S…                                           │
+│ ▌ said    grok child answer searchable                                                                                                                       │
 │──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────│
 │ ▌ OC   · opencode-project · fixture generated title                                                                             26 msgs · 3m · Aug 12, 08:06 │
-│ ▌ …e release notes. Wrote file successfully. sub-agent task sub-agent answer read: /tmp/opencode-project/README.md SUBAGENT_THINKING_SENTINEL: r…            │
+│ ▌ said    sub-agent answer                                                                                                                                   │
 │──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────│
 │ ▌ Pi   · pi-v3 · Final Pi title                                                                                                22 msgs · 20m · Feb 29, 19:21 │
-│ ▌ Final Pi title active root question root answer Error: tool output searchable [Image: image/jpeg] bash output searc…                                       │
+│ ▌ said    root answer                                                                                                                                        │
 │──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────│
 │                                                                                                                                                              │
 │                                                                                                                                                              │
@@ -52,19 +52,19 @@
 │ ❯ words: tool output                                                                                                            start with " for exact   1/5 │
 │──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────│
 │ ▌ CDX  · project                                                                                                                73 msgs · 3m · Aug 01, 06:03 │
-│ ▌ …ion codex answer searchable tool output searchable function output searchable follow-up question shell output searchable wc: no such file…                │
+│ ▌ output  tool output searchable                                                                                                                    output 1 │
 │──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────│
 │ ▌ KIMI · kimi-project · kimi title                                                                                              34 msgs · 3m · Aug 06, 06:03 │
-│ ▌ …kimi answer searchable kimi tool output searchable steer follow-up q…ENTINEL: check the build. SHELL_OUTPUT_SENTINEL /mcp-config SLASH_ARG…               │
+│ ▌ output  kimi tool output searchable                                                                                                                        │
 │──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────│
 │ ▌ CC   · claude-every-record-fixture                                                                                           54 msgs · 34m · Sep 01, 06:34 │
-│ ▌ …ing the files first. TOOL_RESULT_SENTINEL plugi…MAND_SENTINEL SLASH_OUTPUT_SENTINEL: set model…ge; switched model. [Tool: Read] NUMBERED_REP…             │
+│ ▌ said    tool SubagentHandback input_keys=message                                                                                                           │
 │──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────│
 │ ▌ GROK · grok-project · summary text                                                                                                 26 msgs · Dec 31, 19:00 │
-│ ▌ summary text active grok question grok answer searchable grok tool output searchable a.rs b.rs NUMBERED_REPLY_SENTINEL: the command printe…                │
+│ ▌ read    grok tool output searchable                                                                                                                        │
 │──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────│
 │ ▌ Pi   · pi-v3 · Final Pi title                                                                                                22 msgs · 20m · Feb 29, 19:21 │
-│ ▌ …e active root question root answer Error: tool output searchable [Image: image/jpeg] bash output searchable Exit code: 1 [notice] visible cus…            │
+│ ▌ read    Error: tool output searchable                                                                                                                      │
 │──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────│
 │                                                                                                                                                              │
 │                                                                                                                                                              │
@@ -101,19 +101,19 @@
 │ ❯ exact: "answer searchable"                                                                                                                             1/4 │
 │──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────│
 │ ▌ KIMI · kimi-project · kimi title                                                                                              34 msgs · 3m · Aug 06, 06:03 │
-│ ▌ kimi title active kimi question kimi answer searchable kimi tool output searchable steer follow-up question final…                                         │
+│ ▌ said    kimi child answer searchable                                                                                                                said 2 │
 │ ▌                                                                                                                                                            │
 │──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────│
 │ ▌ CDX  · project                                                                                                                73 msgs · 3m · Aug 01, 06:03 │
-│ ▌ active codex question codex answer searchable tool output searchable function output searchable follow-up…                                                 │
+│ ▌ said    child answer searchable                                                                                                                            │
 │ ▌                                                                                                                                                            │
 │──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────│
 │ ▌ GROK · grok-project · summary text                                                                                                 26 msgs · Dec 31, 19:00 │
-│ ▌ summary text active grok question grok answer searchable grok tool output searchable a.rs b.rs NUMBERED_REPLY_SENTIN…                                      │
+│ ▌ said    grok child answer searchable                                                                                                                       │
 │ ▌                                                                                                                                                            │
 │──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────│
 │ ▌ OMP  · omp-project · Updated OMP title                                                                                             28 msgs · Jan 01, 22:04 │
-│ ▌ …s Wrote RELEASE.md OMP sub-agent task question OMP sub-agent answer searchable OMP private reasoning SUBAGENT_THINKING_SENTINEL: read the no…             │
+│ ▌ said    OMP sub-agent answer searchable                                                                                                                    │
 │ ▌                                                                                                                                                            │
 │──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────│
 │                                                                                                                                                              │
@@ -150,7 +150,7 @@
 │ ❯ words: SPLICED_SUBAGENT_SENTINEL                                                                                              start with " for exact   1/1 │
 │──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────│
 │ ▌ CC   · claude-every-record-fixture                                                                                           54 msgs · 34m · Sep 01, 06:34 │
-│ ▌ …INLINE_SUBAGENT_SENTINEL: the README describes the plugin. SPLICED_SUBAGENT_SENTINEL: the plugin starts from plugin.json. {"success":false,"mess…         │
+│ ▌ said    SPLICED_SUBAGENT_SENTINEL: the plugin starts from plugin.json.                                                                              said 1 │
 │──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────│
 │                                                                                                                                                              │
 │                                                                                                                                                              │
@@ -199,22 +199,22 @@
 │ ❯ words: SUBAGENT_THINKING_SENTINEL                                                                                             start with " for exact   1/6 │
 │──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────│
 │ ▌ CC   · claude-every-record-fixture                                                                                           54 msgs · 34m · Sep 01, 06:34 │
-│ ▌ …n starts LAUNCH_PROMPT_SENTINEL: check how the plugin starts SUBAGENT_THINKING_SENTINEL: read plugin.json first. tool SubagentHandback input_keys=m…      │
+│ ▌ said    SUBAGENT_THINKING_SENTINEL: read plugin.json first.                                                                                         said 1 │
 │──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────│
 │ ▌ KIMI · kimi-project · kimi title                                                                                              34 msgs · 3m · Aug 06, 06:03 │
-│ ▌ …md kimi child task question kimi child answer searchable SUBAGENT_THINKING_SENTINEL: read the notes first THINKING_VISIBLE kimi reasoning Bas…            │
+│ ▌ said    SUBAGENT_THINKING_SENTINEL: read the notes first                                                                                                   │
 │──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────│
 │ ▌ CDX  · project                                                                                                                73 msgs · 3m · Aug 01, 06:03 │
-│ ▌ …agent_message: new task from /root · text encrypted by Codex SUBAGENT_THINKING_SENTINEL: read the notes file first. ran wc -l README.md ran wc -l…        │
+│ ▌ said    SUBAGENT_THINKING_SENTINEL: read the notes file first.                                                                                             │
 │──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────│
 │ ▌ OMP  · omp-project · Updated OMP title                                                                                             28 msgs · Jan 01, 22:04 │
-│ ▌ …on OMP sub-agent answer searchable OMP private reasoning SUBAGENT_THINKING_SENTINEL: read the notes first read: notes.txt ran true bash: gi…              │
+│ ▌ said    SUBAGENT_THINKING_SENTINEL: read the notes first                                                                                                   │
 │──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────│
 │ ▌ OC   · opencode-project · fixture generated title                                                                             26 msgs · 3m · Aug 12, 08:06 │
-│ ▌ …k sub-agent answer read: /tmp/opencode-project/README.md SUBAGENT_THINKING_SENTINEL: read the notes first considering the fixture layout read…            │
+│ ▌ said    SUBAGENT_THINKING_SENTINEL: read the notes first                                                                                                   │
 │──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────│
 │ ▌ GROK · grok-project · summary text                                                                                                 26 msgs · Dec 31, 19:00 │
-│ ▌ …n created. the spawn prompt grok child answer searchable SUBAGENT_THINKING_SENTINEL: read the notes first GROK_THINKING_VISIBLE read_file: /t…            │
+│ ▌ said    SUBAGENT_THINKING_SENTINEL: read the notes first                                                                                                   │
 │──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────│
 │                                                                                                                                                              │
 │                                                                                                                                                              │

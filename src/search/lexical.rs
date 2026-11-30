@@ -252,14 +252,54 @@ pub fn search_with_texts<C: Borrow<Conversation> + Sync>(
     query: &str,
     now: DateTime<Local>,
 ) -> Vec<usize> {
-    search_with_surface(
+    search_list(conversations, searchable, texts, query, now)
+        .into_iter()
+        .map(|result| result.index)
+        .collect()
+}
+
+/// A result of the session list's search.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ListResult {
+    pub index: usize,
+    /// As [`ScoreDebug::line_origin`].
+    pub line_origin: Option<crate::search::SearchOrigin>,
+    /// As [`ScoreDebug::texts_contain_term`].
+    pub texts_contain_term: bool,
+}
+
+impl ListResult {
+    /// The result of the session at `index`, scored `score`.
+    pub fn new(index: usize, score: &ScoreDebug) -> Self {
+        Self {
+            index,
+            line_origin: score.line_origin(),
+            texts_contain_term: score.texts_contain_term(),
+        }
+    }
+}
+
+/// [`search_with_texts`], each result with the origin of its line bonus.
+pub fn search_list<C: Borrow<Conversation> + Sync>(
+    conversations: &[C],
+    searchable: &[SearchableConversation],
+    texts: &SearchTextsInMemory,
+    query: &str,
+    now: DateTime<Local>,
+) -> Vec<ListResult> {
+    debug_search_with_surface(
         conversations,
         searchable,
         query,
         now,
         SearchSurface::List(texts),
+        |_| true,
     )
     .expect("the session list's search reads memory alone")
+    .results
+    .into_iter()
+    .map(|(index, score)| ListResult::new(index, &score))
+    .collect()
 }
 
 #[cfg(test)]
@@ -444,22 +484,6 @@ impl<'w> SearchSurface<'w> {
             _ => conversation.timestamp,
         }
     }
-}
-
-fn search_with_surface<C: Borrow<Conversation> + Sync>(
-    conversations: &[C],
-    searchable: &[SearchableConversation],
-    query: &str,
-    now: DateTime<Local>,
-    surface: SearchSurface<'_>,
-) -> Result<Vec<usize>> {
-    Ok(
-        debug_search_with_surface(conversations, searchable, query, now, surface, |_| true)?
-            .results
-            .into_iter()
-            .map(|(index, _)| index)
-            .collect(),
-    )
 }
 
 pub struct LexicalDebugSearch {
@@ -812,6 +836,26 @@ pub struct ScoreDebug {
     pub fields: Vec<FieldDebug>,
 }
 
+impl ScoreDebug {
+    /// The origin of the line earning the body's line bonus: the first
+    /// origin, by precedence, of a text with a line containing every term.
+    /// `None` without such a line. A line's bonus is positive.
+    pub fn line_origin(&self) -> Option<crate::search::SearchOrigin> {
+        self.fields
+            .iter()
+            .flat_map(|field| &field.origins)
+            .find(|origin| origin.line_bonus > 0.0)
+            .map(|origin| origin.origin)
+    }
+
+    /// True when the session's texts, its title and summary aside, contain
+    /// a term: false for a session matching in its title, summary or
+    /// project alone.
+    pub fn texts_contain_term(&self) -> bool {
+        self.fields.iter().any(|field| field.texts_contain_term)
+    }
+}
+
 pub struct FieldDebug {
     pub name: &'static str,
     pub weight: f64,
@@ -828,6 +872,9 @@ pub struct FieldDebug {
     /// [`SearchOrigin::ALL`] order; empty for any other field, and for the
     /// body of a row outside the cache.
     pub origins: Vec<OriginDebug>,
+    /// True when the session's texts, its title and summary aside, contain
+    /// a term; false for any other field.
+    pub texts_contain_term: bool,
 }
 
 /// A body's score from the texts of one origin: its term and adjacency
@@ -931,6 +978,7 @@ fn score_impl(
         let weighted_adj = weight * PAIR_SCORE * adj_count as f64;
         base_score += weighted_adj;
 
+        let texts_contain_term = name == "body" && field_tf_score > 0.0;
         field_debugs.push(FieldDebug {
             name,
             weight,
@@ -939,6 +987,7 @@ fn score_impl(
             line_bonus: 0.0,
             word_details,
             origins: Vec::new(),
+            texts_contain_term,
         });
     }
 

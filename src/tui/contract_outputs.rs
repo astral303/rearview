@@ -127,11 +127,12 @@ fn searched_frame(app: &mut App, query: &str) -> String {
 }
 
 /// Waits for the search worker to answer the latest query over every
-/// session's texts.
+/// session's texts, and for the selected result's counts.
 fn settle_search(app: &mut App) {
     let started = Instant::now();
     loop {
         app.receive_search_results();
+        app.update_selected_counts();
         if !app.has_search_work_in_flight() && !app.is_reading_search_texts() {
             return;
         }

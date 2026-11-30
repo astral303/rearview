@@ -326,6 +326,115 @@ fn viewer_search_covers_each_agents_texts_list_search_reads() {
     assert!(texts > 0, "the fixtures contain search texts");
 }
 
+/// Queries over `texts`: the TUI search output contract's, each text's
+/// first word of four letters or more, and pairs of the first words of two
+/// texts, which a line of one text rarely contains both of.
+fn queries_over(texts: &super::viewer::StopTexts) -> Vec<String> {
+    let contract_queries = [
+        "answer",
+        "tool output",
+        "\"answer searchable\"",
+        "SPLICED_SUBAGENT_SENTINEL",
+        "SUBAGENT_THINKING_SENTINEL",
+    ];
+    let mut words: Vec<String> = Vec::new();
+    for text in texts.texts() {
+        let word = text
+            .text
+            .split(|ch: char| !ch.is_ascii_alphabetic())
+            .find(|word| word.len() >= 4);
+        if let Some(word) = word.map(str::to_lowercase)
+            && !words.contains(&word)
+        {
+            words.push(word);
+        }
+    }
+    let pairs = words
+        .windows(2)
+        .map(|pair| pair.join(" "))
+        .collect::<Vec<_>>();
+    contract_queries
+        .map(str::to_owned)
+        .into_iter()
+        .chain(words)
+        .chain(pairs)
+        .collect()
+}
+
+#[test]
+fn each_agents_list_line_is_viewers_first_stop_and_counts_sum_to_its_stops() {
+    use crate::search::lexical::stops::StopQuery;
+    use crate::search::list_line::{every_term_lines, most_terms_line, stop_counts};
+    let now = TestClock::default().wall().with_timezone(&chrono::Local);
+    let mut gaps = Vec::new();
+    let mut compared = 0;
+    for session in every_record_sessions() {
+        let row = cache_every_record_session(&session);
+        let conversation = current_copy(parse_conversation_file_interactively(
+            &InteractiveCache::at(test_cache_base()),
+            address_of(&row),
+            &row.publication,
+        ))
+        .conversation;
+        let viewer = super::viewer::StopTexts::of(&conversation);
+        let rows = [row];
+        let searchable = crate::search::precompute_search_text(&rows);
+        let in_memory = crate::search::SearchTextsInMemory::read(&rows);
+        let held = in_memory
+            .shared(&rows[0])
+            .expect("the cache holds the session");
+        for query in queries_over(&viewer) {
+            let stop_query = StopQuery::parse(&query);
+            let results = crate::search::search_list(&rows, &searchable, &in_memory, &query, now);
+            if results.is_empty() {
+                continue;
+            }
+            let line = every_term_lines(&rows, &in_memory, &results, &stop_query)
+                .remove(&0)
+                .or_else(|| {
+                    most_terms_line(held, &stop_query, &|| true)
+                        .expect("a search that keeps going ends")
+                });
+            let stops = stop_query
+                .finder()
+                .session_stops(viewer.origins_and_texts(), &|| true)
+                .expect("a search that keeps going ends");
+            let first = stops.first_by_precedence().map(|index| {
+                let stop = &stops.stops[index];
+                (
+                    stop.origin,
+                    viewer.texts()[stop.text].text[stop.line.clone()].to_owned(),
+                )
+            });
+            let listed = line.map(|line| (line.origin(), line.text().to_owned()));
+            let counts = stop_counts(held, &stop_query, &|| true)
+                .expect("a count that keeps going ends")
+                .iter()
+                .sum::<usize>();
+            let waits_for_line = results[0].texts_contain_term;
+            compared += 1;
+            if listed != first || counts != stops.stops.len() || waits_for_line != first.is_some() {
+                gaps.push(format!(
+                    "{:?} {query:?}: the list's line {listed:?}, the viewer's first stop \
+                     {first:?}; the counts sum to {counts}, the viewer has {} stops; the \
+                     row waits for a line: {waits_for_line}",
+                    rows[0].source,
+                    stops.stops.len()
+                ));
+            }
+        }
+    }
+
+    assert!(compared > 0, "the fixtures' queries find their sessions");
+    assert!(
+        gaps.is_empty(),
+        "the list's line and its origin are the viewer's first stop, the selected result's \
+         counts sum to the viewer's stops, and the row waits for a line when the viewer has \
+         a stop:\n{}",
+        gaps.join("\n")
+    );
+}
+
 #[test]
 fn each_agents_calls_show_their_summary_row_and_no_output_shows_them_as_raw_json() {
     let gaps: Vec<String> = every_record_sessions().iter().flat_map(call_gaps).collect();

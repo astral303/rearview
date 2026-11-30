@@ -93,6 +93,7 @@ impl App {
         self.dispatched_query = None;
         self.shown_results_settled = false;
         self.lexical_evidence.clear();
+        self.clear_list_lines();
         self.semantic_search.pending_generation = None;
         self.semantic_search.pending_status = None;
         self.semantic_search.prewarm_generation = None;
@@ -396,6 +397,10 @@ impl App {
                     continue;
                 }
                 self.lexical_evidence = response.evidence;
+                self.show_list_lines(
+                    self.dispatched_query.clone().unwrap_or_default(),
+                    response.lines,
+                );
                 if response.mode == ListSearchMode::Semantic {
                     self.semantic_search.clear_results();
                 }
@@ -408,6 +413,7 @@ impl App {
                 applied = true;
             }
         }
+        applied |= self.receive_found_lines();
         if let Some(rx) = self.semantic_search.worker_rx.take() {
             let active_generation = self.search_generation.current();
             while let Ok(message) = rx.try_recv() {
@@ -488,6 +494,7 @@ impl App {
             exact_literal_results(&self.conversations, &response.evidence, &filtered, &parsed);
         self.semantic_search.without_turns = None;
         self.lexical_evidence = response.evidence;
+        self.clear_list_lines();
         self.shown_results_query = self.dispatched_query.clone();
         self.shown_results_settled = true;
         self.apply_filtered(filtered);
@@ -495,6 +502,7 @@ impl App {
 
     pub fn has_search_work_in_flight(&self) -> bool {
         self.search_started_at.is_some()
+            || self.is_finding_list_lines()
             || self.semantic_search.pending_generation.is_some()
             || self.semantic_search.prewarm_generation.is_some()
     }
@@ -726,6 +734,7 @@ impl App {
             now,
         );
         let filtered = self.filter_indices(filtered);
+        self.clear_list_lines();
         self.shown_results_query = None;
         self.shown_results_settled = true;
         self.apply_filtered(filtered);

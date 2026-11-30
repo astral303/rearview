@@ -746,6 +746,7 @@ fn pending_open_opens_requested_session_after_list_reorders() {
         generation: app.search_generation(),
         mode: ListSearchMode::Lexical,
         evidence: std::collections::HashMap::new(),
+        lines: ResultLines::default(),
         is_exact_literal: false,
     })
     .unwrap();

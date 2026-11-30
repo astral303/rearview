@@ -325,6 +325,7 @@ impl Runtime {
         self.app
             .receive_view_render(frame_state.viewport_height, Duration::ZERO);
         self.app.receive_search_results();
+        self.app.update_selected_counts();
         self.app.send_due_view_search();
         self.app
             .receive_view_search_results(frame_state.viewport_height, Duration::ZERO);

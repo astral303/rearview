@@ -499,16 +499,35 @@ fn run_with(
             })
         })?;
         let results = debug_search.results;
-        let result_indices = results.iter().map(|(index, _)| *index).collect::<Vec<_>>();
-        let evidence = perf.time("evidence", || {
-            search::build_session_list_evidence(
+        let list_results = results
+            .iter()
+            .map(|(index, score)| search::ListResult::new(*index, score))
+            .collect::<Vec<_>>();
+        let shown = perf.time("evidence", || {
+            search::list_line::lines_and_evidence(
                 &conversations,
                 &texts,
-                &result_indices,
-                &debug_search.parsed,
+                &list_results,
+                query,
             )
         });
-        let perf_records = perf.records(evidence.len());
+        // The search worker finds these lines after the results show, and
+        // the counts' thread counts the selected result's stops.
+        let stop_query = search::lexical::stops::StopQuery::parse(query);
+        perf.time("lines-after-results", || {
+            for (_, held) in &shown.lines_to_find {
+                let _ = search::list_line::most_terms_line(held, &stop_query, &|| true);
+            }
+        });
+        perf.time("first-result-counts", || {
+            let first = list_results
+                .first()
+                .and_then(|first| texts.get(&conversations[first.index]));
+            if let Some(held) = first {
+                let _ = search::list_line::stop_counts(held, &stop_query, &|| true);
+            }
+        });
+        let perf_records = perf.records(shown.lines.len() + shown.evidence.len());
 
         eprintln!("intent: {:?}", debug_search.parsed.unquoted());
         if debug_search.parsed.literals().is_empty() {

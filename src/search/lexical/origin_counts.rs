@@ -19,6 +19,10 @@ pub(super) struct OriginCounts {
     /// line containing every query term: the session's line bonus is
     /// weighted by it.
     pub(super) best_line_origin: Option<SearchOrigin>,
+    /// True when the session's texts contain a term, counted before its
+    /// title and summary count as said texts: false for a session matching
+    /// in its title, summary or project alone.
+    pub(super) texts_contain_term: bool,
 }
 
 impl OriginCounts {
@@ -29,7 +33,15 @@ impl OriginCounts {
             by_origin: std::array::from_fn(|_| matcher.counts()),
             has_text: false,
             best_line_origin: None,
+            texts_contain_term: false,
         }
+    }
+
+    /// True when the texts counted contain a term.
+    pub(super) fn contains_a_term(&self) -> bool {
+        self.by_origin
+            .iter()
+            .any(|counts| counts.distinct_terms() > 0)
     }
 
     /// True when a line of a text of `origin` would raise the session's

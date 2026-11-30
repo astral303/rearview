@@ -182,14 +182,33 @@ fn truncate_start(text: &str, max_width: usize) -> String {
     format!("…{}", chars.into_iter().collect::<String>())
 }
 
+/// `text` truncated to `max_width` around `ranges`, its terms' byte ranges
+/// in order: the context around each, joined by "…".
+pub(crate) fn truncate_around_ranges(
+    text: &str,
+    ranges: Vec<(usize, usize)>,
+    max_width: usize,
+) -> String {
+    let first = ranges.first().copied();
+    build_match_segments_with_ranges(text, ranges, max_width, || match first {
+        Some(range) => truncate_around_range(text, range, max_width),
+        None => simple_truncate(text, max_width),
+    })
+}
+
 fn truncate_around_match(text: &str, query: &str, max_width: usize) -> String {
+    let ranges = find_normalized_match_ranges(text, query);
+    match ranges.first().copied() {
+        Some(range) => truncate_around_range(text, range, max_width),
+        None => simple_truncate(text, max_width),
+    }
+}
+
+/// `text` truncated to `max_width` around the bytes `start..end`.
+fn truncate_around_range(text: &str, (start, end): (usize, usize), max_width: usize) -> String {
     if max_width == 0 {
         return String::new();
     }
-    let ranges = find_normalized_match_ranges(text, query);
-    let Some((start, end)) = ranges.first().copied() else {
-        return simple_truncate(text, max_width);
-    };
     let matched = &text[start..end];
     let matched_width = UnicodeWidthStr::width(matched);
     if matched_width >= max_width {
