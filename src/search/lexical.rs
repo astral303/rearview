@@ -21,6 +21,7 @@ mod origin_counts;
 #[cfg(test)]
 mod origin_tests;
 mod raw;
+pub(crate) mod stops;
 mod streamed;
 #[cfg(test)]
 pub(crate) use streamed::hit_messages_of_texts;
@@ -651,23 +652,7 @@ impl CountedTerms {
     /// literal. In exact mode also each literal of the phrase not already
     /// among them.
     fn of(parsed: &ParsedQuery, surface: SearchSurface<'_>) -> Self {
-        let mut terms = if parsed.is_quoted_only() {
-            Self {
-                words: String::new(),
-                literals: parsed.literals().to_vec(),
-            }
-        } else {
-            let intent = parsed.lexical_text().trim();
-            Self {
-                words: normalized_query_words(intent),
-                literals: parsed
-                    .literals()
-                    .iter()
-                    .cloned()
-                    .chain(identifier_literals(intent))
-                    .collect(),
-            }
-        };
+        let mut terms = Self::of_query(parsed);
         if let SearchSurface::Agent {
             retrieval: RetrievalTerms::Phrase(phrase),
             ..
@@ -680,6 +665,26 @@ impl CountedTerms {
             }
         }
         terms
+    }
+
+    /// The terms of `parsed` on the session list's surface.
+    fn of_query(parsed: &ParsedQuery) -> Self {
+        if parsed.is_quoted_only() {
+            return Self {
+                words: String::new(),
+                literals: parsed.literals().to_vec(),
+            };
+        }
+        let intent = parsed.lexical_text().trim();
+        Self {
+            words: normalized_query_words(intent),
+            literals: parsed
+                .literals()
+                .iter()
+                .cloned()
+                .chain(identifier_literals(intent))
+                .collect(),
+        }
     }
 
     fn words(&self) -> Vec<&str> {
