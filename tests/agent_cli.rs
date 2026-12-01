@@ -2084,6 +2084,283 @@ fn session_id_hit_keeps_what_handle_hit_keeps_across_conversations() {
     assert_ne!(reads[0], without_hit);
 }
 
+/// Writes a Claude session dated today, recorded in `cwd`, under `config`:
+/// the question `question`, its answer, then `records`, such as a summary or
+/// a custom title.
+fn write_session_recorded_in(
+    config: &Path,
+    cwd: &str,
+    uuid: &str,
+    question: &str,
+    records: &[serde_json::Value],
+) {
+    let folder = config.join("projects").join(cwd.replace('/', "-"));
+    std::fs::create_dir_all(&folder).expect("create project");
+    let path = folder.join(format!("{uuid}.jsonl"));
+    let today = chrono::Local::now().format("%Y-%m-%d").to_string();
+    write_transcript_recorded_in(&path, cwd, question, &today);
+    let mut text = std::fs::read_to_string(&path).expect("read transcript");
+    for record in records {
+        text.push_str(&format!("{record}\n"));
+    }
+    std::fs::write(&path, text).expect("append records");
+    set_modified(&path, &today);
+}
+
+/// The session IDs the session list ranks for `query`, best first, as
+/// `--debug-search` prints them on stderr.
+fn list_order(config: &Path, query: &str) -> Vec<String> {
+    let output = run(config, &["--debug-search", query]);
+    // Fails the test, with the diagnostic, when the search failed.
+    stdout_of(&output);
+    String::from_utf8_lossy(&output.stderr)
+        .lines()
+        .filter(|line| line.starts_with('#'))
+        .map(|line| {
+            line.split(" | ")
+                .nth(2)
+                .unwrap_or_else(|| panic!("a result names its session: {line}"))
+                .to_owned()
+        })
+        .collect()
+}
+
+/// A `conversation` record of `agent search`'s output.
+struct ConversationRecord<'a> {
+    /// The session ID, `uuid=`.
+    uuid: String,
+    record: &'a str,
+    /// The line after the record: a hit, or the recipe of a session listed
+    /// without hits.
+    next: &'a str,
+}
+
+/// The `conversation` records of `agent search`'s output, in order.
+fn conversation_records(output: &str) -> Vec<ConversationRecord<'_>> {
+    let lines = output.lines().collect::<Vec<_>>();
+    lines
+        .iter()
+        .enumerate()
+        .filter(|(_, line)| line.starts_with("conversation rank="))
+        .map(|(index, line)| ConversationRecord {
+            uuid: line
+                .split_whitespace()
+                .find_map(|field| field.strip_prefix("uuid="))
+                .unwrap_or_else(|| panic!("a conversation record names its session: {line}"))
+                .to_owned(),
+            record: line,
+            next: lines.get(index + 1).copied().unwrap_or_default(),
+        })
+        .collect()
+}
+
+/// The record of session `uuid` among `records`.
+#[track_caller]
+fn record_of<'a>(
+    records: &'a [ConversationRecord<'a>],
+    uuid: &str,
+    output: &str,
+) -> &'a ConversationRecord<'a> {
+    records
+        .iter()
+        .find(|listed| listed.uuid == uuid)
+        .unwrap_or_else(|| panic!("session {uuid} is listed:\n{output}"))
+}
+
+const SUMMARY_MATCH_SESSION: &str = "11111111-1111-4111-9111-111111111111";
+const TITLE_MATCH_SESSION: &str = "22222222-2222-4222-9222-222222222222";
+const PROJECT_MATCH_SESSION: &str = "33333333-3333-4333-9333-333333333333";
+const MESSAGE_AND_TITLE_MATCH_SESSION: &str = "44444444-4444-4444-9444-444444444444";
+
+#[test]
+fn search_lists_session_matched_in_title_summary_or_project_at_its_rank() {
+    let config = tempfile::tempdir().expect("config");
+    write_session_recorded_in(
+        config.path(),
+        "/tmp/agent-phase3-tests",
+        SUMMARY_MATCH_SESSION,
+        "please check the parser build",
+        &[serde_json::json!({"type": "summary", "summary": "Zebracorn migration plan"})],
+    );
+    write_session_recorded_in(
+        config.path(),
+        "/tmp/agent-phase3-tests",
+        TITLE_MATCH_SESSION,
+        "please check the lexer",
+        &[serde_json::json!({
+            "type": "custom-title",
+            "customTitle": "Zebracorn rollout",
+            "sessionId": TITLE_MATCH_SESSION,
+        })],
+    );
+    write_session_recorded_in(
+        config.path(),
+        "/tmp/zebracorn-service",
+        PROJECT_MATCH_SESSION,
+        "please check the loader",
+        &[],
+    );
+    write_session_recorded_in(
+        config.path(),
+        "/tmp/agent-phase3-tests",
+        MESSAGE_AND_TITLE_MATCH_SESSION,
+        "the zebracorn importer fails",
+        &[serde_json::json!({
+            "type": "custom-title",
+            "customTitle": "Zebracorn importer",
+            "sessionId": MESSAGE_AND_TITLE_MATCH_SESSION,
+        })],
+    );
+
+    for (mode, query) in [("--lexical", "zebracorn"), ("--exact", "\"zebracorn\"")] {
+        let output = stdout_of(&run(config.path(), &["agent", "search", mode, query]));
+        let records = conversation_records(&output);
+
+        assert_eq!(
+            records
+                .iter()
+                .map(|listed| listed.uuid.clone())
+                .collect::<Vec<_>>(),
+            list_order(config.path(), query),
+            "agent search {mode} lists the sessions in the session list's order:\n{output}"
+        );
+        for (uuid, field, question) in [
+            (
+                SUMMARY_MATCH_SESSION,
+                "summary",
+                "please check the parser build",
+            ),
+            (TITLE_MATCH_SESSION, "title", "please check the lexer"),
+            (PROJECT_MATCH_SESSION, "project", "please check the loader"),
+        ] {
+            let listed = record_of(&records, uuid, &output);
+            assert_shows(
+                listed.record,
+                &format!(" hits=0 total=0 matched-in={field} : "),
+            );
+            assert_eq!(
+                listed.next,
+                format!(
+                    "read ref={}:m1..m2 tools=false tool-results=false thinking=false subagents=false",
+                    first_ref(listed.record)
+                ),
+                "the recipe reads the session's first message and the one after it"
+            );
+            let range = listed
+                .next
+                .split_whitespace()
+                .find_map(|field| field.strip_prefix("ref="))
+                .expect("the recipe names its range");
+            assert_shows(
+                &stdout_of(&run(config.path(), &["agent", "read", range])),
+                question,
+            );
+        }
+        let listed = record_of(&records, MESSAGE_AND_TITLE_MATCH_SESSION, &output);
+        assert_hides(listed.record, "matched-in=");
+        assert!(
+            listed.next.starts_with("hit ")
+                && listed.next.ends_with("| the zebracorn importer fails"),
+            "the session matched in a message prints its hit on that message's line:\n{output}"
+        );
+    }
+
+    let with_tool_results = stdout_of(&run(
+        config.path(),
+        &[
+            "agent",
+            "search",
+            "--lexical",
+            "zebracorn",
+            "--tool-results",
+        ],
+    ));
+    let records = conversation_records(&with_tool_results);
+    assert!(
+        record_of(&records, SUMMARY_MATCH_SESSION, &with_tool_results)
+            .next
+            .contains(" tool-results=true "),
+        "--tool-results sets tool-results=true in the recipe of a session listed without \
+         hits:\n{with_tool_results}"
+    );
+}
+
+#[test]
+fn search_lists_session_matched_in_cjk_title() {
+    let config = tempfile::tempdir().expect("config");
+    write_session_recorded_in(
+        config.path(),
+        "/tmp/agent-phase3-tests",
+        TITLE_MATCH_SESSION,
+        "please check the lexer",
+        &[serde_json::json!({
+            "type": "custom-title",
+            "customTitle": "数据迁移计划",
+            "sessionId": TITLE_MATCH_SESSION,
+        })],
+    );
+    assert_eq!(
+        list_order(config.path(), "计划"),
+        [TITLE_MATCH_SESSION],
+        "the list ranks the session for a term inside its title"
+    );
+
+    let output = stdout_of(&run(
+        config.path(),
+        &["agent", "search", "--lexical", "计划"],
+    ));
+    let records = conversation_records(&output);
+
+    assert_eq!(
+        records.len(),
+        1,
+        "agent search lists the one session:\n{output}"
+    );
+    assert_shows(records[0].record, " hits=0 total=0 matched-in=title : ");
+}
+
+#[test]
+fn top_one_lists_session_matched_in_summary_when_it_ranks_first() {
+    let config = tempfile::tempdir().expect("config");
+    write_session_recorded_in(
+        config.path(),
+        "/tmp/agent-phase3-tests",
+        SUMMARY_MATCH_SESSION,
+        "please check the parser build",
+        &[serde_json::json!({"type": "summary", "summary": "Zebracorn migration plan"})],
+    );
+    write_session_recorded_in(
+        config.path(),
+        "/tmp/agent-phase3-tests",
+        MESSAGE_AND_TITLE_MATCH_SESSION,
+        "the zebracorn importer fails",
+        &[],
+    );
+    assert_eq!(
+        list_order(config.path(), "zebracorn")
+            .first()
+            .map(String::as_str),
+        Some(SUMMARY_MATCH_SESSION),
+        "the summary ranks the session first"
+    );
+
+    let output = stdout_of(&run(
+        config.path(),
+        &["agent", "search", "--lexical", "zebracorn", "--top", "1"],
+    ));
+    let records = conversation_records(&output);
+
+    assert_eq!(
+        records
+            .iter()
+            .map(|listed| listed.uuid.as_str())
+            .collect::<Vec<_>>(),
+        [SUMMARY_MATCH_SESSION],
+        "--top 1 lists the first-ranked session alone:\n{output}"
+    );
+    assert_shows(records[0].record, " hits=0 total=0 matched-in=summary : ");
+}
+
 #[test]
 fn quoted_text_across_records_of_split_reply_doesnt_match() {
     let config = tempfile::tempdir().expect("config");

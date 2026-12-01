@@ -401,12 +401,9 @@ pub(super) fn score(
     }
     for (index, word) in words.iter().enumerate() {
         if body.prefixes[index] == 0
-            && !(include_project && count_prefix_matches(project, word, 1) > 0)
+            && !(include_project && WordMatch::WordStart.finds(project, word))
         {
-            if words.iter().any(|word| {
-                word.chars()
-                    .any(|ch| ('\u{4E00}'..='\u{9FFF}').contains(&ch))
-            }) {
+            if WordMatch::of(words) == WordMatch::Anywhere {
                 let fresh = freshness_bonus(time, now);
                 return Some(ScoreDebug {
                     total: words.len() as f64 * 0.5 + fresh,

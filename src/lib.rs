@@ -2829,6 +2829,7 @@ mod agent_command_tests {
             &search_request(SearchMode::Hybrid),
             lexical_search(SearchMode::Lexical),
             &[resolved.reference.canonical()],
+            &[],
             &ranked,
             &inputs,
         ));

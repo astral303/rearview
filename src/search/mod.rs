@@ -17,7 +17,7 @@ pub mod test_fixtures;
 pub use crate::text_match::{is_word_separator, normalize_for_search};
 pub use evidence::{LexicalEvidence, build_session_list_evidence};
 pub use lexical::{
-    AgentRanking, ListResult, RankedSession, RetrievalTerms, SearchTextsInMemory,
+    AgentRanking, ListResult, MatchedFields, RankedSession, RetrievalTerms, SearchTextsInMemory,
     SearchableConversation, SessionHitMessages, SessionSearchTexts, is_uuid,
     precompute_agent_search_text, precompute_search_text, search_list, search_with_texts,
     searchable_conversation, session_id_for_lookup, session_id_matches, try_agent_search,

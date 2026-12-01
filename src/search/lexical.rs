@@ -331,6 +331,37 @@ pub fn agent_search(
 pub struct RankedSession {
     pub index: usize,
     pub score: f64,
+    /// Which of the session's title, summary and project contain a term.
+    pub matched_fields: MatchedFields,
+}
+
+/// The session's title, summary and project, the fields the ranking scores
+/// beside its texts, each true when it contains a term of the query.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct MatchedFields {
+    pub title: bool,
+    pub summary: bool,
+    pub project: bool,
+}
+
+impl MatchedFields {
+    /// True when none of the fields contains a term.
+    pub fn is_empty(self) -> bool {
+        self == Self::default()
+    }
+
+    /// The names of the fields containing a term, in the order the ranking
+    /// scores them.
+    pub fn names(self) -> Vec<&'static str> {
+        [
+            (self.title, "title"),
+            (self.summary, "summary"),
+            (self.project, "project"),
+        ]
+        .into_iter()
+        .filter_map(|(matched, name)| matched.then_some(name))
+        .collect()
+    }
 }
 
 /// `agent search`'s ranking of the conversations a scope keeps.
@@ -425,6 +456,8 @@ pub fn try_agent_search(
             .map(|(index, score)| RankedSession {
                 index,
                 score: score.total,
+                matched_fields: terms
+                    .matched_fields(&texts.searchable[index], &conversations[index]),
             })
             .collect(),
         hit_messages: searched.hit_messages,
@@ -729,6 +762,29 @@ impl CountedTerms {
     fn words(&self) -> Vec<&str> {
         self.words.split_whitespace().collect()
     }
+
+    /// The fields of `row`, searched as `searchable`, containing a term: a
+    /// word where the ranking's [`WordMatch`] for the query finds it, or a
+    /// literal. A literal names its field although the field's score
+    /// doesn't count literals.
+    fn matched_fields(
+        &self,
+        searchable: &SearchableConversation,
+        row: &Conversation,
+    ) -> MatchedFields {
+        let words = self.words();
+        let word_match = WordMatch::of(&words);
+        let contains_term = |normalized: &str, field: Option<&str>| {
+            words.iter().any(|word| word_match.finds(normalized, word))
+                || field
+                    .is_some_and(|field| self.literals.iter().any(|literal| literal.matches(field)))
+        };
+        MatchedFields {
+            title: contains_term(&searchable.title_lower, row.custom_title.as_deref()),
+            summary: contains_term(&searchable.summary_lower, row.summary.as_deref()),
+            project: contains_term(&searchable.project_lower, row.project_name.as_deref()),
+        }
+    }
 }
 
 /// The results for `terms`, and on `agent search`'s surface, the hit
@@ -938,12 +994,8 @@ fn score_impl(
     // Stage 1: Prefix matching on combined text (AND logic).
     // If any word has 0 prefix matches in text_lower, reject.
     for &qw in query_words {
-        if count_prefix_matches(&s.text_lower, qw, 1) == 0 {
-            // CJK fallback: substring matching is acceptable for CJK text
-            let has_cjk = query_words
-                .iter()
-                .any(|w| w.chars().any(|c| ('\u{4E00}'..='\u{9FFF}').contains(&c)));
-            if has_cjk {
+        if !WordMatch::WordStart.finds(&s.text_lower, qw) {
+            if WordMatch::of(query_words) == WordMatch::Anywhere {
                 let fresh = freshness_bonus(timestamp, now);
                 let flat = (query_words.len() as f64) * 0.5;
                 return Some(ScoreDebug {
@@ -1037,6 +1089,35 @@ fn is_word_start(text: &str, pos: usize) -> bool {
             .chars()
             .next_back()
             .is_some_and(|c| !c.is_alphanumeric())
+}
+
+/// Where a query word matches a text for the ranking.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum WordMatch {
+    /// Where a word of the text starts.
+    WordStart,
+    /// Anywhere: a query with a CJK word matches each word as a substring
+    /// when one doesn't start a word.
+    Anywhere,
+}
+
+impl WordMatch {
+    /// The widest match the ranking accepts for `words`.
+    pub(super) fn of(words: &[&str]) -> Self {
+        if words.iter().any(|word| {
+            word.chars()
+                .any(|ch| ('\u{4E00}'..='\u{9FFF}').contains(&ch))
+        }) {
+            Self::Anywhere
+        } else {
+            Self::WordStart
+        }
+    }
+
+    /// True when `text` contains `word` where this match accepts it.
+    pub(super) fn finds(self, text: &str, word: &str) -> bool {
+        count_prefix_matches(text, word, 1) > 0 || (self == Self::Anywhere && text.contains(word))
+    }
 }
 
 /// Count prefix matches of `word` in `text`, up to `max_count`.

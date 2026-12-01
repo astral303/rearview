@@ -508,6 +508,21 @@ impl HitPlaces {
             thread_length: self.lengths.get(&thread).copied().unwrap_or(0),
         })
     }
+
+    /// The addresses a hit on the session's first message has, for a
+    /// recipe reading the session from its start. `None` when the session's
+    /// own thread doesn't have any messages.
+    pub fn first_message_addresses(&self) -> Option<HitAddresses> {
+        let thread_length = self
+            .lengths
+            .get(&Thread::Parent)
+            .copied()
+            .filter(|&length| length > 0)?;
+        Some(HitAddresses {
+            hit: ThreadRange::one(Thread::Parent, 1),
+            thread_length,
+        })
+    }
 }
 
 #[cfg(test)]
