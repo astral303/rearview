@@ -6,7 +6,6 @@ description = "Browse and search Claude Code, Codex, OpenCode, Kimi Code, Grok B
 readme = "README.md"
 license = "MIT"
 repository = "https://github.com/astral303/rearview"
-homepage = "https://github.com/astral303/rearview"
 keywords = ["claude-code", "codex", "opencode", "history", "tui"]
 categories = ["command-line-utilities"]
 
