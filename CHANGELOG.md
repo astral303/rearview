@@ -307,8 +307,14 @@
 #### `rearview agent` commands
 
 - Fix `agent search` leaving out sessions the session list shows when the
-  query's terms are spread across messages. It now lists them, each hit on
-  a line containing the most terms, marked `terms=2/3`.
+  query's terms are spread across messages, or are only in the session's
+  title, summary or project. It now lists them, in lexical and exact mode at
+  the list's rank.
+  - A session with the terms spread across messages has each hit on a line
+    containing the most terms, marked `terms=2/3`.
+  - A session with the terms only in its title, summary or project is listed
+    with `hits=0 matched-in=summary`, naming those fields, and a recipe
+    reading its first messages.
 - Fix `agent search` leaving a session's edit out of its hits when more
   replies than the hits a session shows contain the query's terms. The
   edit's line is now among them.
