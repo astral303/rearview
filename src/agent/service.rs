@@ -123,12 +123,13 @@ fn set_recipe_visibility(
     for hit in &mut output.hits {
         hit.render_options.merge(visibility);
     }
-    for hit in output
-        .groups
-        .iter_mut()
-        .flat_map(|group| group.hits.iter_mut())
-    {
-        hit.render_options.merge(visibility);
+    for group in &mut output.groups {
+        for hit in &mut group.hits {
+            hit.render_options.merge(visibility);
+        }
+        if let Some(field_match) = &mut group.field_match {
+            field_match.render_options.merge(visibility);
+        }
     }
 }
 
@@ -2012,6 +2013,7 @@ impl AgentService {
                                     &request,
                                     lexical.output.clone(),
                                     &lexical.session_order,
+                                    &lexical.groups_without_hits,
                                     semantic,
                                     inputs,
                                 )
@@ -3232,6 +3234,10 @@ impl ShowsSessions for agent::search::AgentSearchOutput {
     fn shows_session(&self, reference: &str) -> bool {
         self.every_hit()
             .any(|hit| hit.conversation_ref == reference)
+            || self
+                .groups
+                .iter()
+                .any(|group| group.conversation_ref == reference)
     }
 }
 

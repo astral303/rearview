@@ -205,6 +205,7 @@ impl AuthorAndReaders {
             &request,
             lexical.output,
             &lexical.session_order,
+            &lexical.groups_without_hits,
             &without_semantic_hits,
             &inputs,
         );
