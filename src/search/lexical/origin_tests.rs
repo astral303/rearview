@@ -6,30 +6,19 @@
 use super::*;
 use crate::search::SearchOrigin;
 use crate::search::test_fixtures::{
-    CachedClaudeSessions, cached_claude_sessions, claude_user_record, october,
+    CachedClaudeSessions, cached_claude_sessions, claude_call_record, claude_result_record,
+    claude_user_record, october,
 };
 use serde_json::{Value, json};
 
-/// A Claude record at `hour` on October 10 in which the assistant sends
-/// `block`.
-fn assistant(hour: u32, block: Value) -> Value {
-    json!({"type": "assistant", "timestamp": october(10, hour).to_rfc3339(),
-        "message": {"role": "assistant", "content": [block]}})
-}
-
 /// The assistant's call `id` of the tool `name` with `input`, at `hour`.
 fn call(hour: u32, id: &str, name: &str, input: Value) -> Value {
-    assistant(
-        hour,
-        json!({"type": "tool_use", "id": id, "name": name, "input": input}),
-    )
+    claude_call_record(october(10, hour), id, name, input)
 }
 
 /// The result `content` of the call `id`, at `hour`.
 fn result(hour: u32, id: &str, content: &str) -> Value {
-    json!({"type": "user", "timestamp": october(10, hour).to_rfc3339(),
-        "message": {"role": "user", "content": [
-            {"type": "tool_result", "tool_use_id": id, "content": content}]}})
+    claude_result_record(october(10, hour), id, content)
 }
 
 fn asking(hour: u32, text: &str) -> Value {

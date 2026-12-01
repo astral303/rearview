@@ -46,7 +46,7 @@ impl SearchOrigin {
     }
 
     /// The origin's name, as `--debug-search` prints it.
-    pub fn name(self) -> &'static str {
+    pub const fn name(self) -> &'static str {
         match self {
             Self::Wrote => "wrote",
             Self::Said => "said",
@@ -54,6 +54,16 @@ impl SearchOrigin {
             Self::Output => "output",
             Self::Read => "read",
         }
+    }
+
+    /// True for the text of a tool call other than a sub-agent's.
+    pub fn is_tool_call(self) -> bool {
+        matches!(self, Self::Wrote | Self::Ran)
+    }
+
+    /// True for the text of a tool result other than a sub-agent's.
+    pub fn is_tool_result(self) -> bool {
+        matches!(self, Self::Output | Self::Read)
     }
 
     /// The origin's position in [`Self::ALL`].

@@ -332,6 +332,7 @@ fn stale_response_with_current_generation_but_old_mode_is_ignored() {
         generation: 7,
         mode: ListSearchMode::Lexical,
         evidence: HashMap::new(),
+        lines: ResultLines::default(),
         is_exact_literal: false,
     })
     .unwrap();
@@ -996,6 +997,7 @@ fn semantic_search_applies_lexical_fallback_while_pending() {
         generation: 7,
         mode: ListSearchMode::Semantic,
         evidence: HashMap::new(),
+        lines: ResultLines::default(),
         is_exact_literal: false,
     })
     .unwrap();
@@ -1026,6 +1028,7 @@ fn empty_lexical_fallback_doesnt_clear_rows_while_semantic_search_is_pending() {
         generation: 7,
         mode: ListSearchMode::Semantic,
         evidence: HashMap::new(),
+        lines: ResultLines::default(),
         is_exact_literal: false,
     })
     .unwrap();
@@ -1055,6 +1058,7 @@ fn semantic_search_ignores_lexical_fallback_after_completion() {
         generation: 7,
         mode: ListSearchMode::Semantic,
         evidence: HashMap::new(),
+        lines: ResultLines::default(),
         is_exact_literal: false,
     })
     .unwrap();
@@ -1347,6 +1351,7 @@ fn send_semantic_fallback(fallback_tx: &mpsc::Sender<SearchResponse>, filtered: 
             generation: 7,
             mode: ListSearchMode::Semantic,
             evidence: HashMap::new(),
+            lines: ResultLines::default(),
             is_exact_literal: false,
         })
         .unwrap();
@@ -1421,6 +1426,7 @@ fn rows_answer_previous_query_until_new_results_land() {
             generation: app.search_generation(),
             mode: ListSearchMode::Lexical,
             evidence: HashMap::new(),
+            lines: ResultLines::default(),
             is_exact_literal: false,
         })
         .unwrap();
@@ -1459,6 +1465,7 @@ fn lexical_app_showing_needle() -> (
             generation: app.search_generation(),
             mode: ListSearchMode::Lexical,
             evidence: HashMap::new(),
+            lines: ResultLines::default(),
             is_exact_literal: false,
         })
         .unwrap();
@@ -1491,6 +1498,7 @@ fn backspacing_to_shown_results_query_abandons_search_and_keeps_rows() {
             generation: abandoned,
             mode: ListSearchMode::Lexical,
             evidence: HashMap::new(),
+            lines: ResultLines::default(),
             is_exact_literal: false,
         })
         .unwrap();
@@ -1549,6 +1557,7 @@ fn backspacing_to_shown_results_query_abandons_semantic_search_too() {
             generation: abandoned,
             mode: ListSearchMode::Semantic,
             evidence: HashMap::new(),
+            lines: ResultLines::default(),
             is_exact_literal: false,
         })
         .unwrap();
@@ -1594,6 +1603,7 @@ fn backspacing_to_semantic_placeholder_doesnt_abandon_search() {
             generation: app.search_generation(),
             mode: ListSearchMode::Semantic,
             evidence: HashMap::new(),
+            lines: ResultLines::default(),
             is_exact_literal: false,
         })
         .unwrap();
@@ -2232,6 +2242,7 @@ fn uuid_dispatch_invalidates_stale_search_response() {
         generation: 1,
         mode: ListSearchMode::Lexical,
         evidence: HashMap::new(),
+        lines: ResultLines::default(),
         is_exact_literal: false,
     })
     .unwrap();
@@ -2270,6 +2281,7 @@ fn finish_loading_invalidates_stale_loading_search_response() {
         generation: 1,
         mode: ListSearchMode::Lexical,
         evidence: HashMap::new(),
+        lines: ResultLines::default(),
         is_exact_literal: false,
     })
     .unwrap();

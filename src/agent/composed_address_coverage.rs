@@ -19,7 +19,7 @@ use crate::agent::protocol::{MatchContext, ProtocolOptions, ReadSlice};
 use crate::agent::read_coverage::{DEFAULT_FLAGS, EVERY_FLAG, LoadedSession};
 use crate::agent::refs::{ThreadRange, parse_messages, parse_within_ref};
 use crate::agent::search::{
-    AgentWithinRequest, WithinAddress, exact_phrase_query, run_within_search,
+    AgentWithinRequest, WithinAddress, exact_phrase_query, tests::run_within_search,
 };
 use crate::agent::service::within_address;
 use crate::agent::test_support::atom;

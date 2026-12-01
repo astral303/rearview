@@ -107,6 +107,10 @@ impl<'t> SearchedText<'t> {
         }
     }
 
+    pub(super) fn as_str(self) -> &'t str {
+        self.text
+    }
+
     /// The bytes `range` of the text. They follow the exact path when the
     /// text does. The exact path and the byte search count a part alike.
     fn part(self, range: Range<usize>) -> Self {
@@ -347,13 +351,15 @@ impl RawMatcher<'_> {
 
     /// Calls `on_line` with the byte range and the counts of each line of
     /// `text` containing an occurrence of a term
-    /// ([`RawQuery::next_occurrence`]), in order. `scratch` receives each
-    /// counted line's counts.
+    /// ([`RawQuery::next_occurrence`]), in order, until it breaks. `line_at`
+    /// gives the byte range of the line containing a byte. `scratch`
+    /// receives each counted line's counts.
     pub(super) fn for_each_line_with_a_term(
         &mut self,
         text: SearchedText<'_>,
+        line_at: impl Fn(usize) -> Range<usize>,
         scratch: &mut Counts,
-        mut on_line: impl FnMut(Range<usize>, &Counts),
+        mut on_line: impl FnMut(Range<usize>, &Counts) -> ControlFlow<()>,
     ) {
         let query = self.query;
         let mut next = std::mem::take(&mut self.next_occurrences);
@@ -363,10 +369,12 @@ impl RawMatcher<'_> {
                 .map(|term_index| query.next_occurrence(text, term_index, 0)),
         );
         while let Some(candidate) = next.iter().flatten().min().copied() {
-            let line = line_around(text.text, candidate);
+            let line = line_at(candidate);
             scratch.clear();
             self.count_searched(text.part(line.clone()), scratch);
-            on_line(line.clone(), scratch);
+            if on_line(line.clone(), scratch).is_break() {
+                break;
+            }
             let from = line.end + 1;
             for (term_index, at) in next.iter_mut().enumerate() {
                 if at.is_some_and(|at| at < from) {
@@ -762,6 +770,36 @@ pub(super) fn line_around(text: &str, byte: usize) -> Range<usize> {
     let start = memchr::memrchr(b'\n', &bytes[..byte]).map_or(0, |feed| feed + 1);
     let end = memchr::memchr(b'\n', &bytes[byte..]).map_or(bytes.len(), |feed| byte + feed);
     start..end
+}
+
+/// The bytes ending a search text's lines.
+#[derive(Clone, Copy, Debug)]
+pub(super) enum LineBreaks<'t> {
+    /// Each line feed.
+    LineFeeds,
+    /// The spaces whitespace normalisation put in place of line breaks, each
+    /// by its offset in the text, in order.
+    Spaces(&'t [u32]),
+}
+
+impl LineBreaks<'_> {
+    /// The byte range of the line of `text` containing `byte`. A break ends
+    /// the line before it.
+    pub(super) fn line_around(self, text: &str, byte: usize) -> Range<usize> {
+        match self {
+            Self::LineFeeds => line_around(text, byte),
+            Self::Spaces(breaks) => {
+                let next = breaks.partition_point(|&line_break| (line_break as usize) < byte);
+                let start = next
+                    .checked_sub(1)
+                    .map_or(0, |previous| breaks[previous] as usize + 1);
+                let end = breaks
+                    .get(next)
+                    .map_or(text.len(), |&line_break| line_break as usize);
+                start..end
+            }
+        }
+    }
 }
 
 /// True when an occurrence of the lowercase ASCII word `finder` finds in

@@ -853,3 +853,317 @@ fn session_growing_while_open_keeps_carried_search_and_its_stop() {
     );
     assert!(viewer_text(&app).contains("cache rebuild three"));
 }
+
+/// A session that reads the test file containing the line the release
+/// notes session wrote.
+fn reading_release_notes_session() -> Vec<Value> {
+    vec![
+        prompt(0, "Review the notes test."),
+        call(
+            1,
+            "toolu_read",
+            "Read",
+            json!({"file_path": "tests/test_release_notes.py"}),
+        ),
+        result(
+            2,
+            "toolu_read",
+            "    43→        self.assertNotIn(\"Fix Version\", notes)\n",
+        ),
+    ]
+}
+
+/// `home`'s sessions listed over a session cache with `query` typed in the
+/// list's search, once its lines and the selected result's counts are found.
+fn list_searching(home: &ClaudeHome, query: &str) -> (TemporaryCacheDirectory, App) {
+    let (cache, environment) = caching_environment(home);
+    let rows = cached_rows(home, &environment);
+    let mut app = app_reading(rows, environment);
+    receive_until(&mut app, |app| !app.is_reading_search_texts());
+    type_into(&mut app, query);
+    settle_lines_and_counts(&mut app);
+    (cache, app)
+}
+
+/// Waits for the list's search, its lines and the selected result's
+/// counts, as the TUI's loop receives them.
+fn settle_lines_and_counts(app: &mut App) {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    loop {
+        app.receive_search_results();
+        app.update_selected_counts();
+        if !app.has_search_work_in_flight() {
+            return;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the lines and counts are found"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+}
+
+/// The lines inside the frame's border, the frame `width` columns wide,
+/// without trailing spaces.
+fn drawn_list_rows_at(app: &App, width: u16) -> Vec<String> {
+    let mut terminal =
+        ratatui::Terminal::new(ratatui::backend::TestBackend::new(width, 20)).unwrap();
+    terminal
+        .draw(|frame| crate::tui::ui::render(frame, app))
+        .unwrap();
+    let buffer = terminal.backend().buffer();
+    (0..buffer.area.height)
+        .map(|y| {
+            (1..buffer.area.width - 1)
+                .map(|x| buffer[(x, y)].symbol())
+                .collect::<String>()
+                .trim_end()
+                .to_owned()
+        })
+        .collect()
+}
+
+#[test]
+fn list_shows_each_results_line_after_its_origin_and_selected_results_counts() {
+    let home = ClaudeHome::new();
+    home.write_records("release-notes", &release_notes_session());
+    home.write_records("reading", &reading_release_notes_session());
+
+    let (_cache, mut app) = list_searching(&home, "assertNotIn Fix Version");
+
+    let lines = drawn_list_rows_at(&app, 120);
+    let written = " ▌ wrote   + self.assertNotIn(\"Fix Version\", notes)";
+    let read = " ▌ read    43→ self.assertNotIn(\"Fix Version\", notes)";
+    let written_at = lines
+        .iter()
+        .position(|line| line.starts_with(written))
+        .unwrap_or_else(|| panic!("the edit's line shows after `wrote`: {lines:#?}"));
+    let written_row = &lines[written_at];
+    let header = &lines[written_at - 1];
+    assert!(
+        written_row.ends_with("  wrote 1 · said 1")
+            && written_row.chars().count() == header.chars().count(),
+        "the selected result ends its line with its counts where its header ends, the \
+         reply's line counted as said: {written_row:?}"
+    );
+    assert!(
+        lines.iter().any(|line| line == read),
+        "the other result shows its line after `read`, without counts: {lines:#?}"
+    );
+
+    press(&mut app, KeyCode::Down);
+    settle_lines_and_counts(&mut app);
+    let lines = drawn_list_rows_at(&app, 120);
+    assert!(
+        lines
+            .iter()
+            .any(|line| line.starts_with(read) && line.ends_with("  read 1"))
+            && lines
+                .iter()
+                .any(|line| line.starts_with(written) && line.trim_end().ends_with("notes)")),
+        "the counts move to the selected result: {lines:#?}"
+    );
+}
+
+/// `home`'s sessions listed over a session cache with `query` typed in the
+/// list's search, once its results show. The lines found after the results
+/// and the selected result's counts wait in the returned [`HeldFinds`].
+fn list_holding_finds(
+    home: &ClaudeHome,
+    query: &str,
+) -> (TemporaryCacheDirectory, App, list_lines::HeldFinds) {
+    let (cache, environment) = caching_environment(home);
+    let rows = cached_rows(home, &environment);
+    let mut app = app_reading(rows, environment);
+    receive_until(&mut app, |app| !app.is_reading_search_texts());
+    let held = app.hold_list_finds();
+    type_into(&mut app, query);
+    receive_until(&mut app, |app| app.search_started_at.is_none());
+    app.update_selected_counts();
+    (cache, app, held)
+}
+
+/// The rows the list draws at 80 and at 120 columns.
+fn drawn_list_rows_at_both_widths(app: &App) -> [Vec<String>; 2] {
+    [drawn_list_rows_at(app, 80), drawn_list_rows_at(app, 120)]
+}
+
+#[test]
+fn selected_results_counts_show_spinner_after_spinner_delay_until_they_arrive() {
+    let home = ClaudeHome::new();
+    home.write_records("release-notes", &release_notes_session());
+    let (_cache, mut app, held) = list_holding_finds(&home, "assertNotIn Fix Version");
+    let line = " ▌ wrote   + self.assertNotIn(\"Fix Version\", notes)";
+
+    let before_delay = drawn_list_rows_at_both_widths(&app);
+    app.clock().sleep(SPINNER_DELAY);
+    let after_delay = drawn_list_rows_at_both_widths(&app);
+    held.hand_on_counts();
+    app.update_selected_counts();
+    let arrived = drawn_list_rows_at_both_widths(&app);
+
+    for (lines, width) in before_delay.iter().zip([80, 120]) {
+        assert!(
+            lines.iter().any(|row| row == line),
+            "before the delay, nothing shows where the counts go at {width} columns: \
+             {lines:#?}"
+        );
+    }
+    for (lines, width) in after_delay.iter().zip([80, 120]) {
+        assert!(
+            has_row_ending_with_its_header(lines, line, "⠙"),
+            "after the delay, the spinner shows where the counts go at {width} columns: \
+             {lines:#?}"
+        );
+    }
+    for (lines, width) in arrived.iter().zip([80, 120]) {
+        assert!(
+            has_row_ending_with_its_header(lines, line, "wrote 1 · said 1"),
+            "the counts replace the spinner at {width} columns: {lines:#?}"
+        );
+    }
+}
+
+#[test]
+fn row_waiting_for_its_line_shows_spinner_in_its_label_slot_after_spinner_delay() {
+    let home = ClaudeHome::new();
+    home.write(
+        "spread",
+        10,
+        &["rename the granite seam", "survey the quarry"],
+    );
+    home.write_records(
+        "header",
+        &[
+            json!({"type": "summary", "summary": "Granite quarry seam notes", "leafUuid": "leaf"}),
+            prompt(0, "start the work"),
+            reply(1, json!([{"type": "text", "text": "Started."}])),
+        ],
+    );
+    let (_cache, mut app, held) = list_holding_finds(&home, "granite quarry seam");
+
+    let before_delay = drawn_list_rows_at_both_widths(&app);
+    app.clock().sleep(SPINNER_DELAY);
+    let after_delay = drawn_list_rows_at_both_widths(&app);
+    held.hand_on_lines(&app);
+    app.receive_search_results();
+    app.update_selected_counts();
+    let arrived = drawn_list_rows_at_both_widths(&app);
+
+    let excerpt = "rename the granite seam ... survey the quarry";
+    let header_only = " ▌ Granite quarry seam notes start the work";
+    let states = [
+        (
+            before_delay,
+            format!(" ▌         {excerpt}"),
+            "before the delay",
+        ),
+        (
+            after_delay,
+            format!(" ▌ ⠙       {excerpt}"),
+            "after the delay",
+        ),
+        (
+            arrived,
+            " ▌ said    rename the granite seam".to_owned(),
+            "on arrival",
+        ),
+    ];
+    for (frames, row, state) in states {
+        for (lines, width) in frames.iter().zip([80, 120]) {
+            assert!(
+                lines.contains(&row),
+                "{state}, the row's line or excerpt shows after its label slot at {width} \
+                 columns: {lines:#?}"
+            );
+            assert!(
+                lines.iter().any(|line| line.starts_with(header_only)),
+                "{state}, the header-only match shows its excerpt without a label slot at \
+                 {width} columns: {lines:#?}"
+            );
+        }
+    }
+}
+
+/// True when a row of `lines` is `start`, blank columns, then `end` in the
+/// header's last columns.
+fn has_row_ending_with_its_header(lines: &[String], start: &str, end: &str) -> bool {
+    lines.windows(2).any(|pair| {
+        let [header, row] = pair else {
+            return false;
+        };
+        let blank = header
+            .chars()
+            .count()
+            .saturating_sub(start.chars().count() + end.chars().count());
+        *row == format!("{start}{}{end}", " ".repeat(blank))
+    })
+}
+
+#[test]
+fn list_line_at_narrow_width_is_truncated_around_its_terms() {
+    let home = ClaudeHome::new();
+    home.write(
+        "long",
+        10,
+        &[&format!(
+            "{} the granite quarry {}",
+            "preface ".repeat(20),
+            "appendix ".repeat(20)
+        )],
+    );
+
+    let (_cache, app) = list_searching(&home, "granite quarry");
+
+    let lines = drawn_list_rows_at(&app, 50);
+    assert!(
+        lines
+            .iter()
+            .any(|line| line.starts_with(" ▌ said    …") && line.contains("granite quarry")),
+        "the line shows its terms with the text around them: {lines:#?}"
+    );
+}
+
+#[test]
+fn list_line_of_session_without_line_of_every_term_contains_the_most_terms() {
+    let home = ClaudeHome::new();
+    home.write(
+        "spread",
+        10,
+        &["rename the granite seam", "survey the quarry"],
+    );
+
+    let (_cache, app) = list_searching(&home, "granite quarry seam");
+
+    let lines = drawn_list_rows_at(&app, 100);
+    assert!(
+        lines.iter().any(
+            |line| line.starts_with(" ▌ said    rename the granite seam  ")
+                && line.ends_with("said 1")
+        ),
+        "the line with two of the three words shows, and the one stop is counted: {lines:#?}"
+    );
+}
+
+#[test]
+fn list_shows_header_only_match_without_a_line() {
+    let home = ClaudeHome::new();
+    home.write_records(
+        "header",
+        &[
+            json!({"type": "summary", "summary": "Quarry survey notes", "leafUuid": "leaf"}),
+            prompt(0, "start the work"),
+            reply(1, json!([{"type": "text", "text": "Started."}])),
+        ],
+    );
+
+    let (_cache, app) = list_searching(&home, "quarry");
+
+    let lines = drawn_list_rows_at(&app, 100);
+    assert!(
+        lines
+            .iter()
+            .any(|line| line.starts_with(" ▌ Quarry survey notes start the work")),
+        "the summary and the first prompt show without an origin: {lines:#?}"
+    );
+}

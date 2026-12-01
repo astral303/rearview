@@ -49,6 +49,11 @@ impl MessageTerms {
         self.words & required.words == required.words
             && self.literals & required.literals == required.literals
     }
+
+    /// The count of terms held.
+    fn count(self) -> usize {
+        (self.words.count_ones() + self.literals.count_ones()) as usize
+    }
 }
 
 /// One session's hit messages.
@@ -58,6 +63,9 @@ pub struct SessionHitMessages {
     pub generation: i64,
     /// The numbers of the messages, in order.
     pub ordinals: Vec<usize>,
+    /// Each message containing a term, by number in order, with the count
+    /// of terms its texts contain: a line contains at most its message's.
+    pub term_counts: Vec<(usize, usize)>,
 }
 
 impl SessionHitMessages {
@@ -68,6 +76,12 @@ impl SessionHitMessages {
         terms: &HashMap<usize, MessageTerms>,
         required: MessageTerms,
     ) -> Self {
+        let mut term_counts = terms
+            .iter()
+            .map(|(&ordinal, held)| (ordinal, held.count()))
+            .filter(|&(_, count)| count > 0)
+            .collect::<Vec<_>>();
+        term_counts.sort_unstable();
         let mut ordinals = terms
             .iter()
             .filter(|(_, held)| held.holds(required))
@@ -77,7 +91,32 @@ impl SessionHitMessages {
         Self {
             generation,
             ordinals,
+            term_counts,
         }
+    }
+
+    /// The messages containing at least `terms` terms, and the hit
+    /// messages, in order.
+    pub fn with_at_least(&self, terms: usize) -> Vec<usize> {
+        let mut ordinals = self
+            .term_counts
+            .iter()
+            .filter(|&&(_, count)| count >= terms)
+            .map(|&(ordinal, _)| ordinal)
+            .chain(self.ordinals.iter().copied())
+            .collect::<Vec<_>>();
+        ordinals.sort_unstable();
+        ordinals.dedup();
+        ordinals
+    }
+
+    /// The most terms a message contains.
+    pub fn most_terms(&self) -> usize {
+        self.term_counts
+            .iter()
+            .map(|&(_, count)| count)
+            .max()
+            .unwrap_or(0)
     }
 }
 
@@ -107,6 +146,7 @@ impl HitMessages {
                         SessionHitMessages {
                             generation: copy.generation(),
                             ordinals: Vec::new(),
+                            term_counts: Vec::new(),
                         },
                     ))
                 })

@@ -6,7 +6,8 @@
 //! matcher.
 
 use super::CountedTerms;
-use super::raw::{Counts, RawMatcher, RawQuery, SearchedText, line_around};
+use super::in_memory::SessionSearchTexts;
+use super::raw::{Counts, LineBreaks, RawMatcher, RawQuery, SearchedText};
 use crate::search::SearchOrigin;
 use crate::search::query::ParsedQuery;
 use crate::text_match::is_word_separator;
@@ -24,7 +25,10 @@ pub(crate) struct StopQuery {
 
 impl StopQuery {
     pub(crate) fn parse(query: &str) -> Self {
-        let terms = CountedTerms::of_query(&ParsedQuery::parse(query));
+        Self::of_terms(CountedTerms::of_query(&ParsedQuery::parse(query)))
+    }
+
+    pub(super) fn of_terms(terms: CountedTerms) -> Self {
         let word_chars = terms
             .words()
             .iter()
@@ -35,7 +39,12 @@ impl StopQuery {
 
     /// True when the query has a word or a literal.
     pub(crate) fn has_terms(&self) -> bool {
-        !self.word_chars.is_empty() || !self.terms.literals.is_empty()
+        self.term_count() > 0
+    }
+
+    /// The count of the query's words and literals.
+    pub(crate) fn term_count(&self) -> usize {
+        self.word_chars.len() + self.terms.literals.len()
     }
 
     /// The query's terms with their byte searches built.
@@ -87,10 +96,45 @@ impl SessionStops {
     }
 }
 
+/// A session's first stop by precedence, and the rule that made its lines
+/// stops.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct FirstStop {
+    pub(crate) rule: StopRule,
+    pub(crate) stop: Stop,
+}
+
+/// A search stopped by its `keep_going` before it ended.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Stopped;
+
+/// A text the stops are found in, with its origin and its line breaks.
+#[derive(Clone, Copy)]
+pub(super) struct LinedText<'t> {
+    pub(super) origin: SearchOrigin,
+    pub(super) text: SearchedText<'t>,
+    pub(super) breaks: LineBreaks<'t>,
+}
+
+impl<'t> LinedText<'t> {
+    /// `text`, of `origin`, its lines each ending at a line feed.
+    fn of_line_feeds(origin: SearchOrigin, text: &'t str) -> Self {
+        Self {
+            origin,
+            text: SearchedText::new(text),
+            breaks: LineBreaks::LineFeeds,
+        }
+    }
+
+    fn line_at(self) -> impl Fn(usize) -> Range<usize> + 't {
+        let LinedText { text, breaks, .. } = self;
+        move |byte| breaks.line_around(text.as_str(), byte)
+    }
+}
+
 /// A session's text as [`StopFinder::session_stops`] counted it whole.
 struct CountedText<'t> {
-    origin: SearchOrigin,
-    text: SearchedText<'t>,
+    text: LinedText<'t>,
     /// The count of the query's terms the whole text contains.
     terms: usize,
 }
@@ -113,35 +157,100 @@ impl StopFinder<'_> {
         texts: impl Iterator<Item = (SearchOrigin, &'t str)>,
         keep_going: &dyn Fn() -> bool,
     ) -> Option<SessionStops> {
+        self.stops_of(
+            texts.map(|(origin, text)| LinedText::of_line_feeds(origin, text)),
+            keep_going,
+        )
+    }
+
+    /// The stops of the texts of `texts` the viewer shows, in its order: each
+    /// stop's text is its index there. `None` once `keep_going` returns
+    /// false, as [`Self::session_stops`].
+    pub(crate) fn stops_in(
+        &self,
+        texts: &SessionSearchTexts,
+        keep_going: &dyn Fn() -> bool,
+    ) -> Option<SessionStops> {
+        self.stops_of(texts.viewer_texts(), keep_going)
+    }
+
+    /// [`Self::first_stop`] of the texts of `texts` the viewer shows: the
+    /// stop's text is its index in the viewer's order.
+    pub(crate) fn first_stop_in(
+        &self,
+        texts: &SessionSearchTexts,
+        line_origin: Option<SearchOrigin>,
+        keep_going: &dyn Fn() -> bool,
+    ) -> Result<Option<FirstStop>, Stopped> {
+        self.first_stop(
+            |origin| texts.viewer_texts_of(origin),
+            line_origin,
+            keep_going,
+        )
+    }
+
+    /// The first stop by precedence of the texts of `texts` the viewer
+    /// shows, when a line contains every term: [`Self::first_stop_in`]
+    /// without reading for the lines containing the most terms. `None` when
+    /// no line contains every term.
+    pub(crate) fn every_term_stop_in(
+        &self,
+        texts: &SessionSearchTexts,
+        line_origin: SearchOrigin,
+    ) -> Option<FirstStop> {
+        self.first_line_with_every_term(|origin| texts.viewer_texts_of(origin), line_origin)
+    }
+
+    /// The first line by precedence of the texts the viewer shows at
+    /// `indices` in `texts`, under their own rule: a line containing every
+    /// term, else a line containing the most terms. `None` when no line
+    /// contains a term.
+    pub(crate) fn first_line_at(
+        &self,
+        texts: &SessionSearchTexts,
+        indices: &[usize],
+    ) -> Option<FirstStop> {
+        self.first_stop(
+            |origin| texts.viewer_texts_at(indices, origin),
+            Some(SearchOrigin::ALL[0]),
+            &|| true,
+        )
+        .expect("a search that keeps going finishes")
+    }
+
+    /// [`Self::session_stops`] of texts with their line breaks.
+    fn stops_of<'t>(
+        &self,
+        texts: impl Iterator<Item = LinedText<'t>>,
+        keep_going: &dyn Fn() -> bool,
+    ) -> Option<SessionStops> {
         let mut matcher = self.raw.matcher();
         let mut scratch = matcher.counts();
         let mut line = matcher.counts();
         let mut stops = Vec::new();
         let mut counted = Vec::new();
-        for (index, (origin, text)) in texts.enumerate() {
+        for (index, text) in texts.enumerate() {
             if index.is_multiple_of(TEXTS_BETWEEN_STOP_CHECKS) && !keep_going() {
                 return None;
             }
             scratch.clear();
-            let searched = SearchedText::new(text);
-            matcher.count_searched(searched, &mut scratch);
+            matcher.count_searched(text.text, &mut scratch);
             counted.push(CountedText {
-                origin,
-                text: searched,
+                text,
                 terms: scratch.distinct_terms(),
             });
             if !scratch.contains_every_term() {
                 continue;
             }
             let _ = matcher.for_each_line_with_every_term(
-                searched,
-                |byte| line_around(text, byte),
+                text.text,
+                text.line_at(),
                 &mut line,
                 |range| {
                     stops.push(Stop {
                         text: index,
                         line: range,
-                        origin,
+                        origin: text.origin,
                     });
                     ControlFlow::Continue(())
                 },
@@ -177,27 +286,182 @@ impl StopFinder<'_> {
             if text.terms == 0 || text.terms < most {
                 continue;
             }
-            let origin = text.origin;
-            matcher.for_each_line_with_a_term(text.text, &mut line_counts, |line, counts| {
-                let terms = counts.distinct_terms();
-                if terms == 0 || terms < most {
-                    return;
-                }
-                if terms > most {
-                    most = terms;
-                    stops.clear();
-                }
-                stops.push(Stop {
-                    text: index,
-                    line,
-                    origin,
-                });
-            });
+            let LinedText {
+                origin,
+                text: searched,
+                ..
+            } = text.text;
+            matcher.for_each_line_with_a_term(
+                searched,
+                text.text.line_at(),
+                &mut line_counts,
+                |line, counts| {
+                    let terms = counts.distinct_terms();
+                    if terms == 0 || terms < most {
+                        return ControlFlow::Continue(());
+                    }
+                    if terms > most {
+                        most = terms;
+                        stops.clear();
+                    }
+                    stops.push(Stop {
+                        text: index,
+                        line,
+                        origin,
+                    });
+                    ControlFlow::Continue(())
+                },
+            );
         }
         Some(SessionStops {
             rule: StopRule::MostTerms(most),
             stops,
         })
+    }
+
+    /// The first stop by precedence of a session's texts:
+    /// [`SessionStops::first_by_precedence`] of [`Self::stops_of`], found
+    /// without finding every stop. `texts_of` gives the texts of an origin,
+    /// each with its index among the session's texts, in their order.
+    ///
+    /// `line_origin` is the first origin, by precedence, whose texts can
+    /// contain a line with every term: the session list's ranking finds it
+    /// for its line bonus. `None` when no text contains such a line. The
+    /// texts of the origins preceding it aren't read for such a line.
+    ///
+    /// Calls `keep_going` every [`TEXTS_BETWEEN_STOP_CHECKS`] texts it reads
+    /// for the lines containing the most terms, and stops once it returns
+    /// false.
+    fn first_stop<'t, Texts>(
+        &self,
+        texts_of: impl Fn(SearchOrigin) -> Texts,
+        line_origin: Option<SearchOrigin>,
+        keep_going: &dyn Fn() -> bool,
+    ) -> Result<Option<FirstStop>, Stopped>
+    where
+        Texts: Iterator<Item = (usize, LinedText<'t>)>,
+    {
+        if let Some(stop) =
+            line_origin.and_then(|origin| self.first_line_with_every_term(&texts_of, origin))
+        {
+            return Ok(Some(stop));
+        }
+        self.first_line_with_most_terms(texts_of, keep_going)
+    }
+
+    /// The first line by precedence of those containing every term, read
+    /// from the texts of `line_origin` on ([`Self::first_stop`]).
+    fn first_line_with_every_term<'t, Texts>(
+        &self,
+        texts_of: impl Fn(SearchOrigin) -> Texts,
+        line_origin: SearchOrigin,
+    ) -> Option<FirstStop>
+    where
+        Texts: Iterator<Item = (usize, LinedText<'t>)>,
+    {
+        if !self.query.has_terms() {
+            return None;
+        }
+        let mut matcher = self.raw.matcher();
+        let mut scratch = matcher.counts();
+        let mut line = matcher.counts();
+        let origins = SearchOrigin::ALL
+            .into_iter()
+            .filter(|origin| !origin.precedes(line_origin));
+        for origin in origins {
+            for (index, text) in texts_of(origin) {
+                scratch.clear();
+                matcher.count_searched(text.text, &mut scratch);
+                if !scratch.contains_every_term() {
+                    continue;
+                }
+                let mut first = None;
+                let _ = matcher.for_each_line_with_every_term(
+                    text.text,
+                    text.line_at(),
+                    &mut line,
+                    |range| {
+                        first = Some(range);
+                        ControlFlow::Break(())
+                    },
+                );
+                if let Some(range) = first {
+                    return Some(FirstStop {
+                        rule: StopRule::EveryTerm,
+                        stop: Stop {
+                            text: index,
+                            line: range,
+                            origin,
+                        },
+                    });
+                }
+            }
+        }
+        None
+    }
+
+    /// The first line by precedence of those containing the most terms, when
+    /// no line contains every term. Skips a text containing no more terms
+    /// than the line found so far, and stops once a line contains every term
+    /// but one.
+    fn first_line_with_most_terms<'t, Texts>(
+        &self,
+        texts_of: impl Fn(SearchOrigin) -> Texts,
+        keep_going: &dyn Fn() -> bool,
+    ) -> Result<Option<FirstStop>, Stopped>
+    where
+        Texts: Iterator<Item = (usize, LinedText<'t>)>,
+    {
+        let most_possible = self.query.term_count().saturating_sub(1);
+        let mut matcher = self.raw.matcher();
+        let mut scratch = matcher.counts();
+        let mut line_counts = matcher.counts();
+        let mut first: Option<(usize, Stop)> = None;
+        let most = |first: &Option<(usize, Stop)>| first.as_ref().map_or(0, |(most, _)| *most);
+        let mut texts_read = 0usize;
+        for origin in SearchOrigin::ALL {
+            for (index, text) in texts_of(origin) {
+                if most(&first) == most_possible {
+                    break;
+                }
+                if texts_read.is_multiple_of(TEXTS_BETWEEN_STOP_CHECKS) && !keep_going() {
+                    return Err(Stopped);
+                }
+                texts_read += 1;
+                scratch.clear();
+                matcher.count_searched(text.text, &mut scratch);
+                if scratch.distinct_terms() <= most(&first) {
+                    continue;
+                }
+                matcher.for_each_line_with_a_term(
+                    text.text,
+                    text.line_at(),
+                    &mut line_counts,
+                    |line, counts| {
+                        let terms = counts.distinct_terms();
+                        if terms > most(&first) {
+                            first = Some((
+                                terms,
+                                Stop {
+                                    text: index,
+                                    line,
+                                    origin,
+                                },
+                            ));
+                        }
+                        if terms == most_possible {
+                            ControlFlow::Break(())
+                        } else {
+                            ControlFlow::Continue(())
+                        }
+                    },
+                );
+            }
+        }
+        Ok(first.map(|(most, stop)| FirstStop {
+            rule: StopRule::MostTerms(most),
+            stop,
+        }))
     }
 
     /// The test of a line being a stop under `rule`: it contains every term,
@@ -558,6 +822,127 @@ mod tests {
             stops("fix", &[(Output, "none")]).first_by_precedence(),
             None
         );
+    }
+
+    fn first_stop_until(
+        query: &str,
+        texts: &[(SearchOrigin, &str)],
+        line_origin: Option<SearchOrigin>,
+        keep_going: &dyn Fn() -> bool,
+    ) -> Result<Option<FirstStop>, Stopped> {
+        StopQuery::parse(query).finder().first_stop(
+            |origin| {
+                texts
+                    .iter()
+                    .enumerate()
+                    .filter(move |(_, (text_origin, _))| *text_origin == origin)
+                    .map(|(index, (origin, text))| (index, LinedText::of_line_feeds(*origin, text)))
+            },
+            line_origin,
+            keep_going,
+        )
+    }
+
+    fn first_stop(
+        query: &str,
+        texts: &[(SearchOrigin, &str)],
+        line_origin: Option<SearchOrigin>,
+    ) -> Option<FirstStop> {
+        first_stop_until(query, texts, line_origin, &|| true)
+            .expect("a search that keeps going finishes")
+    }
+
+    #[test]
+    fn first_stop_of_most_terms_stops_when_keep_going_fails_and_every_term_doesnt_check_it() {
+        let texts = [(Said, "alpha beta"), (Read, "alpha beta gamma")];
+        assert_eq!(
+            first_stop_until("alpha beta delta", &texts, None, &|| false),
+            Err(Stopped),
+            "the read for the lines with the most terms stops"
+        );
+        assert_eq!(
+            first_stop_until("alpha gamma", &texts, Some(Read), &|| false)
+                .map(|first| first.map(|first| first.stop.text)),
+            Ok(Some(1)),
+            "a line of every term is found without checking whether to keep going"
+        );
+    }
+
+    #[test]
+    fn first_stop_is_first_by_precedence_of_every_stop() {
+        let sessions: [&[(SearchOrigin, &str)]; 6] = [
+            &[
+                (Said, "fix the version\nversion alone\nnothing here"),
+                (Ran, "Café au lait\ncafé fix\n"),
+                (Read, "\u{130}stanbul fix\nistanbul version\nplain fix line"),
+                (Wrote, "session\ncache miss\nthe session cache"),
+                (Output, "Session Cache\nkelvin \u{212A}elvin"),
+            ],
+            &[
+                (Said, "alpha\ngamma"),
+                (Ran, "beta"),
+                (Read, "alpha beta\nbeta"),
+                (Said, "gamma"),
+                (Wrote, "gamma beta"),
+            ],
+            &[
+                (Wrote, "beta gamma"),
+                (Ran, "alpha\ngamma"),
+                (Said, "x\ngamma alpha\ny"),
+                (Read, "alpha beta"),
+            ],
+            &[(Said, "beta beta beta\nalpha gamma alpha")],
+            &[
+                (Read, "fix version"),
+                (Output, "version fix"),
+                (Ran, "fix\nversion"),
+                (Said, "fix it\nthe fix version"),
+                (Said, "version fix again"),
+            ],
+            &[
+                (Read, "alpha beta"),
+                (Said, "beta\ngamma alpha"),
+                (Ran, "alpha"),
+            ],
+        ];
+        let queries = [
+            "fix version",
+            "fix version zzz",
+            "\"session cache\"",
+            "session cache zzz",
+            "café fix",
+            "istanbul fix",
+            "kelvin zzz",
+            "alpha beta gamma",
+            "alpha beta gamma delta",
+            "alpha",
+            "zzz",
+            "",
+        ];
+        for texts in sessions {
+            for query in queries {
+                let every_stop = stops(query, texts);
+                let first = every_stop.first_by_precedence();
+                let expected = first.map(|index| FirstStop {
+                    rule: every_stop.rule,
+                    stop: every_stop.stops[index].clone(),
+                });
+                let line_origin = match every_stop.rule {
+                    StopRule::EveryTerm => first.map(|index| every_stop.stops[index].origin),
+                    StopRule::MostTerms(_) => None,
+                };
+                assert_eq!(
+                    first_stop(query, texts, line_origin),
+                    expected,
+                    "{query:?} in {texts:?}: given the first origin with a line of every term"
+                );
+                assert_eq!(
+                    first_stop(query, texts, Some(Wrote)),
+                    expected,
+                    "{query:?} in {texts:?}: read from the first origin on"
+                );
+            }
+        }
     }
 
     #[test]

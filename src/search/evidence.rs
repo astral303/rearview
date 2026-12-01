@@ -5,6 +5,7 @@ use crate::search::literal::Literal;
 use crate::search::query::ParsedQuery;
 use crate::search::separated_texts::SeparatedTexts;
 use crate::text_match::{is_word_start, normalize_for_search};
+use rayon::prelude::*;
 use std::borrow::Borrow;
 use std::collections::HashMap;
 use std::ops::Range;
@@ -115,17 +116,17 @@ impl EvidenceSpec {
 pub const MAX_EVIDENCE_ROWS: usize = 200;
 
 /// The evidence the session list shows under its first [`MAX_EVIDENCE_ROWS`]
-/// search results, keyed by conversation index. `ranked_results` holds the
-/// result indices in rank order; `texts` holds the search texts read into
-/// memory so far.
-pub fn build_session_list_evidence<C: Borrow<Conversation>>(
+/// search results, keyed by conversation index, built in parallel across
+/// results. `ranked_results` holds the result indices in rank order; `texts`
+/// holds the search texts read into memory so far.
+pub fn build_session_list_evidence<C: Borrow<Conversation> + Sync>(
     conversations: &[C],
     texts: &SearchTextsInMemory,
     ranked_results: &[usize],
     parsed: &ParsedQuery,
 ) -> HashMap<usize, LexicalEvidence> {
     ranked_results
-        .iter()
+        .par_iter()
         .take(MAX_EVIDENCE_ROWS)
         .filter_map(|&index| {
             let conversation = conversations[index].borrow();

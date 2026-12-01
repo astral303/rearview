@@ -3,7 +3,8 @@
 //! cache. The read normalises each text's whitespace as the parse does: a
 //! row read from the cache then shows the context line a parsed row shows.
 
-use super::raw::{SearchedText, holds_character_lowercasing_to_ascii};
+use super::raw::{LineBreaks, SearchedText, holds_character_lowercasing_to_ascii};
+use super::stops::LinedText;
 use crate::error::Result;
 use crate::history::Conversation;
 use crate::history::message_texts::PADDED_MESSAGE_SEPARATOR;
@@ -54,11 +55,26 @@ pub struct SessionSearchTexts {
     /// The position in `texts` after the last text of each of
     /// [`LAID_OUT_GROUPS`].
     group_ends: [usize; LAID_OUT_GROUPS.len()],
+    /// The positions in `texts` of the texts the viewer shows, all but the
+    /// sub-agent metadata, in the order the viewer shows them: by entry,
+    /// then by place in the entry.
+    viewer_order: Box<[u32]>,
 }
 
-/// A text as a layout places it: its text, placement, origin and line
-/// breaks ([`SessionSearchTexts::line_breaks`]).
-type LaidText<'t> = (&'t str, Placement, SearchOrigin, &'t [u32]);
+/// A text as a layout places it: its text, placement, origin, line breaks
+/// ([`SessionSearchTexts::line_breaks`]) and `P`, its place in the order the
+/// viewer shows the texts.
+type LaidText<'t, P> = (&'t str, Placement, SearchOrigin, &'t [u32], P);
+
+/// A text's place in the order the viewer shows a session's texts.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum ReadPlace {
+    /// A text an append kept, by its index in the viewer's order before the
+    /// append. It precedes every text the append wrote: those are of the
+    /// entries and messages from the append's first on.
+    Kept(u32),
+    Read(ReadOrder),
+}
 
 impl SessionSearchTexts {
     /// The texts of `cached`'s copy as the cache holds it, whether or not its
@@ -105,6 +121,32 @@ impl SessionSearchTexts {
         })
     }
 
+    /// The texts of `held`'s messages numbered `ordinals`, in ascending
+    /// order, laid out as [`Self::read`] lays out a session's, and each
+    /// text's place in the session by its index in the viewer's order.
+    pub(crate) fn read_messages(
+        held: &HeldCopy<'_>,
+        ordinals: &[usize],
+    ) -> Result<(Self, Vec<ReadOrder>)> {
+        let mut read = TextsInReadOrder::default();
+        held.visit_message_search_texts(ordinals, |text| {
+            read.push(
+                layout_key(text.field, text.ordinal, text.order),
+                text.origin,
+                text.text,
+            );
+            ControlFlow::Continue(())
+        })?;
+        let (texts, group_ends) = in_layout_order(std::slice::from_ref(&read));
+        let laid = Self::of_texts(held.generation(), &texts, group_ends);
+        let places = laid
+            .viewer_order
+            .iter()
+            .map(|&position| texts[position as usize].4)
+            .collect();
+        Ok((laid, places))
+    }
+
     /// True when [`Self::read_after`] of the copy `generation` can merge an
     /// append into these texts: their copy is of `generation`'s numbering.
     /// A copy of another numbering, as after a rebuild, is read whole.
@@ -121,17 +163,23 @@ impl SessionSearchTexts {
         let mut added_in_order = added.texts().collect::<Vec<_>>();
         added_in_order.sort_by_key(|(key, _)| *key);
         let mut added_in_order = added_in_order.into_iter().peekable();
-        let mut texts: Vec<LaidText> = Vec::with_capacity(self.texts.len() + added.texts.len());
+        let mut viewer_index = vec![u32::MAX; self.texts.len()];
+        for (index, &position) in self.viewer_order.iter().enumerate() {
+            viewer_index[position as usize] =
+                u32::try_from(index).expect("a session holds fewer than 4 billion texts");
+        }
+        let mut texts: Vec<LaidText<ReadPlace>> =
+            Vec::with_capacity(self.texts.len() + added.texts.len());
         let mut group_ends = [0; LAID_OUT_GROUPS.len()];
         let mut group_start = 0;
         for (index, group) in LAID_OUT_GROUPS.into_iter().enumerate() {
             let held = group_start..self.group_ends[index];
             group_start = held.end;
             let mut added_to_group = Vec::new();
-            while let Some(((_, placement, _), (text, origin, breaks))) =
+            while let Some(((_, placement, order), (text, origin, breaks))) =
                 added_in_order.next_if(|((added, ..), _)| *added == group)
             {
-                added_to_group.push((text, placement, origin, breaks));
+                added_to_group.push((text, placement, origin, breaks, ReadPlace::Read(order)));
             }
             let added_outside = added_to_group
                 .partition_point(|(_, placement, ..)| placement.is_outside_messages());
@@ -147,6 +195,7 @@ impl SessionSearchTexts {
                             self.placements[position],
                             self.origins[position],
                             self.line_breaks_of(position),
+                            ReadPlace::Kept(viewer_index[position]),
                         )
                     })
             };
@@ -161,16 +210,32 @@ impl SessionSearchTexts {
 
     /// `texts`, in their layout order: the texts of the copy `generation`,
     /// the last text of each of [`LAID_OUT_GROUPS`] before its `group_ends`.
-    fn of_texts(
+    /// The viewer shows them, all but the sub-agent metadata, by their place.
+    fn of_texts<P: Ord + Copy + Send + Sync>(
         generation: i64,
-        texts: &[LaidText],
+        texts: &[LaidText<P>],
         group_ends: [usize; LAID_OUT_GROUPS.len()],
     ) -> Self {
         let placements = texts.iter().map(|&(_, placement, ..)| placement).collect();
-        let origins = texts.iter().map(|&(_, _, origin, _)| origin).collect();
+        let origins = texts.iter().map(|&(_, _, origin, ..)| origin).collect();
+        let metadata_group = LAID_OUT_GROUPS
+            .iter()
+            .position(|group| *group == FieldGroup::SubagentMetadata)
+            .expect("the sub-agent metadata is laid out");
+        let metadata_start = metadata_group
+            .checked_sub(1)
+            .map_or(0, |before| group_ends[before]);
+        let metadata = metadata_start..group_ends[metadata_group];
+        let mut viewer_order = (0..texts.len())
+            .filter(|position| !metadata.contains(position))
+            .map(|position| {
+                u32::try_from(position).expect("a session holds fewer than 4 billion texts")
+            })
+            .collect::<Vec<_>>();
+        viewer_order.par_sort_by_key(|&position| texts[position as usize].4);
         let mut line_breaks = Vec::new();
         let mut broken_texts = Vec::new();
-        for (position, &(.., breaks)) in texts.iter().enumerate() {
+        for (position, &(.., breaks, _)) in texts.iter().enumerate() {
             if !breaks.is_empty() {
                 broken_texts.push((
                     u32::try_from(position).expect("a session holds fewer than 4 billion texts"),
@@ -197,6 +262,7 @@ impl SessionSearchTexts {
             line_breaks: line_breaks.into_boxed_slice(),
             broken_texts: broken_texts.into_boxed_slice(),
             group_ends,
+            viewer_order: viewer_order.into_boxed_slice(),
         }
     }
 
@@ -217,18 +283,77 @@ impl SessionSearchTexts {
     /// line containing a byte, as the stored text breaks its lines. The space
     /// in place of a line break ends the line before it.
     pub(super) fn line_at(&self, position: usize) -> impl Fn(usize) -> Range<usize> + '_ {
-        let length = self.texts[position].len();
-        let breaks = self.line_breaks_of(position);
-        move |byte| {
-            let next = breaks.partition_point(|&line_break| (line_break as usize) < byte);
-            let start = next
-                .checked_sub(1)
-                .map_or(0, |previous| breaks[previous] as usize + 1);
-            let end = breaks
-                .get(next)
-                .map_or(length, |&line_break| line_break as usize);
-            start..end
+        let text = self.text_at(position);
+        let breaks = LineBreaks::Spaces(self.line_breaks_of(position));
+        move |byte| breaks.line_around(text, byte)
+    }
+
+    /// The text the viewer shows at `index` in its order.
+    pub(crate) fn viewer_text(&self, index: usize) -> &str {
+        self.text_at(self.viewer_order[index] as usize)
+    }
+
+    /// The count of the texts the viewer shows.
+    pub(crate) fn viewer_text_count(&self) -> usize {
+        self.viewer_order.len()
+    }
+
+    /// The number of the message of the text the viewer shows at `index` in
+    /// its order; `None` for a text outside every message.
+    pub(crate) fn viewer_message(&self, index: usize) -> Option<usize> {
+        match self.placements[self.viewer_order[index] as usize] {
+            Placement::Message(ordinal) => Some(ordinal),
+            Placement::OutsideMessages { .. } => None,
         }
+    }
+
+    /// The byte range of the first line of the text the viewer shows at
+    /// `index`.
+    pub(crate) fn viewer_first_line(&self, index: usize) -> Range<usize> {
+        self.line_at(self.viewer_order[index] as usize)(0)
+    }
+
+    /// The texts the viewer shows at `indices`, each of `origin`, in the
+    /// order of `indices`, each with its index.
+    pub(super) fn viewer_texts_at<'t>(
+        &'t self,
+        indices: &'t [usize],
+        origin: SearchOrigin,
+    ) -> impl Iterator<Item = (usize, LinedText<'t>)> + 't {
+        indices
+            .iter()
+            .filter(move |&&index| self.origins[self.viewer_order[index] as usize] == origin)
+            .map(|&index| (index, self.lined_viewer_text(index)))
+    }
+
+    /// The text the viewer shows at `index` in its order, with its origin
+    /// and line breaks.
+    fn lined_viewer_text(&self, index: usize) -> LinedText<'_> {
+        let position = self.viewer_order[index] as usize;
+        let (text, origin) = self.searched_at(position);
+        LinedText {
+            origin,
+            text,
+            breaks: LineBreaks::Spaces(self.line_breaks_of(position)),
+        }
+    }
+
+    /// The texts the viewer shows, in its order.
+    pub(super) fn viewer_texts(&self) -> impl Iterator<Item = LinedText<'_>> + '_ {
+        (0..self.viewer_order.len()).map(|index| self.lined_viewer_text(index))
+    }
+
+    /// The texts of `origin` the viewer shows, in its order, each with its
+    /// index there.
+    pub(super) fn viewer_texts_of(
+        &self,
+        origin: SearchOrigin,
+    ) -> impl Iterator<Item = (usize, LinedText<'_>)> + '_ {
+        self.viewer_order
+            .iter()
+            .enumerate()
+            .filter(move |&(_, &position)| self.origins[position as usize] == origin)
+            .map(|(index, _)| (index, self.lined_viewer_text(index)))
     }
 
     /// The line breaks of the text at `position`: empty for a text without
@@ -488,6 +613,16 @@ impl TextsInReadOrder {
 /// layout order. Texts of equal keys keep their order in `pieces`. Sorts and
 /// copies across threads.
 fn laid_out(generation: i64, pieces: Vec<TextsInReadOrder>) -> SessionSearchTexts {
+    let (texts, group_ends) = in_layout_order(&pieces);
+    SessionSearchTexts::of_texts(generation, &texts, group_ends)
+}
+
+/// The texts of `pieces` in layout order, each with its place in the
+/// session, and the end of each of [`LAID_OUT_GROUPS`]. Texts of equal keys
+/// keep their order in `pieces`.
+fn in_layout_order(
+    pieces: &[TextsInReadOrder],
+) -> (Vec<LaidText<'_, ReadOrder>>, [usize; LAID_OUT_GROUPS.len()]) {
     // Sort each text's key with its piece and its place in the piece: the
     // sort then moves these, without the text's range, origin and line
     // breaks.
@@ -504,12 +639,12 @@ fn laid_out(generation: i64, pieces: Vec<TextsInReadOrder>) -> SessionSearchText
         .map(|group| ordered.partition_point(|((text_group, ..), ..)| *text_group <= group));
     let texts = ordered
         .iter()
-        .map(|&((_, placement, _), piece, text)| {
+        .map(|&((_, placement, order), piece, text)| {
             let (text, origin, breaks) = pieces[piece].text_at(text);
-            (text, placement, origin, breaks)
+            (text, placement, origin, breaks, order)
         })
         .collect::<Vec<_>>();
-    SessionSearchTexts::of_texts(generation, &texts, group_ends)
+    (texts, group_ends)
 }
 
 /// `texts`, in their order, each after a separator once the joined text
@@ -915,8 +1050,13 @@ impl SearchTextsInMemory {
     /// The texts search reads for `conversation`'s session: its copy's, or
     /// until they are read, those of the newest earlier copy read.
     pub fn get(&self, conversation: &Conversation) -> Option<&SessionSearchTexts> {
+        self.shared(conversation).map(|texts| &**texts)
+    }
+
+    /// [`Self::get`], shared.
+    pub fn shared(&self, conversation: &Conversation) -> Option<&Arc<SessionSearchTexts>> {
         let held = self.held_session(conversation)?;
-        held.texts.as_ref().map(|held| &*held.texts)
+        held.texts.as_ref().map(|held| &held.texts)
     }
 
     /// The reason the read of `conversation`'s copy didn't return its texts;
@@ -1083,6 +1223,7 @@ mod tests {
                     Placement::Message(ordinal),
                     SearchOrigin::Said,
                     &[][..],
+                    ReadPlace::Kept(ordinal as u32),
                 )
             })
             .collect::<Vec<_>>();

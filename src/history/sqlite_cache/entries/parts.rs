@@ -3,7 +3,7 @@ use super::search::{ENTRY_SEARCH_FIELDS, EntrySearch, TextOrigin, TextPlace};
 use super::write::SearchPlace;
 use super::{Selection, text_with_codes};
 use crate::agent::sanitize::{split_terminal_codes, without_terminal_codes};
-use crate::agent::transcript::tool_result_item_text;
+use crate::agent::transcript::{tool_call_first_line, tool_result_item_text};
 use crate::log_entry::{ContentBlock, Tool};
 use crate::search::SearchOrigin;
 use rusqlite::types::{ToSqlOutput, Value as SqlValue, ValueRef};
@@ -26,6 +26,39 @@ pub(super) struct Writer<'connection> {
 /// `parts_calls`.
 const STORED_CALL_TOOL: &str =
     "SELECT tool FROM parts WHERE session = ?1 AND call_id = ?2 AND kind = 'call' LIMIT 1";
+
+/// The name, tool and input of the call answered by the session `?1`'s
+/// search text at `search_position` `?3` of its entry at sequence `?2`: the
+/// entry through its sequence, the text among the entry's parts, the call
+/// through `parts_calls`.
+const ANSWERED_CALL: &str = "SELECT c.name, c.tool, c.json FROM entries e \
+     JOIN parts r ON r.entry = e.id \
+     JOIN parts c ON c.session = e.session AND c.call_id = r.call_id AND c.kind = 'call' \
+     WHERE e.session = ?1 AND e.sequence = ?2 AND r.search_position = ?3 AND r.kind <> 'call' \
+     LIMIT 1";
+
+/// The first line of the call answered by the session `session`'s search
+/// text at `place`, as search reads the call; `None` when the session
+/// doesn't store that call.
+pub(in crate::history::sqlite_cache) fn answered_call_first_line(
+    connection: &Connection,
+    session: i64,
+    place: crate::history::sqlite_cache::ReadOrder,
+) -> rusqlite::Result<Option<String>> {
+    connection
+        .prepare_cached(ANSWERED_CALL)?
+        .query_row(params![session, place.sequence, place.position], |row| {
+            let name = row.get::<_, Option<String>>(0)?.unwrap_or_default();
+            let tool = row
+                .get::<_, Option<String>>(1)?
+                .and_then(tool_of_text)
+                .unwrap_or_default();
+            let input = super::json_value(row.get::<_, Option<String>>(2)?.as_deref())?
+                .unwrap_or(Value::Null);
+            Ok(tool_call_first_line(&name, tool, &input))
+        })
+        .optional()
+}
 
 /// The id, call id and origin of each searched text of the session `?1`
 /// that answers a call.
@@ -1026,6 +1059,33 @@ mod tests {
             plan.contains("SEARCH parts USING COVERING INDEX parts_calls ")
                 && !plan.contains("SCAN"),
             "the lookup reads the calls index alone: {plan}"
+        );
+    }
+
+    /// A search's lookup of the call a result answers reads the result's
+    /// entry, the entry's parts and the call through indexes, whatever the
+    /// session's size.
+    #[test]
+    fn answered_call_lookup_reads_through_indexes_without_scanning() {
+        let connection = rusqlite::Connection::open_in_memory().unwrap();
+        connection
+            .execute_batch(crate::history::sqlite_cache::schema::CREATE)
+            .unwrap();
+        let plan = connection
+            .prepare(&format!("EXPLAIN QUERY PLAN {}", super::ANSWERED_CALL))
+            .unwrap()
+            .query_map([1, 1, 1], |row| row.get::<_, String>(3))
+            .unwrap()
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .unwrap()
+            .join("\n");
+
+        assert!(
+            plan.contains("SEARCH e USING ")
+                && plan.contains("SEARCH r USING INDEX sqlite_autoindex_parts_1 ")
+                && plan.contains("SEARCH c USING INDEX parts_calls ")
+                && !plan.contains("SCAN"),
+            "the lookup reads each table through an index: {plan}"
         );
     }
 }

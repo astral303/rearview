@@ -302,6 +302,7 @@ fn within_doesnt_embed_once_list_or_cache_generation_passages_are_embedded_for_e
                             &target.conversation,
                             &target.resolved,
                             &target.transcript,
+                            None,
                         )
                     });
                     if !window.is_active() && output.every_hit().next().is_none() {

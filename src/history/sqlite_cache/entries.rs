@@ -38,6 +38,7 @@ pub(super) use hashes::{read as read_hashes, read_sequenced as read_sequenced_ha
 #[cfg(test)]
 pub(super) use parts::PART_ROW_BUILDS;
 pub(super) use parts::SearchOnlyKind;
+pub(super) use parts::answered_call_first_line;
 pub(super) use rows::{RowsStart, SessionRows};
 #[cfg(test)]
 pub(super) use semantic::SEMANTIC_TURNS;

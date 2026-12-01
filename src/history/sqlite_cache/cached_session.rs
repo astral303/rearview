@@ -293,6 +293,31 @@ impl HeldCopy<'_> {
         super::search_texts::visit_texts_within(self.connection, self.session, window, visit)
     }
 
+    /// Calls `visit` with each search text of the messages numbered
+    /// `ordinals`, in ascending order, as
+    /// [`super::search_texts::visit_message_texts`] does.
+    pub(crate) fn visit_message_search_texts(
+        &self,
+        ordinals: &[usize],
+        visit: impl FnMut(super::search_texts::SearchText<'_>) -> std::ops::ControlFlow<()>,
+    ) -> Result<()> {
+        super::search_texts::visit_message_texts(self.connection, self.session, ordinals, visit)
+    }
+
+    /// The first line of the call the search text at `place` answers, as
+    /// search reads the call; `None` for a text answering a call the session
+    /// doesn't store, and for a text answering none.
+    pub(crate) fn answered_call_first_line(
+        &self,
+        place: super::ReadOrder,
+    ) -> Result<Option<String>> {
+        Ok(entries::answered_call_first_line(
+            self.connection,
+            self.session,
+            place,
+        )?)
+    }
+
     /// The append that wrote this copy over the copy of `generation`; `None`
     /// when another write wrote it.
     pub(crate) fn append_on(&self, generation: i64) -> Result<Option<StoredAppend>> {
@@ -370,6 +395,7 @@ impl HeldCopy<'_> {
             transcript: crate::agent::transcript::AgentTranscript::from_stored(path, stored)?,
             places: entries::read_hit_places(self.connection, self.session, ordinals)?,
             copy_generation: Some(self.generation),
+            lines: None,
         })
     }
 }
@@ -459,6 +485,36 @@ impl CachedSession {
     ) -> CopyRead<T> {
         read_copy_with(self.wait, &self.base, &self.address, read)
     }
+}
+
+/// `read`'s result over the copy at each of `addresses`, by its index there,
+/// each read as [`read_copy_without_waiting`] reads it, through one
+/// connection to the cache under `base`: opening the cache costs more than a
+/// small read of one copy. A busy error fails the whole read, for
+/// [`super::read_copy_when_unlocked`] to wait through.
+pub(crate) fn read_each_copy_without_waiting<T>(
+    base: &CacheBase,
+    addresses: &[&SessionAddress],
+    mut read: impl FnMut(usize, &HeldCopy<'_>) -> Result<T>,
+) -> CopyRead<Vec<CopyRead<T>>> {
+    if addresses.is_empty() {
+        return Ok(Vec::new());
+    }
+    let Some(cache) = ReaderWait::Waiting(std::time::Duration::ZERO).open(base)? else {
+        return Err(CopyMiss::NotThere);
+    };
+    addresses
+        .iter()
+        .enumerate()
+        .map(
+            |(index, address)| match cache.read_copy_at(address, |held| read(index, held)) {
+                Err(CopyMiss::ReadError(error)) if super::is_busy_error(&error) => {
+                    Err(CopyMiss::ReadError(error))
+                }
+                read => Ok(read),
+            },
+        )
+        .collect()
 }
 
 /// Fails with [`AppError::SessionCacheSourceChanged`] when a transcript of

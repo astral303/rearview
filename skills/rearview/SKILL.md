@@ -115,9 +115,14 @@ protocol agent-search mode=lexical cut=none chars=6000 policy=per-hit groups=1 h
 query text=auth%20cache%20bug hits=1
 groups count=1
 conversation rank=1 project=pr_0123456789abcdef uuid=12345678-1234-4234-9234-123456789abc ref=ch_1234abcd5678 score=31.418034 hits=1 total=1 : fix auth cache
-hit project=pr_0123456789abcdef uuid=12345678-1234-4234-9234-123456789abc ref=ch_1234abcd5678 anchors=ma_0123456789abcdef source=lexical score=12.500000 hit=m8 at=2026-07-20T14:30:12 | auth cache bug repro
+hit project=pr_0123456789abcdef uuid=12345678-1234-4234-9234-123456789abc ref=ch_1234abcd5678 anchors=ma_0123456789abcdef source=lexical origin=said score=12.500000 hit=m8 at=2026-07-20T14:30:12 | auth cache bug repro
 read ref=ch_1234abcd5678:m7..m9 hit=m8 tools=false tool-results=false thinking=false subagents=false
 ```
+
+A lexical or exact hit's matching line follows `|`. `origin=` names what the session did
+with it: `wrote`, `said`, `ran`, `output` or `read`. A line in a tool call
+or its result follows the call's first line and ` · `. `terms=2/3`: the
+line contains two of the query's three terms.
 
 Copy an emitted `read ref=...` or `refs=...` recipe into the next command.
 Preserve its visibility policy: add the CLI flag for each `=true` and leave

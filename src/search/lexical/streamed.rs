@@ -62,6 +62,9 @@ pub(super) fn collect_all<C: Borrow<Conversation> + Sync>(
             found
         }
     };
+    for counts in stored.counts.values_mut() {
+        counts.texts_contain_term = counts.contains_a_term();
+    }
     if !surface.window().is_active() {
         let mut matcher = query.matcher();
         for (index, counts) in &mut stored.counts {
@@ -529,6 +532,7 @@ fn body_field(
         line_bonus: line.map_or(0.0, |(_, bonus)| bonus),
         word_details: term_details,
         origins,
+        texts_contain_term: counts.texts_contain_term,
     }
 }
 
@@ -571,6 +575,7 @@ fn field_score(
         line_bonus: 0.0,
         word_details,
         origins: Vec::new(),
+        texts_contain_term: false,
     }
 }
 

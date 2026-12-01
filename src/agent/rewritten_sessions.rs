@@ -55,6 +55,7 @@ fn read_hits(
         ranking,
         row,
         ranking.hit_messages.of(index).expect("the scan counted it"),
+        usize::MAX,
         &key,
     )
     .unwrap()

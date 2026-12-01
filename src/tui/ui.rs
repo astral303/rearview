@@ -1,20 +1,21 @@
 use crate::clock::{Moment, Zone};
 use crate::config::KeyBindings;
 use crate::history::{Conversation, LoadProgress, OtherRearview};
-use crate::search::LexicalEvidence;
 use crate::search::lexical::stops::StopQuery;
+use crate::search::list_line::OriginStopCounts;
 #[cfg(test)]
 use crate::search::preview::find_normalized_match_ranges;
 use crate::search::preview::{
     HighlightQuery, build_context_segments_from_ranges, build_literal_context_segments,
     build_match_segments, build_match_segments_for_query, merge_match_ranges, sanitize_preview,
-    simple_truncate,
+    simple_truncate, truncate_around_ranges,
 };
 use crate::search::query::{EXACT_HINT, QueryKind};
+use crate::search::{LexicalEvidence, ListLine, SearchOrigin};
 use crate::tui::actions_menu::{self, ActionAvailability, SessionAction};
 use crate::tui::app::{
     App, AppMode, DialogMode, HeaderRow, ListSearchMode, LoadingState, OpenSessionStatus,
-    SemanticResultMetadata, ViewSearchMode, ViewState, list_lines_per_item,
+    RowCounts, RowLine, SemanticResultMetadata, ViewSearchMode, ViewState, list_lines_per_item,
 };
 use crate::tui::theme::{self, Theme};
 use crate::tui::viewer::{
@@ -2170,6 +2171,7 @@ fn render_list(frame: &mut Frame, app: &App, area: Rect) {
     let frame_inputs = ListFrameInputs {
         width,
         query: &highlight_query,
+        stop_query: StopQuery::parse(app.shown_results_query()),
         search_mode: app.list_search_mode(),
         source_label_column: app
             .has_multiple_sources()
@@ -2201,7 +2203,11 @@ fn render_list(frame: &mut Frame, app: &App, area: Rect) {
                 conv,
                 &frame_inputs,
                 app.semantic_result_metadata(conv_idx),
-                app.lexical_evidence(conv_idx),
+                RowEvidence {
+                    lexical: app.lexical_evidence(conv_idx),
+                    line: app.list_line(conv_idx),
+                    counts: app.selected_row_counts(conv_idx),
+                },
             );
             let is_selected = app.selected() == Some(offset + relative_idx);
             style_list_row(
@@ -2232,6 +2238,8 @@ const ROW_INDICATOR: &str = " ▌ ";
 struct ListFrameInputs<'a> {
     width: usize,
     query: &'a HighlightQuery,
+    /// The query's terms as the session's line matches them.
+    stop_query: StopQuery,
     search_mode: ListSearchMode,
     /// The source label column's width when more than one source is listed;
     /// `None` leaves the project name unlabelled.
@@ -2254,17 +2262,58 @@ struct ListRow {
     duration: Option<String>,
     timestamp: String,
     recency: Recency,
+    /// The label slot in front of `preview`, padded to [`LINE_LABEL_WIDTH`]:
+    /// the origin of the session's line, or the spinner's glyph or blank
+    /// columns while the row waits for its line; `None` for a row without a
+    /// line to show.
+    line_label: Option<String>,
     preview: String,
+    /// The selected row's counts of stops by origin, or the spinner's glyph
+    /// while they are counted, after the preview and the blank columns
+    /// ending the line at the row's width.
+    counts: Option<(usize, String)>,
     /// The surroundings of a literal match the preview hides, on a line of
     /// its own.
     context: Option<String>,
 }
 
+/// A lexical search row's matches: the session's line once found, otherwise
+/// its evidence; and the selected row's counts.
+#[derive(Clone, Copy, Default)]
+struct RowEvidence<'a> {
+    lexical: Option<&'a LexicalEvidence>,
+    line: Option<RowLine<'a>>,
+    counts: Option<RowCounts<'a>>,
+}
+
+/// The blank columns between a row's origin label and its line.
+const LINE_LABEL_GAP: usize = 2;
+
+/// The columns of the label slot in front of a row's line: the longest
+/// origin name, then [`LINE_LABEL_GAP`].
+const LINE_LABEL_WIDTH: usize = longest_origin_name() + LINE_LABEL_GAP;
+
+const fn longest_origin_name() -> usize {
+    let mut longest = 0;
+    let mut index = 0;
+    while index < SearchOrigin::ALL.len() {
+        let length = SearchOrigin::ALL[index].name().len();
+        if length > longest {
+            longest = length;
+        }
+        index += 1;
+    }
+    longest
+}
+
+/// The blank columns before the selected row's counts.
+const COUNTS_GAP: usize = 2;
+
 fn build_list_row(
     conv: &Conversation,
     frame_inputs: &ListFrameInputs,
     semantic_metadata: Option<&SemanticResultMetadata>,
-    lexical_evidence: Option<&LexicalEvidence>,
+    evidence: RowEvidence<'_>,
 ) -> ListRow {
     let width = frame_inputs.width;
     let semantic_mode = frame_inputs.search_mode == ListSearchMode::Semantic;
@@ -2361,8 +2410,38 @@ fn build_list_row(
             .unwrap_or(0);
     let padding = width.saturating_sub(left_len + right_len + 1);
 
-    let (preview, context) =
-        preview_and_context(conv, frame_inputs, semantic_metadata, lexical_evidence);
+    let shown_line = evidence
+        .line
+        .filter(|_| !semantic_mode && !frame_inputs.query.context_text().is_empty());
+    let label_slot = |label: &str| format!("{label:<LINE_LABEL_WIDTH$}");
+    let (line_label, preview, counts, context) = match shown_line {
+        Some(RowLine::Found(line)) => {
+            let (preview, counts) =
+                line_and_counts(line, &frame_inputs.stop_query, evidence.counts, width);
+            (
+                Some(label_slot(line.origin().name())),
+                preview,
+                counts,
+                None,
+            )
+        }
+        Some(RowLine::Awaited(glyph)) => {
+            let (preview, context) = preview_and_context(
+                conv,
+                frame_inputs,
+                semantic_metadata,
+                evidence.lexical,
+                LINE_LABEL_WIDTH,
+            );
+            let glyph = glyph.map(String::from).unwrap_or_default();
+            (Some(label_slot(&glyph)), preview, None, context)
+        }
+        None => {
+            let (preview, context) =
+                preview_and_context(conv, frame_inputs, semantic_metadata, evidence.lexical, 0);
+            (None, preview, None, context)
+        }
+    };
 
     ListRow {
         project,
@@ -2374,24 +2453,77 @@ fn build_list_row(
         duration,
         timestamp,
         recency,
+        line_label,
         preview,
+        counts,
         context,
     }
 }
 
+/// The session's line truncated around its terms to the row's `width`
+/// after its origin label, and the counts, `counts` when given, at the
+/// row's end with the blank columns before them. The line is truncated
+/// first; counts that don't fit after a line of one column are left out.
+fn line_and_counts(
+    line: &ListLine,
+    query: &StopQuery,
+    counts: Option<RowCounts<'_>>,
+    width: usize,
+) -> (String, Option<(usize, String)>) {
+    let line_budget = width.saturating_sub(4 + LINE_LABEL_WIDTH);
+    let counts = counts
+        .map(|counts| match counts {
+            RowCounts::Counted(counts) => format_stop_counts(counts),
+            RowCounts::Counting(glyph) => glyph.to_string(),
+        })
+        .filter(|counts| UnicodeWidthStr::width(counts.as_str()) + COUNTS_GAP < line_budget);
+    let counts_width = counts.as_ref().map_or(0, |counts| {
+        UnicodeWidthStr::width(counts.as_str()) + COUNTS_GAP
+    });
+    let text = line.text();
+    let ranges = query
+        .finder()
+        .term_ranges(text)
+        .into_iter()
+        .map(|range| (range.start, range.end))
+        .collect();
+    let preview = truncate_around_ranges(text, ranges, line_budget - counts_width);
+    let counts = counts.map(|counts| {
+        let padding = line_budget
+            .saturating_sub(UnicodeWidthStr::width(counts.as_str()))
+            .saturating_sub(UnicodeWidthStr::width(preview.as_str()));
+        (padding, counts)
+    });
+    (preview, counts)
+}
+
+/// Each origin's count of stops, in precedence order, a count of zero left
+/// out: `wrote 1 · said 2`.
+fn format_stop_counts(counts: &OriginStopCounts) -> String {
+    SearchOrigin::ALL
+        .iter()
+        .zip(counts)
+        .filter(|(_, count)| **count > 0)
+        .map(|(origin, count)| format!("{} {count}", origin.name()))
+        .collect::<Vec<_>>()
+        .join(" · ")
+}
+
 /// The preview line and, when a literal match hides outside it, the context
-/// line, each truncated to the row's width.
+/// line, each truncated to the row's width: the preview after a label slot
+/// `label_width` columns wide.
 fn preview_and_context(
     conv: &Conversation,
     frame_inputs: &ListFrameInputs,
     semantic_metadata: Option<&SemanticResultMetadata>,
     lexical_evidence: Option<&LexicalEvidence>,
+    label_width: usize,
 ) -> (String, Option<String>) {
     let width = frame_inputs.width;
     let semantic_mode = frame_inputs.search_mode == ListSearchMode::Semantic;
     let query_normalized = frame_inputs.query.context_text();
 
-    let max_preview_len = width.saturating_sub(4);
+    let max_preview_len = width.saturating_sub(4 + label_width);
     let lexical_evidence =
         lexical_evidence.filter(|_| !semantic_mode || semantic_metadata.is_none());
     let lexical_context = lexical_evidence.and_then(|evidence| {
@@ -2523,12 +2655,22 @@ fn style_list_row<'a>(
     let header = Line::from(header_spans).style(selection_bg);
 
     let mut preview_spans = vec![Span::styled(ROW_INDICATOR, indicator_style)];
+    if let Some(label) = row.line_label {
+        preview_spans.push(Span::styled(label, Style::default().fg(rgb(th().accent))));
+    }
     preview_spans.extend(highlight(
         query,
         &row.preview,
         Style::default().fg(rgb(th().preview)),
         highlight_style,
     ));
+    if let Some((padding, counts)) = row.counts {
+        preview_spans.push(Span::raw(" ".repeat(padding)));
+        preview_spans.push(Span::styled(
+            counts,
+            Style::default().fg(rgb(th().text_muted)),
+        ));
+    }
     let preview = Line::from(preview_spans).style(selection_bg);
 
     let context_line = row.context.map(|context_text| {
@@ -3270,23 +3412,31 @@ mod tests {
         let frame_inputs = ListFrameInputs {
             width,
             query: &query,
+            stop_query: StopQuery::parse(""),
             search_mode: ListSearchMode::Lexical,
             source_label_column: None,
             now: a_month_later(),
         };
-        build_list_row(conversation, &frame_inputs, None, None)
+        build_list_row(conversation, &frame_inputs, None, RowEvidence::default())
     }
 
     fn semantic_row(width: usize, query: &str, metadata: &SemanticResultMetadata) -> ListRow {
+        let stop_query = StopQuery::parse(query);
         let query = HighlightQuery::parse(query);
         let frame_inputs = ListFrameInputs {
             width,
             query: &query,
+            stop_query,
             search_mode: ListSearchMode::Semantic,
             source_label_column: None,
             now: a_month_later(),
         };
-        build_list_row(&test_conversation(), &frame_inputs, Some(metadata), None)
+        build_list_row(
+            &test_conversation(),
+            &frame_inputs,
+            Some(metadata),
+            RowEvidence::default(),
+        )
     }
 
     /// The columns the header fills: the indicator, the left parts, the
@@ -3905,6 +4055,7 @@ mod tests {
         let frame_inputs = ListFrameInputs {
             width: 120,
             query: &query,
+            stop_query: StopQuery::parse(""),
             search_mode: ListSearchMode::Lexical,
             source_label_column: Some(crate::history::provider::list_label_column_width()),
             now: a_month_later(),
@@ -3921,7 +4072,7 @@ mod tests {
             conversation.custom_title = None;
             conversation.summary = None;
 
-            let row = build_list_row(&conversation, &frame_inputs, None, None);
+            let row = build_list_row(&conversation, &frame_inputs, None, RowEvidence::default());
 
             assert_eq!(row.project, expected);
         }

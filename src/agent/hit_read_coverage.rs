@@ -370,6 +370,7 @@ fn session_replaced_after_ranking_reads_hit_messages_of_its_new_copy() {
         &ranking,
         &conversations[0],
         hits,
+        usize::MAX,
         &key,
     )
     .unwrap()
@@ -446,6 +447,7 @@ impl SearchCase<'_> {
                         &ranking,
                         &self.conversations[index],
                         hits,
+                        crate::agent::search::retrieval_hits_per_session(&request),
                         key,
                     )?
                     .expect("the cache holds the session");
@@ -463,8 +465,26 @@ impl SearchCase<'_> {
             keys,
             &ranking.ranked,
             SessionReader {
-                read: |_, _: &AgentConversationKey| {
-                    Ok(Some(SearchedTranscript::from(self.whole.clone())))
+                read: |index, _: &AgentConversationKey| {
+                    let hits = ranking.hit_messages.of(index).expect("the scan counted it");
+                    let copy = self.conversations[index]
+                        .cached_session
+                        .as_ref()
+                        .expect("the row reads its copy");
+                    let (_, lines) = copy
+                        .read_copy(|held| {
+                            crate::search::hit_lines::read_hit_lines(
+                                held,
+                                hits,
+                                ranking.stop_query(),
+                                crate::agent::search::retrieval_hits_per_session(&request),
+                            )
+                        })
+                        .expect("the cache holds the session");
+                    Ok(Some(SearchedTranscript {
+                        lines: Some(lines),
+                        ..SearchedTranscript::from(self.whole.clone())
+                    }))
                 },
                 bytes: |_, key: &AgentConversationKey| key.transcript_bytes,
             },
@@ -497,7 +517,7 @@ fn windows(row: &Conversation) -> Vec<TimeFilter> {
 
 /// Words, adjacent word pairs, quoted phrases and identifiers from the
 /// segments `transcript`'s search reads, each in lexical and exact mode.
-fn queries(transcript: &AgentTranscript) -> Vec<(String, SearchMode)> {
+pub(super) fn queries(transcript: &AgentTranscript) -> Vec<(String, SearchMode)> {
     let segments = segment_texts(transcript, TimeFilter::default());
     let mut words = BTreeSet::new();
     let mut pairs = BTreeSet::new();

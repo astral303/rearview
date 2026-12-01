@@ -165,6 +165,14 @@ the protocol adds it here, in the same pull request:
 - **An address names its container first:** `s3:m5`, not `m5 s3`.
 - **`agent search` lists sessions in the order the session list shows them
   for the same query** (consistency).
+- **A hit shows the line the viewer stops on** (consistency): its preview is
+  the first line of its message the viewer's next match (`n`) stops on,
+  `origin=` is the label the session list shows, and `terms=K/N` marks a line
+  containing K of the query's N terms. Limits:
+  - A lexical or exact search without a time window shows the session
+    list's line as a session's first hit.
+  - Hybrid search sorts a session's hits by score.
+  - `--after` and `--before` narrow the messages a hit can be in.
 - **Fill the grid before adding an address form or a flag.** List each
   agent command against each address form and each flag. A rejected cell
   is a decision the pull request states, not a default of the parser.

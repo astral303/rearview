@@ -1108,6 +1108,19 @@ fn non_empty_text(text: &str) -> Option<String> {
 /// value is empty, as for input the viewer shows as JSON, the header is the
 /// call's name and input keys.
 pub(crate) fn tool_call_text(name: &str, tool: Tool, input: &Value) -> String {
+    let text = searched_call_header(name, tool, input);
+    let body = tool_call_body(tool, input).and_then(searched_body);
+    with_body(text, body.as_deref())
+}
+
+/// The first line of [`tool_call_text`], without reading the call's body.
+pub(crate) fn tool_call_first_line(name: &str, tool: Tool, input: &Value) -> String {
+    let header = searched_call_header(name, tool, input);
+    header.lines().next().unwrap_or_default().to_owned()
+}
+
+/// The header of [`tool_call_text`].
+fn searched_call_header(name: &str, tool: Tool, input: &Value) -> String {
     let header = tool_call_header(name, tool, input);
     let header_text = if header.value.trim().is_empty() {
         name_and_input_keys(name, input, MAX_AGENT_SEGMENT_CHARS)
@@ -1120,9 +1133,7 @@ pub(crate) fn tool_call_text(name: &str, tool: Tool, input: &Value) -> String {
     } else {
         format!("{}{}", header.prefix, header.value)
     };
-    let text = sanitize_agent_text(&header_text);
-    let body = tool_call_body(tool, input).and_then(searched_body);
-    with_body(text, body.as_deref())
+    sanitize_agent_text(&header_text)
 }
 
 /// `body` as search reads it; `None` when blank.

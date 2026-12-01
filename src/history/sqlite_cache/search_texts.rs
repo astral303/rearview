@@ -100,6 +100,33 @@ pub(super) fn visit_texts_within(
     Ok(())
 }
 
+/// Calls `visit` with each search text of the messages of the session row
+/// `session` numbered `ordinals`, in ascending order, until `visit` breaks.
+/// Reads each run of consecutive numbers through `parts_by_message`.
+pub(super) fn visit_message_texts(
+    connection: &Connection,
+    session: i64,
+    ordinals: &[usize],
+    mut visit: impl FnMut(SearchText<'_>) -> ControlFlow<()>,
+) -> Result<()> {
+    let mut statement = connection.prepare_cached(&parts_of_messages_query())?;
+    let mut rest = ordinals;
+    while let Some(&start) = rest.first() {
+        let run = rest
+            .iter()
+            .enumerate()
+            .take_while(|&(offset, &ordinal)| ordinal == start + offset)
+            .count();
+        let end = rest[run - 1];
+        let rows = statement.query([session, start as i64, end as i64])?;
+        if SessionRead::visit_rows(rows, &mut visit)?.is_break() {
+            break;
+        }
+        rest = &rest[run..];
+    }
+    Ok(())
+}
+
 /// Calls `visit` with each of `append`'s search texts in the session row
 /// `session`, until `visit` breaks: the texts of its messages, those outside
 /// every message of its entries, and the sub-agent metadata. Each statement

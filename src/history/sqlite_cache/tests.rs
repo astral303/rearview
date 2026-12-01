@@ -169,6 +169,32 @@ pub(crate) fn mark_sessions_writing_where(base: &Path, column: &str, value: &str
 
 /// Renames the table `roots` of the session cache in `base`: every read of a
 /// session's row through its root fails.
+/// Stores text that isn't JSON as the input of each tool call of the
+/// sessions under `cache_key` in the session cache in `base`: a read of one
+/// of those calls fails.
+pub(crate) fn damage_call_inputs_of(base: &Path, cache_key: &str) {
+    let damaged = other_rearviews_connection(base)
+        .execute(
+            "UPDATE parts SET json = 'not JSON' WHERE kind = 'call' \
+             AND session IN (SELECT id FROM sessions WHERE cache_key = ?1)",
+            [cache_key],
+        )
+        .unwrap();
+    assert!(damaged > 0, "the session {cache_key} stores a tool call");
+}
+
+/// Stores a code that names no origin as the search origin of each searched
+/// part in the session cache in `base`: a read of their search texts fails.
+pub(crate) fn damage_search_origins(base: &Path) {
+    let damaged = other_rearviews_connection(base)
+        .execute(
+            "UPDATE parts SET search_origin = 99 WHERE search_origin IS NOT NULL",
+            [],
+        )
+        .unwrap();
+    assert!(damaged > 0, "the cache stores a searched part");
+}
+
 pub(crate) fn hide_roots_table(base: &Path) {
     other_rearviews_connection(base)
         .execute_batch("ALTER TABLE roots RENAME TO roots_hidden")

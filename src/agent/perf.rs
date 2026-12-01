@@ -480,9 +480,9 @@ impl DebugSearchPerf {
         result
     }
 
-    /// One record per stage, the number of results with evidence, and the
-    /// time since this `DebugSearchPerf` was created. Call it before printing
-    /// anything else, so the total leaves the printing out.
+    /// One record per stage, the number of results with a line or evidence,
+    /// and the time since this `DebugSearchPerf` was created. Call it before
+    /// printing anything else, so the total leaves the printing out.
     pub fn records(&self, evidence_rows: usize) -> String {
         let mut records = String::new();
         for (stage, time) in self
