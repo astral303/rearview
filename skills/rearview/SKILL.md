@@ -122,7 +122,9 @@ read ref=ch_1234abcd5678:m7..m9 hit=m8 tools=false tool-results=false thinking=f
 A lexical or exact hit's matching line follows `|`. `origin=` names what the session did
 with it: `wrote`, `said`, `ran`, `output` or `read`. A line in a tool call
 or its result follows the call's first line and ` · `. `terms=2/3`: the
-line contains two of the query's three terms.
+line contains two of the query's three terms. `hits=0 matched-in=title,summary`:
+a term is in those fields, not in a message; the session's recipe reads its
+first messages.
 
 Copy an emitted `read ref=...` or `refs=...` recipe into the next command.
 Preserve its visibility policy: add the CLI flag for each `=true` and leave
