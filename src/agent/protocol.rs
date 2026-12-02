@@ -278,6 +278,16 @@ pub enum ReadPriority {
     Tail(NonZeroUsize),
 }
 
+impl ReadPriority {
+    /// The count of a `--tail` read; `None` for another priority.
+    fn tail(&self) -> Option<NonZeroUsize> {
+        match self {
+            Self::Tail(count) => Some(*count),
+            _ => None,
+        }
+    }
+}
+
 /// A conversation a read or an outline shows, with the addresses its records
 /// print for its messages.
 #[derive(Clone, Copy, Debug)]
@@ -1494,24 +1504,15 @@ pub fn format_read_with_warnings(
                 .copied()
                 .filter(|message| is_in_window(message, options.window)),
         ));
-        let last_calls;
-        let request = match (&priority, request.call) {
-            // A tail counts a call and its results as one.
-            (ReadPriority::Tail(count), Some(calls)) => {
-                last_calls = ReadRequest {
-                    call: Some(calls.last_calls(count.get())),
-                    ..request.clone()
-                };
-                selected = requested_messages(&last_calls, index)?;
-                &last_calls
-            }
-            (ReadPriority::Tail(count), None) => {
-                selected = tail_messages(request, selected, index, *count, &shape);
-                request
-            }
-            _ => request,
-        };
-        let mut request_entries = read_entries(request, selected, index, &shape)?;
+        let (request, selected) = tail_of(
+            request,
+            selected,
+            index,
+            priority.tail(),
+            request_options,
+            zone,
+        )?;
+        let mut request_entries = read_entries(&request, selected, index, &shape)?;
         match slice {
             Some(ReadSlice::Match { texts, context }) => {
                 request_entries =
@@ -2705,15 +2706,44 @@ fn subagent_messages<'a>(
         .collect())
 }
 
-/// `selected` from its `count`th-last shown message of the counted thread
-/// onwards; all of `selected` when fewer than `count` of them show. A read
-/// of a sub-agent counts its messages, any other read the session's own.
+/// The request a read of `request` with `options` and `--tail` `tail`
+/// reads, and its messages among `request`'s `selected`; `request` and
+/// `selected` themselves without a tail. A tail counts a call and its
+/// results as one: on a range of calls, it reads the range's last calls.
+fn tail_of<'a>(
+    request: &ReadRequest<'a>,
+    selected: Vec<&'a AgentMessage>,
+    index: &'a TranscriptIndex<'a>,
+    tail: Option<NonZeroUsize>,
+    options: ProtocolOptions,
+    zone: Zone,
+) -> Result<(ReadRequest<'a>, Vec<&'a AgentMessage>)> {
+    let Some(count) = tail else {
+        return Ok((request.clone(), selected));
+    };
+    let Some(calls) = request.call else {
+        let tail = tail_messages(request, selected, index, count, options, zone);
+        return Ok((request.clone(), tail));
+    };
+    let last_calls = ReadRequest {
+        call: Some(calls.last_calls(count.get())),
+        ..request.clone()
+    };
+    let selected = requested_messages(&last_calls, index)?;
+    Ok((last_calls, selected))
+}
+
+/// `selected` from its `count`th-last message `options` show of the counted
+/// thread onwards; all of `selected` when fewer than `count` of them show. A
+/// read of a sub-agent counts its messages, any other read the session's
+/// own.
 fn tail_messages<'a>(
     request: &ReadRequest<'a>,
     mut selected: Vec<&'a AgentMessage>,
     index: &'a TranscriptIndex<'a>,
     count: NonZeroUsize,
-    shape: &ReadShape<'_>,
+    options: ProtocolOptions,
+    zone: Zone,
 ) -> Vec<&'a AgentMessage> {
     let start = selected
         .iter()
@@ -2725,9 +2755,9 @@ fn tail_messages<'a>(
                 request.resolved,
                 message,
                 index,
-                shape.options,
+                options,
                 CallLines::Collapsed,
-                shape.zone,
+                zone,
             )
             .is_some()
         })
