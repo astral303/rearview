@@ -141,6 +141,8 @@ impl std::error::Error for AgentError {}
 
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub enum AgentWarningKind {
+    /// A flag the command accepts without effect; `flag=` names it as typed.
+    IgnoredFlag,
     Skipped,
     MalformedTranscript,
     Io,
@@ -165,6 +167,7 @@ pub enum AgentWarningKind {
 impl AgentWarningKind {
     pub fn as_str(self) -> &'static str {
         match self {
+            Self::IgnoredFlag => "ignored-flag",
             Self::Skipped => "skipped",
             Self::MalformedTranscript => "malformed-transcript",
             Self::Io => "io",
@@ -179,6 +182,7 @@ impl AgentWarningKind {
     /// The kind `atom` names, as [`Self::as_str`] writes it.
     fn of_atom(atom: &str) -> Option<Self> {
         [
+            Self::IgnoredFlag,
             Self::Skipped,
             Self::MalformedTranscript,
             Self::Io,
@@ -205,10 +209,22 @@ const WRITES_STOPPED_SENTENCE: &str = "rearview could not update these sessions 
 pub struct AgentWarning {
     pub kind: AgentWarningKind,
     pub reference: Option<String>,
+    /// The fields the record prints after `ref=`, by name, as
+    /// [`AgentError::fields`] prints them.
+    pub fields: Vec<(&'static str, String)>,
     pub detail: String,
 }
 
 impl AgentWarning {
+    pub fn new(kind: AgentWarningKind, reference: Option<&str>, detail: impl Into<String>) -> Self {
+        Self {
+            kind,
+            reference: reference.map(str::to_string),
+            fields: Vec::new(),
+            detail: detail.into(),
+        }
+    }
+
     pub fn from_app_error(error: &crate::error::AppError, reference: Option<&str>) -> Self {
         if let crate::error::AppError::Agent(agent_error) = error {
             let mut warning = Self::from_error(agent_error);
@@ -217,27 +233,20 @@ impl AgentWarning {
             }
             return warning;
         }
-        Self {
-            kind: AgentWarningKind::Io,
-            reference: reference.map(str::to_string),
-            detail: error.to_string(),
-        }
+        Self::new(AgentWarningKind::Io, reference, error.to_string())
     }
 
     pub fn from_error(error: &AgentError) -> Self {
-        Self {
-            kind: match error.kind {
-                AgentErrorKind::MalformedTranscript => AgentWarningKind::MalformedTranscript,
-                AgentErrorKind::SemanticUnavailable => AgentWarningKind::SemanticUnavailable,
-                _ => AgentWarningKind::Io,
-            },
-            reference: error.reference.clone(),
-            detail: error.detail.clone(),
-        }
+        let kind = match error.kind {
+            AgentErrorKind::MalformedTranscript => AgentWarningKind::MalformedTranscript,
+            AgentErrorKind::SemanticUnavailable => AgentWarningKind::SemanticUnavailable,
+            _ => AgentWarningKind::Io,
+        };
+        Self::new(kind, error.reference.as_deref(), error.detail.clone())
     }
 
     /// The warning as the session cache records it: its kind's atom, a
-    /// space, then its detail. The reference is left out.
+    /// space, then its detail. The reference and the fields are left out.
     pub(crate) fn to_recorded(&self) -> String {
         format!("{} {}", self.kind.as_str(), self.detail)
     }
@@ -246,43 +255,35 @@ impl AgentWarning {
     /// without a reference; `None` when it does not start with a kind.
     pub(crate) fn from_recorded(recorded: &str) -> Option<Self> {
         let (atom, detail) = recorded.split_once(' ')?;
-        Some(Self {
-            kind: AgentWarningKind::of_atom(atom)?,
-            reference: None,
-            detail: detail.to_owned(),
-        })
+        Some(Self::new(AgentWarningKind::of_atom(atom)?, None, detail))
+    }
+
+    /// `flag`, as typed, accepted by `command` without effect.
+    pub fn ignored_flag(flag: &str, command: &str) -> Self {
+        Self {
+            fields: vec![("flag", flag.to_owned()), ("command", command.to_owned())],
+            ..Self::new(
+                AgentWarningKind::IgnoredFlag,
+                None,
+                format!("{flag} has no effect on {command}"),
+            )
+        }
     }
 
     pub fn skipped(reference: Option<&str>, detail: impl Into<String>) -> Self {
-        Self {
-            kind: AgentWarningKind::Skipped,
-            reference: reference.map(str::to_string),
-            detail: detail.into(),
-        }
+        Self::new(AgentWarningKind::Skipped, reference, detail)
     }
 
     pub fn ignored(detail: impl Into<String>) -> Self {
-        Self {
-            kind: AgentWarningKind::Ignored,
-            reference: None,
-            detail: detail.into(),
-        }
+        Self::new(AgentWarningKind::Ignored, None, detail)
     }
 
     pub fn partial_index(detail: impl Into<String>) -> Self {
-        Self {
-            kind: AgentWarningKind::PartialIndex,
-            reference: None,
-            detail: detail.into(),
-        }
+        Self::new(AgentWarningKind::PartialIndex, None, detail)
     }
 
     pub fn literal_pipe(detail: impl Into<String>) -> Self {
-        Self {
-            kind: AgentWarningKind::LiteralPipe,
-            reference: None,
-            detail: detail.into(),
-        }
+        Self::new(AgentWarningKind::LiteralPipe, None, detail)
     }
 
     /// The record of stale sessions, read from the cache as it was for
@@ -319,11 +320,7 @@ impl AgentWarning {
             crate::history::StaleCause::AnotherRearview => STALE_CACHE_SENTENCE,
             crate::history::StaleCause::WritesStopped => WRITES_STOPPED_SENTENCE,
         });
-        Some(Self {
-            kind: AgentWarningKind::StaleCache,
-            reference: None,
-            detail,
-        })
+        Some(Self::new(AgentWarningKind::StaleCache, None, detail))
     }
 }
 
@@ -349,7 +346,7 @@ pub fn format_warning(warning: &AgentWarning) -> String {
         "agent-warning",
         warning.kind.as_str(),
         warning.reference.as_deref(),
-        &[],
+        &warning.fields,
         &warning.detail,
     )
 }
@@ -526,6 +523,15 @@ mod tests {
     }
 
     #[test]
+    fn ignored_flag_warning_names_flag_and_command() {
+        assert_eq!(
+            format_warning(&AgentWarning::ignored_flag("-B", "sessions")),
+            "protocol agent-warning kind=ignored-flag flag=-B command=sessions \
+             detail=-B%20has%20no%20effect%20on%20sessions\n"
+        );
+    }
+
+    #[test]
     fn ignored_warning_renders_its_detail_without_ref() {
         assert_eq!(
             format_warning(&AgentWarning::ignored(
@@ -548,16 +554,16 @@ mod tests {
     #[test]
     fn repeated_warning_kinds_are_summarized() {
         let warnings = vec![
-            AgentWarning {
-                kind: AgentWarningKind::MalformedTranscript,
-                reference: Some("ch_a".to_string()),
-                detail: "bad line 1".to_string(),
-            },
-            AgentWarning {
-                kind: AgentWarningKind::MalformedTranscript,
-                reference: Some("ch_b".to_string()),
-                detail: "bad line 2".to_string(),
-            },
+            AgentWarning::new(
+                AgentWarningKind::MalformedTranscript,
+                Some("ch_a"),
+                "bad line 1",
+            ),
+            AgentWarning::new(
+                AgentWarningKind::MalformedTranscript,
+                Some("ch_b"),
+                "bad line 2",
+            ),
             AgentWarning::skipped(Some("ch_c"), "empty transcript"),
         ];
 

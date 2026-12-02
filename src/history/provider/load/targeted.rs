@@ -131,6 +131,10 @@ impl WholeParseWrite {
 
 /// A session [`SessionLoader::read_stubs_attempt`] parsed, kept in its place
 /// among the read's outcomes until the read's writes end.
+#[expect(
+    clippy::large_enum_variant,
+    reason = "most placed reads are `Read`: boxing it adds an allocation per read and saves no memory"
+)]
 enum PlacedRead<'s> {
     /// Settled once its write replied.
     Read(AttemptRead),

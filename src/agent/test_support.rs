@@ -247,6 +247,22 @@ pub fn day_record(utc: &str) -> String {
         .to_owned()
 }
 
+/// `output` without its `ignored-flag` records and without the header's
+/// `warnings=` and `warning-records=` atoms.
+pub fn without_ignored_flag_records(output: &str) -> String {
+    let (header, records) = output.split_once('\n').unwrap_or((output, ""));
+    let header = header
+        .split(' ')
+        .filter(|atom| !atom.starts_with("warnings=") && !atom.starts_with("warning-records="))
+        .collect::<Vec<_>>()
+        .join(" ");
+    let records = records
+        .split_inclusive('\n')
+        .filter(|line| !line.starts_with("protocol agent-warning kind=ignored-flag "))
+        .collect::<String>();
+    format!("{header}\n{records}")
+}
+
 /// The value of a record line's `name=` atom.
 pub fn atom<'a>(line: &'a str, name: &str) -> Option<&'a str> {
     line.split_whitespace()
@@ -1268,7 +1284,7 @@ pub fn agent_command(args: &[&str]) -> crate::cli::AgentCommand {
     let argv = ["rearview", "agent"]
         .into_iter()
         .chain(args.iter().copied());
-    let parsed = <crate::cli::Args as clap::Parser>::try_parse_from(argv).unwrap();
+    let parsed = crate::cli::parse_args(argv).unwrap();
     let Some(crate::cli::Commands::Agent { command }) = parsed.command else {
         panic!("{args:?} is an agent command");
     };

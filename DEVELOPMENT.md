@@ -168,8 +168,9 @@ the protocol adds it here, in the same pull request:
     a conversation ref uses the conversation ref before it: `ch_…:m3,m5`.
   - An argument that is an address alone uses the conversation ref of the
     argument before it: `read ch_…:m3 m5` reads m3 and m5.
-  - A flag has one meaning on every command. A command accepts a flag that
-    changes nothing for it.
+  - A flag has one meaning on every command. A command that accepts a flag
+    without effect prints an `ignored-flag` warning naming the flag as
+    typed.
   - A command rejects a flag of another command when no record or recipe
     pairs the flag with it. The `invalid-flag` error names the commands
     whose help lists the flag, read from the parser's definitions, and

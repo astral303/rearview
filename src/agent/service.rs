@@ -790,6 +790,10 @@ trait TargetedArgs: Sized {
     /// discovery.
     fn check(args: &Self::CliArgs, config: config::ConfigFile, clock: &dyn Clock) -> Result<Self>;
 
+    /// The `ignored-flag` warnings of the flags `args` accepts without
+    /// effect.
+    fn ignored_flag_warnings(args: &Self::CliArgs) -> Vec<AgentWarning>;
+
     fn window(&self) -> &TimeFilter;
 
     /// Each conversation `resolve` resolves, `--hit`'s included, as given.
@@ -805,13 +809,13 @@ trait TargetedArgs: Sized {
     fn targets(resolved: &Self::Resolved) -> Vec<&agent::refs::AgentConversationKey>;
 }
 
-/// The checked arguments, resolved refs, operation, discovery warnings and
-/// target keys that [`AgentService::open_targets`] returns.
+/// The checked arguments, resolved refs, operation, warnings and target
+/// keys that [`AgentService::open_targets`] returns.
 struct OpenedTargets<A: TargetedArgs> {
     checked: A,
     resolved: A::Resolved,
     operation: history::OperationScope,
-    /// The warnings of key discovery.
+    /// The `ignored-flag` warnings and the warnings of key discovery.
     warnings: Vec<AgentWarning>,
     held: HeldTargets,
 }
@@ -1096,7 +1100,7 @@ impl AgentService {
     /// finds the keys as [`Self::targeted_keys`] does, or takes `keys` from
     /// a test, resolves the refs among them, then refreshes and checks the
     /// targets as [`Self::hold_cache_for_reading`] does. A failure to
-    /// resolve prints after the discovery warnings.
+    /// resolve prints after the `ignored-flag` and discovery warnings.
     fn open_targets<A: TargetedArgs>(
         &self,
         args: &A::CliArgs,
@@ -1105,19 +1109,21 @@ impl AgentService {
         let checked = A::check(args, config::load_config()?, self.clock().as_ref())?;
         let operation = command_operation(self.environment.cache_base(), self.perf.load_meter());
         let discovered;
-        let (keys, warnings, reads, resolved) = match keys {
-            Some(keys) => (keys, Vec::new(), KeyedReads::default(), None),
+        let mut warnings = A::ignored_flag_warnings(args);
+        let (keys, reads, resolved) = match keys {
+            Some(keys) => (keys, KeyedReads::default(), None),
             None => {
                 let (
                     DiscoveredKeys {
                         keys,
-                        warnings,
+                        warnings: discovery_warnings,
                         reads,
                     },
                     resolved,
                 ) = self.targeted_keys(&checked, &operation)?;
                 discovered = keys;
-                (discovered.as_slice(), warnings, reads, resolved)
+                warnings.extend(discovery_warnings);
+                (discovered.as_slice(), reads, resolved)
             }
         };
         let resolved = match resolved {
@@ -2161,6 +2167,9 @@ impl AgentService {
             &agent_config,
         );
         let mut selection = self.select_sessions(&rules)?;
+        selection
+            .warnings
+            .extend(args.unused_search_flags.typed.warnings());
         self.perf.time(Stage::Render, || {
             let listing = selection.listing(
                 &rules.window,
@@ -2440,6 +2449,10 @@ impl TargetedArgs for CheckedWithin {
             window,
             within_ref,
         })
+    }
+
+    fn ignored_flag_warnings(_: &Self::CliArgs) -> Vec<AgentWarning> {
+        Vec::new()
     }
 
     fn window(&self) -> &TimeFilter {
@@ -2725,14 +2738,14 @@ impl KeyDiscoveryFailure {
     fn warning(&self, provider: &dyn history::provider::SessionProvider) -> AgentWarning {
         match self {
             Self::Listing(error) => listing_failure_warning(provider, error),
-            Self::SessionCache(error) => AgentWarning {
-                kind: AgentWarningKind::Io,
-                reference: None,
-                detail: format!(
+            Self::SessionCache(error) => AgentWarning::new(
+                AgentWarningKind::Io,
+                None,
+                format!(
                     "failed to read or write the session cache for {} sessions: {error}",
                     provider.labels().display
                 ),
-            },
+            ),
         }
     }
 }
@@ -2817,31 +2830,31 @@ fn listing_failure_warning(
     provider: &dyn history::provider::SessionProvider,
     error: &AppError,
 ) -> AgentWarning {
-    AgentWarning {
-        kind: AgentWarningKind::Io,
-        reference: None,
-        detail: format!(
+    AgentWarning::new(
+        AgentWarningKind::Io,
+        None,
+        format!(
             "failed to list {} sessions: {error}",
             provider.labels().display
         ),
-    }
+    )
 }
 
 fn unreadable_directory_warning(
     provider: &dyn history::provider::SessionProvider,
     directory: &history::provider::UnreadableDirectory,
 ) -> AgentWarning {
-    AgentWarning {
-        kind: AgentWarningKind::Io,
-        reference: None,
-        detail: format!(
+    AgentWarning::new(
+        AgentWarningKind::Io,
+        None,
+        format!(
             "failed to list {} {} in {}: {}",
             provider.labels().display,
             directory.listed_for.noun(),
             directory.path.display(),
             directory.error
         ),
-    }
+    )
 }
 
 struct ProviderKeys {
@@ -3323,18 +3336,19 @@ fn warnings_for_skipped_transcripts(
                 &project_directories,
             )
             .ok();
-            warnings.push(AgentWarning {
-                kind: crate::agent::diagnostic::AgentWarningKind::MalformedTranscript,
-                reference: key.as_ref().map(|key| {
-                    agent::refs::resolved_conversation_for_key(keys, key)
-                        .reference
-                        .canonical()
-                }),
-                detail: format!(
+            let reference = key.as_ref().map(|key| {
+                agent::refs::resolved_conversation_for_key(keys, key)
+                    .reference
+                    .canonical()
+            });
+            warnings.push(AgentWarning::new(
+                crate::agent::diagnostic::AgentWarningKind::MalformedTranscript,
+                reference.as_deref(),
+                format!(
                     "transcript contains {} malformed JSONL record(s)",
                     conversation.parse_errors.len()
                 ),
-            });
+            ));
         }
     }
     let mut not_cached = StaleCoverage::new(operation.stale_cause());
@@ -3446,13 +3460,13 @@ fn transcript_warning(
     transcript: &agent::transcript::AgentTranscript,
     reference: &str,
 ) -> Option<AgentWarning> {
-    transcript
-        .malformed_warning_detail()
-        .map(|detail| AgentWarning {
-            kind: AgentWarningKind::MalformedTranscript,
-            reference: Some(reference.to_string()),
+    transcript.malformed_warning_detail().map(|detail| {
+        AgentWarning::new(
+            AgentWarningKind::MalformedTranscript,
+            Some(reference),
             detail,
-        })
+        )
+    })
 }
 
 fn target_error(error: AppError, resolved: &agent::refs::ResolvedConversation) -> AppError {
@@ -4280,7 +4294,7 @@ impl AgentService {
             checked: CheckedRead { options, .. },
             resolved: (resolved_refs, hit),
             operation,
-            warnings: discovery_warnings,
+            mut warnings,
             held: refreshed_targets,
         } = self.open_targets::<CheckedRead>(args, keys)?;
         let reads_part = |read_ref: &agent::refs::ReadRef| {
@@ -4378,7 +4392,6 @@ impl AgentService {
                 context: args.match_context(),
             })
         };
-        let mut warnings = discovery_warnings;
         warnings.extend(resolved_refs.iter().zip(transcripts.iter()).filter_map(
             |((_, resolved), transcript)| {
                 transcript_warning(transcript, &resolved.reference.canonical())
@@ -4421,7 +4434,7 @@ impl AgentService {
                 },
             resolved,
             operation,
-            warnings: discovery_warnings,
+            mut warnings,
             held: targets,
         } = self.open_targets::<CheckedOutline>(args, keys)?;
         let target = targets.of_target(&resolved.key);
@@ -4448,7 +4461,6 @@ impl AgentService {
                 }
             })
             .map_err(|error| target_error(error, &resolved))?;
-        let mut warnings = discovery_warnings;
         warnings.extend(transcript_warning(
             &transcript,
             &resolved.reference.canonical(),
@@ -4564,6 +4576,10 @@ impl TargetedArgs for CheckedRead {
         Ok(Self { options, refs })
     }
 
+    fn ignored_flag_warnings(_: &Self::CliArgs) -> Vec<AgentWarning> {
+        Vec::new()
+    }
+
     fn window(&self) -> &TimeFilter {
         &self.options.window
     }
@@ -4619,6 +4635,10 @@ impl TargetedArgs for CheckedOutline {
             outline_ref,
             context: args.message_context(),
         })
+    }
+
+    fn ignored_flag_warnings(args: &Self::CliArgs) -> Vec<AgentWarning> {
+        args.unused_read_flags.typed.warnings()
     }
 
     fn window(&self) -> &TimeFilter {
@@ -9080,8 +9100,12 @@ mod tests {
         );
     }
 
+    /// Beside another refresh, sessions and outline with flags copied from
+    /// search and read print an `ignored-flag` warning for each flag,
+    /// before the command's other warnings, and otherwise print what they
+    /// print without the flags.
     #[test]
-    fn sessions_and_outline_print_the_same_with_flags_copied_from_search_and_read() {
+    fn flags_copied_from_search_and_read_add_only_ignored_flag_warnings() {
         let sessions = CachedClaudeSessions::new();
         let reference = sessions.changed_reference();
         let search_flags = [
@@ -9096,21 +9120,39 @@ mod tests {
             "--thinking",
             "--subagents",
         ];
+        let read_flags = ["--hit", "m1"];
 
-        for (with_flags, without) in [
-            (
-                [&["sessions", "--all"][..], &search_flags].concat(),
-                vec!["sessions", "--all"],
-            ),
-            (
-                vec!["outline", &reference, "--hit", "m1"],
-                vec!["outline", &reference],
-            ),
+        for (without, flags) in [
+            (vec!["sessions", "--all"], &search_flags[..]),
+            (vec!["outline", &reference], &read_flags),
         ] {
+            let with_flags = [&without[..], flags].concat();
+            let output = sessions.run_beside_another_refresh(&with_flags);
+            let expected = sessions.run_beside_another_refresh(&without);
+            let warning_kinds = |output: &str| {
+                output
+                    .lines()
+                    .filter_map(|line| line.strip_prefix("protocol agent-warning "))
+                    .map(|rest| {
+                        let kind = rest.split(' ').next().unwrap();
+                        kind.strip_prefix("kind=").unwrap_or(kind).to_owned()
+                    })
+                    .collect::<Vec<_>>()
+            };
+            let ignored_flags = flags.iter().filter(|word| word.starts_with('-')).count();
+            let expected_kinds = std::iter::repeat_n("ignored-flag".to_owned(), ignored_flags)
+                .chain(warning_kinds(&expected))
+                .collect::<Vec<_>>();
             assert_eq!(
-                sessions.run_beside_another_refresh(&with_flags),
-                sessions.run_beside_another_refresh(&without),
-                "{with_flags:?} prints what {without:?} prints"
+                warning_kinds(&output),
+                expected_kinds,
+                "{with_flags:?} prints an ignored-flag warning for each flag, then the \
+                 warnings of {without:?}:\n{output}"
+            );
+            assert_eq!(
+                agent::test_support::without_ignored_flag_records(&output),
+                agent::test_support::without_ignored_flag_records(&expected),
+                "{with_flags:?} otherwise prints what {without:?} prints"
             );
         }
     }
