@@ -742,7 +742,7 @@ fn continue_read_args(read: &str) -> Option<Vec<String>> {
         .lines()
         .find(|line| line.starts_with("continue read "))?;
     let mut args = vec!["agent".to_owned(), "read".to_owned()];
-    args.extend(atom(record, "refs")?.split(';').map(str::to_owned));
+    args.push(atom(record, "refs")?.to_owned());
     for flag in ["tools", "tool-results", "thinking", "subagents"] {
         if atom(record, flag) == Some("true") {
             args.push(format!("--{flag}"));

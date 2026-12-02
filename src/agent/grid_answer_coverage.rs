@@ -59,11 +59,26 @@ impl ClaudeSession {
             .lines()
             .find(|line| line.starts_with("read "))
             .unwrap_or_else(|| panic!("the output ends with a read record:\n{output}"));
+        self.run_recipe(record)
+    }
+
+    /// [`Self::run_read_record`] of the `continue read` record of `output`.
+    fn run_continue_read_record(&self, output: &str) -> String {
+        let record = output
+            .lines()
+            .find_map(|line| line.strip_prefix("continue "))
+            .unwrap_or_else(|| panic!("the output ends with a continue read record:\n{output}"));
+        self.run_recipe(record)
+    }
+
+    /// The output of `record`, a `read` recipe, as an `agent read` command:
+    /// `refs=` as one argument, each `match=` decoded into a `--match`.
+    fn run_recipe(&self, record: &str) -> String {
         let mut words = vec!["read".to_owned()];
         for field in record.split_whitespace().skip(1) {
             let (name, value) = field.split_once('=').unwrap();
             match (name, value) {
-                ("ref" | "refs", refs) => words.extend(refs.split(';').map(str::to_owned)),
+                ("ref" | "refs", refs) => words.push(refs.to_owned()),
                 ("match", text) => words.extend(["--match".to_owned(), percent_decoded(text)]),
                 ("context", lines) => words.extend(["--context".to_owned(), lines.to_owned()]),
                 ("lines", range) => words.extend(["--lines".to_owned(), range.to_owned()]),
@@ -648,6 +663,57 @@ fn anchor_or_call_beside_another_ref_doesnt_change_how_it_reads() {
             "{command} reads m9 as a read beside m8 does"
         );
     }
+}
+
+/// `read` reads a list of refs joined by `,` in one argument, as `refs=`
+/// prints it, and a part without a conversation ref uses the conversation
+/// ref before it. `outline` and `within` cover one ref: a list fails there,
+/// naming `read`.
+#[test]
+fn read_reads_list_of_refs_in_one_argument() {
+    let session = ClaudeSession::new();
+    let m3_and_m5 = "protocol agent-read cut=none chars=20000 policy=text over-budget=none \
+                     tz=-04:00 hidden-tool-results=2\n\
+                     CONVERSATION\n\
+                     day 2026-09-01\n\
+                     m3 hidden 06:00:03 tool-results=1 calls=m2.1\n\
+                     m5 hidden 06:00:07 tool-results=1 calls=m4.1\n\
+                     read refs=REF:m3,REF:m5 tools=false tool-results=true thinking=false \
+                     subagents=false\n";
+    session.assert_prints(&[
+        ("read REF:m3,m5", m3_and_m5),
+        ("read REF:m3 REF:m5", m3_and_m5),
+        ("read REF:m3 m5", m3_and_m5),
+        (
+            "outline REF:m3,m5",
+            "protocol agent-error kind=invalid-ref ref=REF:m3%2Cm5 \
+             detail=outline%20covers%20one%20ref%3B%20read%20a%20list%20of%20refs%20with%20\
+             agent%20read%20REF:m3%2Cm5\n",
+        ),
+        (
+            "within REF:m3,m5 plugin",
+            "protocol agent-error kind=invalid-ref ref=REF:m3%2Cm5 \
+             detail=within%20covers%20one%20ref%3B%20read%20a%20list%20of%20refs%20with%20\
+             agent%20read%20REF:m3%2Cm5\n",
+        ),
+    ]);
+    let recipe = session.run_read_record(&session.run("read REF:m3,m5"));
+    assert!(
+        recipe.contains("\nm3 06:00:03 call=m2.1 tool=Bash\n")
+            && recipe.contains("\nm5 06:00:07 from=s1 call=m4.1 tool=Task\n"),
+        "the printed refs=, as one argument, reads both refs:\n{recipe}"
+    );
+    let budgeted = session.run("read REF:m1..m8 --hit REF:m5 --budget 700");
+    let continued = session.run_continue_read_record(&budgeted);
+    assert!(
+        budgeted.contains(&format!(
+            "\ncontinue read refs={0}:m1..m4,{0}:s2:m1..m3,{0}:m7..m8 ",
+            session.reference
+        )) && ["\nm1 user ", "\ns2:m1 ", "\nm7 "]
+            .iter()
+            .all(|record| continued.contains(record)),
+        "the continue read record's refs=, as one argument, reads each ref:\n{budgeted}\n{continued}"
+    );
 }
 
 /// A message for each of `pairs` that differs, with both outputs. A pair

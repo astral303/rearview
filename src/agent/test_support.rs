@@ -1067,9 +1067,9 @@ fn is_message_run(value: &str) -> bool {
 }
 
 /// True for message runs, as [`is_message_run`] reads them, separated by
-/// `;`.
+/// `,`.
 fn is_message_runs(value: &str) -> bool {
-    value.split(';').all(is_message_run)
+    value.split(',').all(is_message_run)
 }
 
 /// True for `none`, or a header's over-budget runs separated by commas,
@@ -1429,8 +1429,8 @@ mod tests {
             "day 2026-11-01 tz=-05:00\n",
             "m3 report 01:10:00 from=s1 slice=match=cargo%20test context=1 matches=2\n",
             "s1:m4..m5 hidden 01:10:01..01:10:05 tools=1 calls=s1:m2.3\n",
-            "read refs=ch_0a1:s1:m4;ch_0a1:m4..m5 tools=true tool-results=true thinking=false subagents=false\n",
-            "continue read refs=ch_0a1:m9;ch_0a1:s1:m6 tools=true tool-results=false thinking=false subagents=true\n",
+            "read refs=ch_0a1:s1:m4,ch_0a1:m4..m5 tools=true tool-results=true thinking=false subagents=false\n",
+            "continue read refs=ch_0a1:m9,ch_0a1:s1:m6 tools=true tool-results=false thinking=false subagents=true\n",
             "protocol agent-warning kind=skipped ref=ch_c detail=empty%20transcript\n",
         );
 

@@ -439,6 +439,14 @@
   anchor after the ref, such as `<ref>:ma_…`. It now names the anchored
   message on each.
   - `agent outline` and `agent within` now accept `--anchor`.
+- Fix a `refs=` list pasted into a shell ending the command at its `;`.
+  `refs=` now separates refs with `,`, and `agent read` reads such a list
+  in one argument.
+  - In a list, an address without a conversation ref uses the one before
+    it: `agent read <ref>:m3,m5` reads m3 and m5, and so does
+    `agent read <ref>:m3 m5`.
+  - `agent outline` and `agent within` of a list now fail with an error
+    naming `agent read`.
 - Fix `agent outline` of hidden messages alone, such as a tool result at
   `<ref>:m3`, printing its header alone. It now prints their `hidden` records
   and a `read` record.

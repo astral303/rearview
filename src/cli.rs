@@ -390,7 +390,9 @@ pub struct AgentReadArgs {
     /// path, optionally followed by :mN, :mN..mM, :mN.. to the end, :mN.K for
     /// one call, :mN.K..L for several, :ma_<hex> for an anchored message,
     /// :sN for one sub-agent, or :sN:mN, :sN:mN..mM, :sN:mN.., :sN:mN.K,
-    /// :sN:mN.K..L for its messages
+    /// :sN:mN.K..L for its messages. An argument can list refs joined by `,`,
+    /// as refs= prints them; an address alone uses the conversation ref
+    /// before it
     #[arg(required = true, value_parser = non_empty_string)]
     pub refs: Vec<String>,
     /// Durable message anchor to read within one conversation

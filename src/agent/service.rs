@@ -4582,11 +4582,7 @@ struct ParsedReadRefs {
 
 impl ParsedReadRefs {
     fn parse(args: &AgentReadArgs) -> Result<Self> {
-        let mut refs = args
-            .refs
-            .iter()
-            .map(|reference| agent::refs::parse_read_ref(reference))
-            .collect::<Result<Vec<_>>>()?;
+        let mut refs = agent::refs::parse_read_refs(&args.refs)?;
         if let Some(anchor) = args.anchor.as_deref() {
             refs = match <[_; 1]>::try_from(refs) {
                 Ok([reference]) => vec![reference.with_anchor_flag(anchor)?],

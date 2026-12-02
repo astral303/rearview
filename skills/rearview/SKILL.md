@@ -84,10 +84,11 @@ record grammar. Header `chars=` values are hard Unicode-character limits:
 with `cut=` other than `none` prints `full=N`: rerun with `--budget N` for
 everything, or narrow the query, scope or range when N is large. Output runs
 about 2–3 characters per token. A `continue read refs=` record names the
-omitted refs, `;` between them, and the flags that show them. A
-`continue search offset=N mode=M` or `continue sessions offset=N` record
-means more sessions match; rerun with `--offset N` (and `--mode M`) for more.
-Do not invent opaque pagination state.
+omitted refs, `,` between them, and the flags that show them; `read` reads
+the list in one argument. A `continue search offset=N mode=M` or
+`continue sessions offset=N` record means more sessions match; rerun with
+`--offset N` (and `--mode M`) for more. Do not invent opaque pagination
+state.
 
 Read and outline records:
 

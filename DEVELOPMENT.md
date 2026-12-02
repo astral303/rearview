@@ -162,6 +162,12 @@ the protocol adds it here, in the same pull request:
     calls' message is outside it.
   - An anchor, `ma_…`, is an address after the ref on every command, and
     names the message `--anchor` names.
+  - `,` separates the items of a list, refs included, because a shell
+    doesn't end a command at it: `refs=` prints `ch_…:m3,ch_…:m5`, and
+    `read` reads the list in one argument. In a list, an address without
+    a conversation ref uses the conversation ref before it: `ch_…:m3,m5`.
+  - An argument that is an address alone uses the conversation ref of the
+    argument before it: `read ch_…:m3 m5` reads m3 and m5.
   - A flag has one meaning on every command. A command accepts a flag that
     changes nothing for it.
   - Where grep or another common tool has a name and a behaviour for a

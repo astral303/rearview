@@ -595,8 +595,9 @@ impl MessageRuns {
         addresses.refs(&self.0)
     }
 
-    /// `ch_…:m3..m5;ch_…:s3:m2`: the refs, [`MessageAddresses::refs`], that
-    /// read exactly the runs' messages of the conversation at `reference`.
+    /// `ch_…:m3..m5`, `ch_…:s3:m2`: the refs, [`MessageAddresses::refs`],
+    /// that read exactly the runs' messages of the conversation at
+    /// `reference`.
     pub(crate) fn refs(&self, reference: &str, addresses: &MessageAddresses) -> Vec<String> {
         self.named(addresses)
             .into_iter()
@@ -606,19 +607,19 @@ impl MessageRuns {
 }
 
 /// `read ref=ch_…:m7..m9 tools=true tool-results=false thinking=false
-/// subagents=true`, or `read refs=ch_…:m3..m5;ch_…:s3:m2 …` for several
+/// subagents=true`, or `read refs=ch_…:m3..m5,ch_…:s3:m2 …` for several
 /// refs: the read of `refs`, escaped, with `slice_atoms`, such as
 /// ` lines=4..9`, and `flags`.
 pub(crate) fn read_record(refs: &[String], slice_atoms: &str, flags: ContentVisibility) -> String {
     let key = if refs.len() == 1 { "ref" } else { "refs" };
     format!(
         "read {key}={}{slice_atoms}{}\n",
-        refs.join(";"),
+        refs.join(REF_SEPARATOR),
         flags.recipe_atoms()
     )
 }
 
-/// `continue read refs=ch_…:m3..m5;ch_…:m9 tools=true tool-results=false
+/// `continue read refs=ch_…:m3..m5,ch_…:m9 tools=true tool-results=false
 /// thinking=false subagents=false`: the read showing `runs` of the messages
 /// at `reference` that a budget omitted, with `slice_atoms`, such as
 /// ` match=B9 context=3`, and `flags`.
@@ -631,10 +632,14 @@ pub(crate) fn continue_read_record(
 ) -> String {
     format!(
         "continue read refs={}{slice_atoms}{}\n",
-        runs.refs(reference, addresses).join(";"),
+        runs.refs(reference, addresses).join(REF_SEPARATOR),
         flags.recipe_atoms()
     )
 }
+
+/// The text between the refs of `refs=`. `agent read` reads such a list in
+/// one argument, and a shell doesn't end a command at it.
+const REF_SEPARATOR: &str = ",";
 
 pub(crate) fn conversation_record(resolved: &ResolvedConversation) -> String {
     format!(

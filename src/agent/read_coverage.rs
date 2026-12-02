@@ -898,7 +898,7 @@ fn messages_a_continue_read_misreads(
     let addresses = SessionAddresses::of(session);
     let mut read_back = Vec::new();
     let mut results = BTreeSet::new();
-    for reference in atom(record, "refs").unwrap().split(';') {
+    for reference in atom(record, "refs").unwrap().split(',') {
         let output = read_ref(session, reference, flags);
         read_back.extend(covered_messages(&output, &addresses));
         results.extend(result_messages(&output, &addresses));

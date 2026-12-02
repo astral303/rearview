@@ -439,6 +439,25 @@ pub struct ReadRef {
 }
 
 impl ReadRef {
+    /// The ref naming `address` in `conversation`.
+    fn at(conversation: String, address: Address) -> Self {
+        let Address {
+            range,
+            subagent,
+            call,
+            anchor,
+        } = address;
+        Self {
+            conversation,
+            range,
+            subagent,
+            call,
+            anchor,
+            widened_from: None,
+            widened_from_call: false,
+        }
+    }
+
     /// The ref with `context`'s messages of its thread around its message
     /// range, a call's around the call's message. A whole session and a
     /// whole sub-agent stay as they are.
@@ -553,60 +572,173 @@ const REF_FORMS: &str = "after the conversation ref, use mN, mA..mB, mA.., mN.K 
 /// An `agent read` ref: a conversation, then `:mN`, `:mA..mB`, `:mA..`,
 /// `:mN.K`, `:mN.K..L`, `:ma_…`, `:sN`, or one of the message forms after
 /// `:sN`.
+#[cfg(test)]
 pub fn parse_read_ref(input: &str) -> Result<ReadRef> {
     parse_ref(input)
 }
 
-/// An `agent outline` ref: the forms of an `agent read` ref.
-pub fn parse_outline_ref(input: &str) -> Result<ReadRef> {
-    parse_ref(input)
+/// The refs `agent read`'s `arguments` name, in order. An argument can list
+/// refs joined by `,`, as `refs=` prints them. An address alone, such as
+/// `m5` in `ch_…:m3,m5`, uses the conversation ref before it, in its
+/// argument or the one before.
+pub fn parse_read_refs(arguments: &[String]) -> Result<Vec<ReadRef>> {
+    let mut refs: Vec<ReadRef> = Vec::new();
+    for argument in arguments {
+        let named = parse_argument(argument, refs.last())?;
+        refs.extend(named);
+    }
+    Ok(refs)
 }
 
-/// An `agent within` ref: the forms of an `agent read` ref.
+/// An `agent outline` ref: the forms of an `agent read` ref. A list of refs
+/// is `invalid-ref`.
+pub fn parse_outline_ref(input: &str) -> Result<ReadRef> {
+    parse_one_ref(input, "outline")
+}
+
+/// An `agent within` ref: the forms of an `agent read` ref. A list of refs
+/// is `invalid-ref`.
 pub fn parse_within_ref(input: &str) -> Result<ReadRef> {
-    parse_ref(input)
+    parse_one_ref(input, "within")
+}
+
+/// The one ref `input` names for `command`; a list of refs fails, naming
+/// `agent read`.
+fn parse_one_ref(input: &str, command: &str) -> Result<ReadRef> {
+    match <[_; 1]>::try_from(parse_argument(input, None)?) {
+        Ok([reference]) => Ok(reference),
+        Err(_) => Err(AgentError::invalid_ref(
+            input,
+            format!("{command} covers one ref; read a list of refs with agent read {input}"),
+        )
+        .into()),
+    }
+}
+
+/// The refs `argument` names after `previous`: the refs it lists, joined
+/// by `,`, or the one ref it names whole. When neither parses, the error is
+/// that of the first part that opens as an address and doesn't parse as
+/// one, such as `m7.4..2` in `ch_…:m3,m7.4..2`.
+fn parse_argument(argument: &str, previous: Option<&ReadRef>) -> Result<Vec<ReadRef>> {
+    if let Some(listed) = listed_refs(argument, previous) {
+        return Ok(listed);
+    }
+    match parse_ref_after(argument, parse_address(argument).ok(), previous) {
+        Ok(reference) => Ok(vec![reference]),
+        Err(whole) => Err(argument
+            .split(',')
+            .filter(|part| opens_as_address(part))
+            .find_map(|part| parse_address(part).err())
+            .unwrap_or(whole)),
+    }
+}
+
+/// The ref `part` names: `address`, the address alone `part` parses as,
+/// in the conversation of `previous`, or a ref of its own.
+fn parse_ref_after(
+    part: &str,
+    address: Option<Address>,
+    previous: Option<&ReadRef>,
+) -> Result<ReadRef> {
+    match (address, previous) {
+        (Some(address), Some(previous)) => Ok(ReadRef::at(previous.conversation.clone(), address)),
+        _ => parse_ref(part),
+    }
+}
+
+/// The refs `argument` lists, joined by `,`, after `previous`; `None` for
+/// an argument that isn't such a list. Each part is an address alone or a
+/// ref of its own. A part that opens as an address and doesn't parse as one
+/// isn't a ref: the argument isn't a list. A transcript path can contain
+/// `,`: a list naming a path starts with it, and each part after it is an
+/// address alone.
+fn listed_refs(argument: &str, previous: Option<&ReadRef>) -> Option<Vec<ReadRef>> {
+    let parts = argument
+        .split(',')
+        .map(|part| (part, parse_address(part).ok()))
+        .collect::<Vec<_>>();
+    if parts.len() < 2
+        || parts
+            .iter()
+            .any(|(part, address)| address.is_none() && opens_as_address(part))
+    {
+        return None;
+    }
+    let names_a_path = |(part, address): &(&str, Option<Address>)| {
+        address.is_none() && split_message_range(part).0.contains(['/', '\\'])
+    };
+    if parts.iter().any(names_a_path) && parts[1..].iter().any(|(_, address)| address.is_none()) {
+        return None;
+    }
+    let mut refs: Vec<ReadRef> = Vec::new();
+    for (part, address) in parts {
+        let reference = parse_ref_after(part, address, refs.last().or(previous)).ok()?;
+        refs.push(reference);
+    }
+    Some(refs)
+}
+
+/// True when `part` opens as an address alone: `m` or `s` and a digit, or
+/// `ma_`.
+fn opens_as_address(part: &str) -> bool {
+    part.starts_with(ANCHOR_PREFIX)
+        || part
+            .strip_prefix(['m', 's'])
+            .is_some_and(|rest| rest.starts_with(|first: char| first.is_ascii_digit()))
 }
 
 fn parse_ref(input: &str) -> Result<ReadRef> {
     let (conversation, part) = split_message_range(input);
-    let mut reference = ReadRef {
-        conversation: conversation.to_string(),
-        range: None,
-        subagent: None,
-        call: None,
-        anchor: None,
-        widened_from: None,
-        widened_from_call: false,
-    };
-    if let Some(anchor) = part.filter(|part| part.starts_with(ANCHOR_PREFIX)) {
-        validate_anchor(anchor)?;
-        reference.anchor = Some(anchor.to_owned());
-    } else if let Some(part) = part {
-        if !is_message_or_subagent_ref(part) {
-            return Err(AgentError::invalid_ref(part, REF_FORMS).into());
-        }
-        let (thread, messages) = split_thread(part)?;
-        match messages {
-            None => reference.subagent = Some(thread_handle(thread)),
-            Some(messages) => {
-                if let Some((message, calls)) = parse_call_address(messages) {
-                    if calls.first > calls.last {
-                        return Err(AgentError::invalid_ref(
-                            part,
-                            "call range start must not be after end",
-                        )
-                        .into());
-                    }
-                    reference.range = Some(ThreadRange::one(thread, message));
-                    reference.call = Some(calls);
-                } else {
-                    reference.range = Some(parse_thread_range(thread, messages)?);
-                }
-            }
-        }
-    }
+    let address = part.map(parse_address).transpose()?.unwrap_or_default();
     validate_conversation_ref(conversation)?;
-    Ok(reference)
+    Ok(ReadRef::at(conversation.to_owned(), address))
+}
+
+/// The messages, calls, sub-agent or anchor an address after the
+/// conversation ref names.
+#[derive(Default)]
+struct Address {
+    range: Option<ThreadRange>,
+    subagent: Option<usize>,
+    call: Option<CallRange>,
+    anchor: Option<String>,
+}
+
+/// The address `part` names after the conversation ref: `mN`, `mA..mB`,
+/// `mA..`, `mN.K`, `mN.K..L`, `ma_…`, `sN`, or one of the message forms
+/// after `sN:`.
+fn parse_address(part: &str) -> Result<Address> {
+    if part.starts_with(ANCHOR_PREFIX) {
+        validate_anchor(part)?;
+        return Ok(Address {
+            anchor: Some(part.to_owned()),
+            ..Address::default()
+        });
+    }
+    if !is_message_or_subagent_ref(part) {
+        return Err(AgentError::invalid_ref(part, REF_FORMS).into());
+    }
+    let (thread, messages) = split_thread(part)?;
+    let Some(messages) = messages else {
+        return Ok(Address {
+            subagent: Some(thread_handle(thread)),
+            ..Address::default()
+        });
+    };
+    match parse_call_address(messages) {
+        Some((_, calls)) if calls.first > calls.last => {
+            Err(AgentError::invalid_ref(part, "call range start must not be after end").into())
+        }
+        Some((message, calls)) => Ok(Address {
+            range: Some(ThreadRange::one(thread, message)),
+            call: Some(calls),
+            ..Address::default()
+        }),
+        None => Ok(Address {
+            range: Some(parse_thread_range(thread, messages)?),
+            ..Address::default()
+        }),
+    }
 }
 
 /// The handle of a sub-agent's thread.
@@ -2176,6 +2308,139 @@ mod tests {
                 (AgentErrorKind::InvalidRef, REF_FORMS.to_owned()),
                 "{reference}"
             );
+        }
+    }
+
+    /// The conversation and address of each ref `agent read` of `arguments`
+    /// names.
+    fn listed(arguments: &[&str]) -> Vec<(String, Option<String>)> {
+        let arguments = arguments
+            .iter()
+            .map(|argument| argument.to_string())
+            .collect::<Vec<_>>();
+        parse_read_refs(&arguments)
+            .unwrap()
+            .into_iter()
+            .map(|reference| (reference.conversation.clone(), reference.address()))
+            .collect()
+    }
+
+    #[test]
+    fn read_list_splits_at_commas_and_address_alone_uses_conversation_ref_before_it() {
+        let ref_of = |conversation: &str, address: Option<&str>| {
+            (conversation.to_owned(), address.map(str::to_owned))
+        };
+        for arguments in [
+            &["ch_12345678:m3,m5..m7,s2:m1,ma_cb848a543e3d8e2d,ch_87654321"][..],
+            &[
+                "ch_12345678:m3",
+                "m5..m7,s2:m1",
+                "ma_cb848a543e3d8e2d",
+                "ch_87654321",
+            ],
+        ] {
+            assert_eq!(
+                listed(arguments),
+                [
+                    ref_of("ch_12345678", Some("m3")),
+                    ref_of("ch_12345678", Some("m5..m7")),
+                    ref_of("ch_12345678", Some("s2:m1")),
+                    ref_of("ch_12345678", Some("ma_cb848a543e3d8e2d")),
+                    ref_of("ch_87654321", None),
+                ],
+                "{arguments:?}"
+            );
+        }
+        assert_eq!(
+            listed(&["ch_12345678:m3,ch_87654321:m5"]),
+            [
+                ref_of("ch_12345678", Some("m3")),
+                ref_of("ch_87654321", Some("m5"))
+            ]
+        );
+    }
+
+    #[test]
+    fn transcript_path_containing_comma_reads_as_one_ref() {
+        for path in [
+            "/tmp/a,b/12345678-1234-4234-9234-123456789abc.jsonl",
+            r"C:\a,b\12345678-1234-4234-9234-123456789abc.jsonl:m2",
+            "/tmp/notes,12345678-1234-4234-9234-123456789abc.jsonl",
+            r"C:\work,m2\12345678-1234-4234-9234-123456789abc.jsonl",
+            "/data/run,s1/12345678-1234-4234-9234-123456789abc.jsonl",
+            "/data/run,ma_cb848a543e3d8e2d/12345678-1234-4234-9234-123456789abc.jsonl",
+        ] {
+            let conversation = split_message_range(path).0;
+            assert_eq!(
+                listed(&[path]),
+                [(
+                    conversation.to_owned(),
+                    parse_read_ref(path).unwrap().address()
+                )],
+                "read of {path} names one transcript"
+            );
+            for parsed in [parse_outline_ref(path), parse_within_ref(path)] {
+                assert_eq!(
+                    parsed
+                        .map(|reference| reference.conversation)
+                        .ok()
+                        .as_deref(),
+                    Some(conversation),
+                    "outline and within of {path} name one transcript"
+                );
+            }
+        }
+        assert_eq!(
+            listed(&["/tmp/a/12345678-1234-4234-9234-123456789abc.jsonl:m2,m4"]).len(),
+            2,
+            "a path's ref and an address after it are a list"
+        );
+    }
+
+    #[test]
+    fn file_name_opening_as_sub_agent_after_ref_is_ref_of_its_own() {
+        assert_eq!(
+            listed(&["ch_12345678:m3", "s1-notes.jsonl"]),
+            [
+                ("ch_12345678".to_owned(), Some("m3".to_owned())),
+                ("s1-notes.jsonl".to_owned(), None)
+            ]
+        );
+    }
+
+    #[test]
+    fn malformed_address_in_list_reports_its_own_error_on_every_command() {
+        for (reference, part, detail) in [
+            (
+                "ch_12345678:m3,m7.4..2",
+                "m7.4..2",
+                "call range start must not be after end",
+            ),
+            (
+                "ch_12345678:m3,ma_12",
+                "ma_12",
+                "message anchor must use ma_ followed by 16 hexadecimal characters",
+            ),
+        ] {
+            let read = parse_read_refs(&[reference.to_owned()]).map(|_| ());
+            for (command, error) in [
+                ("read", read),
+                ("outline", parse_outline_ref(reference).map(|_| ())),
+                ("within", parse_within_ref(reference).map(|_| ())),
+            ] {
+                let AppError::Agent(error) = error.unwrap_err() else {
+                    panic!("{command} {reference} fails with an agent error");
+                };
+                assert_eq!(
+                    (
+                        error.kind,
+                        error.reference.as_deref(),
+                        error.detail.as_str()
+                    ),
+                    (AgentErrorKind::InvalidRef, Some(part), detail),
+                    "{command} {reference} reports the error of {part}"
+                );
+            }
         }
     }
 

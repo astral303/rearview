@@ -5372,10 +5372,7 @@ mod tests {
     ) -> String {
         let resolved = resolved("session.jsonl");
         let addresses = MessageAddresses::of_transcript(transcript);
-        let read_refs = references
-            .iter()
-            .map(|reference| crate::agent::refs::parse_read_ref(reference).unwrap())
-            .collect::<Vec<_>>();
+        let read_refs = crate::agent::refs::parse_read_refs(references).unwrap();
         let requests = read_refs
             .iter()
             .map(|read_ref| {
@@ -5496,11 +5493,7 @@ mod tests {
                     "{address}: the recipe carries each --match text: {recipe}"
                 );
                 let flag = |name| atom(recipe, name) == Some("true");
-                let refs = atom(recipe, "refs")
-                    .unwrap()
-                    .split(';')
-                    .map(str::to_owned)
-                    .collect::<Vec<_>>();
+                let refs = [atom(recipe, "refs").unwrap().to_owned()];
                 page = budgeted(
                     &refs,
                     ProtocolOptions {
@@ -7226,7 +7219,7 @@ mod tests {
         let reference = resolved.reference.canonical();
         assert!(
             output.ends_with(&format!(
-                "\nread refs={reference}:m2..m3;{reference}:m5 tools=true tool-results=true thinking=false subagents=false\n"
+                "\nread refs={reference}:m2..m3,{reference}:m5 tools=true tool-results=true thinking=false subagents=false\n"
             )),
             "{output}"
         );
@@ -7301,7 +7294,7 @@ mod tests {
         );
         assert!(
             output.ends_with(&format!(
-                "\ncontinue read refs={reference}:s1:m1..m3;{reference}:m4 tools=true tool-results=true thinking=false subagents=true\n"
+                "\ncontinue read refs={reference}:s1:m1..m3,{reference}:m4 tools=true tool-results=true thinking=false subagents=true\n"
             )),
             "{output}"
         );
@@ -10678,7 +10671,7 @@ mod tests {
         assert!(!output.contains("\ns1:m2 "), "{output}");
         assert!(
             output.ends_with(&format!(
-                "\ncontinue read refs={reference}:s1:m2..m3;{reference}:m4 tools=true tool-results=true thinking=true subagents=true\n"
+                "\ncontinue read refs={reference}:s1:m2..m3,{reference}:m4 tools=true tool-results=true thinking=true subagents=true\n"
             )),
             "{output}"
         );
@@ -11138,7 +11131,7 @@ mod tests {
             .lines()
             .find_map(|line| line.strip_prefix("continue read refs="))
             .unwrap_or_else(|| panic!("the read continues: {output}"));
-        let first_ref = continued.split([';', ' ']).next().unwrap();
+        let first_ref = continued.split([',', ' ']).next().unwrap();
         let reread = read_typed_ref(
             &transcript,
             first_ref.split_once(':').unwrap().1,
