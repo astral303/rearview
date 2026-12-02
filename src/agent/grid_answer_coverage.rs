@@ -391,6 +391,79 @@ fn outline_of_hidden_messages_prints_hidden_records_read_prints() {
     ]);
 }
 
+/// The output of `command` with `atom` added to its header after `after`.
+fn with_header_atom(output: String, after: &str, atom: &str) -> String {
+    output.replacen(after, &format!("{after} {atom}"), 1)
+}
+
+/// `read` with a `--hit` outside its range reads the range and names the
+/// hit in `hit-outside=`: a hit after the range, past the session's last
+/// message, of an unknown sub-agent, or naming the session. A hit inside the
+/// range doesn't.
+#[test]
+fn read_with_hit_outside_its_range_reads_range_and_names_hit() {
+    let session = ClaudeSession::new();
+    let read_m2_m3 = |hit: &str| {
+        format!(
+            "protocol agent-read cut=none chars=20000 policy=text over-budget=none \
+             hit-outside={hit} tz=-04:00 hidden-tools=1 hidden-tool-results=1 hidden-thinking=1\n\
+             CONVERSATION\n\
+             day 2026-09-01\n\
+             m2 06:00:02 hidden-tools=Bash hidden-thinking=1\n\
+             | ASSISTANT_TEXT_SENTINEL: listing the files first.\n\
+             m3 hidden 06:00:03 tool-results=1 calls=m2.1\n"
+        )
+    };
+    session.assert_prints(&[
+        ("read REF:m2..m3 --hit m9", &read_m2_m3("m9")),
+        ("read REF:m2..m3 --hit m999", &read_m2_m3("m999")),
+        ("read REF:m2..m3 --hit s9:m1", &read_m2_m3("s9:m1")),
+    ]);
+    let mut differing = Vec::new();
+    for (command, expected) in [
+        (
+            "read REF:m1 --hit REF:m9",
+            with_header_atom(
+                session.run("read REF:m1"),
+                "over-budget=none",
+                &format!("hit-outside={}:m9", session.reference),
+            ),
+        ),
+        ("read REF:m2..m3 --hit m3", session.run("read REF:m2..m3")),
+    ] {
+        let output = session.run(command);
+        if output != expected {
+            differing.push(format!(
+                "{command}\n  prints:   {output:?}\n  expected: {expected:?}"
+            ));
+        }
+    }
+    assert!(differing.is_empty(), "{}", differing.join("\n"));
+}
+
+/// `within` of a range ending past the last message searches to it and
+/// names it in `last=`.
+#[test]
+fn within_past_last_message_searches_to_it_and_names_it() {
+    let session = ClaudeSession::new();
+    let within_to_the_end = session.run("within REF:m46..m49 release --mode lexical");
+    assert!(
+        within_to_the_end.starts_with(
+            "protocol agent-within mode=lexical cut=none chars=6000 policy=per-hit hits=3 tz="
+        ),
+        "within finds 3 hits to the last message:\n{within_to_the_end}"
+    );
+    let expected = with_header_atom(within_to_the_end, "hits=3", "last=m49").replace(
+        &format!("ref={}:m46..m49\n", session.reference),
+        &format!("ref={}:m46..m60\n", session.reference),
+    );
+    let output = session.run("within REF:m46..m60 release --mode lexical");
+    assert_eq!(
+        output, expected,
+        "within searches to the last message and names it in last="
+    );
+}
+
 /// An output without any message names the session's offset, `-04:00`, in
 /// `tz=`, and an outline's `at=` and `to=` don't repeat it.
 #[test]

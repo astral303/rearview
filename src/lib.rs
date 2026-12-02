@@ -1293,7 +1293,7 @@ mod agent_command_tests {
     }
 
     #[test]
-    fn read_rejects_hit_outside_its_range() {
+    fn read_with_hit_outside_its_range_reads_range_and_names_hit() {
         let dir = tempfile::tempdir().unwrap();
         let path = write_jsonl(
             &dir,
@@ -1313,12 +1313,18 @@ mod agent_command_tests {
             Some("m5".to_string()),
         );
 
-        let err = run_agent_read(&args, Some(&keys)).unwrap_err();
+        let read = run_agent_read(&args, Some(&keys)).unwrap();
 
         assert!(
-            err.to_string()
-                .contains("hit m5 is outside the requested read range"),
-            "the error names the hit: {err}"
+            read.lines().next().unwrap().contains(" hit-outside=m5 "),
+            "the header names the hit: {read}"
+        );
+        assert!(
+            ["question 2", "question 3", "question 4"]
+                .iter()
+                .all(|question| read.contains(question))
+                && !read.contains("question 5"),
+            "the read shows its range: {read}"
         );
     }
 

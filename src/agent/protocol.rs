@@ -270,6 +270,10 @@ impl ProtocolHit {
 pub enum ReadPriority {
     Start,
     Hit(ProtocolHit),
+    /// The read's start, for a `--hit` outside the read's messages.
+    /// `hit-outside=` names the hit's address, normalised: `--hit
+    /// <uuid>:m9` prints `ch_…:m9`, and `--hit m9..m9` prints `m9`.
+    OutsideHit(String),
     /// Each request's last N shown messages, and each request's end first.
     Tail(NonZeroUsize),
 }
@@ -1301,6 +1305,9 @@ struct ReadHeader {
     window: String,
     /// [`MatchedMessages::atoms`] on a `--match` read, or empty.
     matched: String,
+    /// ` hit-outside=m9` for a `--hit` outside the read's messages, or
+    /// empty.
+    hit_outside: String,
     /// ` warnings=N warning-records=M`, or empty without warning records.
     warnings: String,
 }
@@ -1311,6 +1318,7 @@ impl ReadHeader {
         requests: &[ReadRequest<'_>],
         messages_in_window: ThreadCounts,
         matched_messages: Option<MatchedMessages>,
+        priority: &ReadPriority,
         warning_count: usize,
         warning_records: &[String],
     ) -> Self {
@@ -1323,6 +1331,10 @@ impl ReadHeader {
             matched: matched_messages
                 .map(MatchedMessages::atoms)
                 .unwrap_or_default(),
+            hit_outside: match priority {
+                ReadPriority::OutsideHit(hit) => format!(" hit-outside={}", escape_atom(hit)),
+                _ => String::new(),
+            },
             warnings: warning_atoms(warning_count, warning_records),
         }
     }
@@ -1335,13 +1347,14 @@ impl ReadHeader {
         hidden_atoms: &str,
     ) -> String {
         format!(
-            "protocol agent-read cut={} chars={}{} policy={}{} over-budget={over_budget}{}{}{}{hidden_atoms}{}\n",
+            "protocol agent-read cut={} chars={}{} policy={}{} over-budget={over_budget}{}{}{}{}{hidden_atoms}{}\n",
             escape_atom(cut),
             budget_atom(self.budget),
             full_atom(cut, self.full),
             self.policy,
             self.last,
             self.matched,
+            self.hit_outside,
             tz_atom(offset),
             self.window,
             self.warnings
@@ -1353,10 +1366,11 @@ impl ReadHeader {
     /// offset is as long as the offset of `written_at`.
     fn fixed_atoms(&self, written_at: DateTime<Zone>) -> String {
         format!(
-            " policy={}{}{}{}{}{}",
+            " policy={}{}{}{}{}{}{}",
             self.policy,
             self.last,
             self.matched,
+            self.hit_outside,
             tz_atom(output_offset(None, written_at)),
             self.window,
             self.warnings
@@ -1495,11 +1509,12 @@ pub fn format_read_with_warnings(
         requests,
         messages_in_window,
         matched_messages,
+        &priority,
         warning_count,
         &warning_records,
     );
     let (hit, kept_end) = match priority {
-        ReadPriority::Start => (None, KeptEnd::Start),
+        ReadPriority::Start | ReadPriority::OutsideHit(_) => (None, KeptEnd::Start),
         ReadPriority::Hit(hit) => (Some(hit), KeptEnd::Start),
         ReadPriority::Tail(_) => (
             None,

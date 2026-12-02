@@ -352,6 +352,8 @@
   the last message, such as `<ref>:m300..m900` in a session of 409 messages.
   They now read to the last message, and the header prints it as
   `last=m409`.
+  - `agent within <ref>:m300..m900` searches to the last message and prints
+    `last=m409`.
   - `agent read --lines 4..90` past a message's last line now reads to that
     line.
 - Fix a sub-agent's handle, such as `s3`, changing when it writes its first
@@ -423,6 +425,8 @@
 - Fix `agent outline` of hidden messages alone, such as a tool result at
   `<ref>:m3`, printing its header alone. It now prints their `hidden` records
   and a `read` record.
+- Fix `agent read <ref>:m2..m3 --hit m9` failing with `out-of-range`. It now
+  reads the range and prints `hit-outside=m9` in the header.
 
 #### Claude Code
 

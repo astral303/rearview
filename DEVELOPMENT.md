@@ -173,7 +173,9 @@ the protocol adds it here, in the same pull request:
     of a sliced read repeats its slice.
   - A clear request that cannot be met exactly gets what exists and a
     record of the difference: a range that ends past the last message is
-    read to the last message.
+    read or searched to the last message, and `last=` names that message. A
+    read whose `--hit` is outside its range reads the range and names the
+    hit in `hit-outside=`.
   - An error is for a request without any answer. It names the command
     that works, and it does not fault a ref the output printed.
 - **A field name has one meaning in every record** (consistency).
