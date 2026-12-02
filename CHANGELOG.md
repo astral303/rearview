@@ -179,8 +179,11 @@
     hit and one after it.
   - `agent read <ref>:m8 -C 2` reads as `agent read <ref>:m6..m10 --hit m8`,
     and `--anchor` widens around the anchor's message.
-  - On a call, such as `<ref>:m2.1`, the flags count the messages around the
-    call's message, and the read shows their calls and results.
+  - On a call, such as `<ref>:m2.1`, the read covers the call's message
+    whole, the messages to the last one containing a result of the call,
+    and the counted messages before and after them. The call and its
+    results print whole, whatever the visibility flags; the rest prints by
+    the visibility flags.
   - With `--match`, `-C` is the short form of `--context`.
 - Accept the visibility flags on `agent search` and `agent within`: `--tools`,
   `--tool-results`, `--thinking` and `--subagents`. Each sets its value in
@@ -417,6 +420,11 @@
   - A read without a shown match ends with a `read` record that has `match=`
     and the flags that show those messages. `match=` is percent-encoded:
     `match=cargo%20test` is `--match "cargo test"`.
+  - A shown message whose only match is in a hidden part, such as its
+    thinking, prints the message's record without content lines:
+    `m2 06:00:02 hidden-tools=Bash hidden-thinking=1`. The header counts it
+    in `hidden-matched-messages=`. A read without a shown match ends with the
+    `read` record that repeats the slice, with the flags that show the match.
 - Fix `agent sessions` and `agent outline` rejecting flags an agent copies
   from another command: they now accept them, and warn for each flag
   without effect.

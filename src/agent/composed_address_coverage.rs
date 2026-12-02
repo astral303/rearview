@@ -3,7 +3,8 @@
 //! - `agent read --match` of a whole session, with default flags and with
 //!   every flag, shows exactly the messages a read of each one alone with
 //!   `--match` finds a line in, each with the records and lines that read
-//!   prints.
+//!   prints, and the record without content lines of each shown message
+//!   whose only match is in a hidden part, as that read prints it.
 //! - `agent read --match A --match B` of a whole session prints the lines
 //!   the reads with `--match A` and with `--match B` print.
 //! - An exact `agent within` of an address, a range of the session's own
@@ -87,6 +88,20 @@ fn message_blocks(read: &str) -> BTreeMap<String, Vec<String>> {
     blocks
 }
 
+/// [`message_blocks`] of a `--match` read, without the shown messages whose
+/// only match is in a hidden part: each prints the message's record without
+/// content lines, and without `slice=`.
+fn matched_message_blocks(read: &str) -> BTreeMap<String, Vec<String>> {
+    let mut blocks = message_blocks(read);
+    blocks.retain(|_, block| is_sliced(block));
+    blocks
+}
+
+/// True for the block of a message a `--match` read prints with its slice.
+fn is_sliced(block: &[String]) -> bool {
+    atom(&block[0], "slice").is_some()
+}
+
 /// The address of the message `address` names, or of the message
 /// containing the call it names: `m7` for `m7` and for `m7.2`.
 fn message_of(address: &str) -> &str {
@@ -96,15 +111,27 @@ fn message_of(address: &str) -> &str {
     }
 }
 
+/// How the `--match` read of a whole session compares with the reads of
+/// each message alone.
+struct MatchReadComparison {
+    /// The messages whose blocks differ, and a header count that differs.
+    differences: Vec<String>,
+    /// The messages the reads alone print with a matching line.
+    matched: usize,
+    /// The shown messages whose only match is in a hidden part.
+    matched_in_hidden_part: usize,
+}
+
 /// The messages whose `--match <text>` read of the whole of `session`
-/// differs from their reads alone with `options`, and how many messages
-/// matched.
+/// differs from their reads alone with `options`: the messages each prints
+/// with a matching line, and the record without content lines of each
+/// shown message whose only match is in a hidden part.
 fn match_read_differences(
     session: &AgentSession,
     loaded: &LoadedSession,
     text: &str,
     options: ProtocolOptions,
-) -> (Vec<String>, usize) {
+) -> MatchReadComparison {
     let slice = ReadSlice::Match {
         texts: vec![text.to_owned()],
         context: MatchContext {
@@ -119,18 +146,19 @@ fn match_read_differences(
     for message in &loaded.transcript.messages {
         let address = loaded.addresses.message(message.ordinal);
         let alone = loaded.read_sliced(&format!("{reference}:{address}"), Some(&slice), options);
-        let mut blocks = message_blocks(&alone);
-        let matched = blocks
-            .get(&address)
-            .is_some_and(|block| atom(&block[0], "matches").is_some_and(|count| count != "0"));
+        let Some(block) = message_blocks(&alone).remove(&address) else {
+            continue;
+        };
+        let matched =
+            !is_sliced(&block) || atom(&block[0], "matches").is_some_and(|count| count != "0");
         // A read alone shows a sub-agent's message that the session's read
         // with `options` hides.
         let shown_by_options = options.subagents || message.subagent.is_none();
         if matched && shown_by_options {
-            expected.insert(address.clone(), blocks.remove(&address).unwrap());
+            expected.insert(address.clone(), block);
         }
     }
-    let matched = expected.len();
+    let matched = expected.values().filter(|block| is_sliced(block)).count();
     let mut differences = Vec::new();
     for address in shown.keys().chain(expected.keys()) {
         if shown.get(address) != expected.get(address) {
@@ -154,7 +182,11 @@ fn match_read_differences(
             session.row.source
         ));
     }
-    (differences, matched)
+    MatchReadComparison {
+        differences,
+        matched,
+        matched_in_hidden_part: expected.len() - matched,
+    }
 }
 
 /// The addresses `session`'s `agent within` cases search: two ranges of
@@ -407,7 +439,7 @@ fn every_agents_match_read_of_own_message_searches_subagent_messages_written_dur
 /// the address of the record above the line and the line's number; true for
 /// a matching line (`>`).
 fn line_marks(read: &str) -> BTreeMap<String, BTreeMap<(String, usize), bool>> {
-    message_blocks(read)
+    matched_message_blocks(read)
         .into_iter()
         .map(|(message, block)| {
             let mut lines = BTreeMap::new();
@@ -518,17 +550,23 @@ fn every_agents_match_read_of_multiple_texts_prints_lines_reads_of_each_text_pri
 fn every_agents_match_read_of_whole_session_shows_what_reads_of_each_message_alone_match() {
     let mut differences = Vec::new();
     let mut matched = 0;
+    let mut matched_in_hidden_part = 0;
     for session in every_record_sessions() {
         let loaded = LoadedSession::of(&session);
         for text in match_texts(&session) {
             for options in [DEFAULT_FLAGS, EVERY_FLAG] {
-                let (found, count) = match_read_differences(&session, &loaded, &text, options);
-                differences.extend(found);
-                matched += count;
+                let comparison = match_read_differences(&session, &loaded, &text, options);
+                differences.extend(comparison.differences);
+                matched += comparison.matched;
+                matched_in_hidden_part += comparison.matched_in_hidden_part;
             }
         }
     }
 
     assert!(differences.is_empty(), "{}", differences.join("\n\n"));
     assert!(matched > 0, "a text matches a message");
+    assert!(
+        matched_in_hidden_part > 0,
+        "a session has a shown message whose only match is in a hidden part"
+    );
 }

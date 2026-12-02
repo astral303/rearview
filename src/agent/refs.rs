@@ -433,9 +433,8 @@ pub struct ReadRef {
     /// The range the ref named, when `-B`, `-A` or `-C` widened `range`
     /// around it.
     pub widened_from: Option<ThreadRange>,
-    /// True when `-B`, `-A` or `-C` widened a call's ref around the call's
-    /// message.
-    pub widened_from_call: bool,
+    /// The messages `-B`, `-A` and `-C` add around `call` and its results.
+    pub context_around_calls: Option<HitContext>,
 }
 
 impl ReadRef {
@@ -454,20 +453,22 @@ impl ReadRef {
             call,
             anchor,
             widened_from: None,
-            widened_from_call: false,
+            context_around_calls: None,
         }
     }
 
     /// The ref with `context`'s messages of its thread around its message
-    /// range, a call's around the call's message. A whole session and a
-    /// whole sub-agent stay as they are.
+    /// range, or around a call and its results. A whole session and a whole
+    /// sub-agent stay as they are.
     pub fn widened(self, context: HitContext) -> Self {
         match self.range {
+            Some(_) if self.call.is_some() => Self {
+                context_around_calls: Some(context),
+                ..self
+            },
             Some(range) => Self {
                 range: Some(context.around(range)),
                 widened_from: Some(range),
-                widened_from_call: self.call.is_some(),
-                call: None,
                 ..self
             },
             None => self,

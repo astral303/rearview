@@ -179,8 +179,9 @@ Sliced output numbers content lines, each below its message's or call's
 record. A `>` marks a matching line, and `...` marks omitted lines between
 match windows. With `--match`, `-B N` and `-A N` set the lines before and
 after each match. `--lines` requires one single-message ref. `--match`
-accepts any address and prints only the messages with a matching line and
-the `hidden` records of hidden messages that match
+accepts any address and prints the messages with a matching line, the
+`hidden` records of hidden messages that match, and the record without
+content lines of a shown message whose only match is in a hidden part
 (`hidden-matched-messages=`).
 Repeat it to match lines containing any of several texts:
 `--match B9 --match B12`.
