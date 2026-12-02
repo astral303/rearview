@@ -4360,6 +4360,7 @@ fn read_request<'a>(
         subagent: read_ref.subagent.or(range.and_then(|range| range.subagent)),
         call: read_ref.call,
         shortened_to: shortened_end(read_ref, transcript, range.as_ref())?,
+        widened_from_call: read_ref.widened_from_call,
     })
 }
 
@@ -6710,8 +6711,9 @@ mod tests {
     /// For every agent's every-record session: `read` and `outline` with
     /// `-B`, `-A` or `-C` and without `--match` print what the command
     /// reading their ref widened by those messages of its thread prints, with
-    /// the ref as `--hit` for a read. A whole session, a whole sub-agent
-    /// and a call read as without the flags.
+    /// the ref as `--hit` for a read. A call's ref widens around its message
+    /// with `--tools` and `--tool-results`. A whole session and a whole
+    /// sub-agent read as without the flags.
     #[test]
     fn every_agents_context_flags_read_and_outline_their_widened_ref() {
         let mut wrong = Vec::new();
@@ -6786,7 +6788,11 @@ mod tests {
                 .find(|address| address.starts_with('m') && address.contains('.'))
                 .map(|address| format!(":{address}"));
             if let Some(call) = call.as_deref() {
-                cases.push((vec!["read", call, "-C", "2"], vec!["read", call]));
+                let message = call.split_once('.').unwrap().0;
+                cases.push((
+                    vec!["read", call, "-C", "2"],
+                    vec!["read", message, "-C", "2", "--tools", "--tool-results"],
+                ));
             }
             let every_flag = ["--tools", "--tool-results", "--thinking", "--subagents"];
             let alone = run(&command(&[&["read", ":m3"][..], &every_flag].concat()));

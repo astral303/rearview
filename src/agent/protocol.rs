@@ -162,16 +162,20 @@ pub struct ReadRequest<'a> {
     /// The thread's last message, when the ref's range ended past it and
     /// was shortened to it: `last=` in the header.
     pub shortened_to: Option<ThreadRange>,
+    /// True when `-B`, `-A` or `-C` widened a call's ref around the call's
+    /// message.
+    pub widened_from_call: bool,
 }
 
 impl ReadRequest<'_> {
     /// The read's `options`, with the flags the request implies: a
     /// sub-agent read alone shows its messages, a read of one message
     /// (`REF:mN`, `--anchor`) or one call (`REF:mN.K`) shows it whoever
-    /// wrote it, and a read of one call shows its call and results.
+    /// wrote it, and a read of one call, or around one, shows calls and
+    /// results.
     fn options(&self, mut options: ProtocolOptions) -> ProtocolOptions {
         options.subagents |= self.subagent.is_some() || self.names_a_subagents_message();
-        if self.call.is_some() {
+        if self.call.is_some() || self.widened_from_call {
             options.tools = true;
             options.tool_results = true;
         }
@@ -1602,6 +1606,7 @@ pub fn format_outline(
         subagent: None,
         call: None,
         shortened_to: None,
+        widened_from_call: false,
     };
     format_outline_with_warnings(
         &request,
@@ -2372,7 +2377,8 @@ fn subagent_messages<'a>(
 
 /// `selected` from its `count`th-last shown message of the counted thread
 /// onwards; all of `selected` when fewer than `count` of them show. A read
-/// of a sub-agent counts its messages, any other read the session's own.
+/// of a sub-agent counts its messages, any other read the session's own. A
+/// call and its results count as one.
 fn tail_messages<'a>(
     request: &ReadRequest<'a>,
     mut selected: Vec<&'a AgentMessage>,
@@ -2380,6 +2386,9 @@ fn tail_messages<'a>(
     count: NonZeroUsize,
     shape: &ReadShape<'_>,
 ) -> Vec<&'a AgentMessage> {
+    if request.call.is_some() {
+        return selected;
+    }
     let start = selected
         .iter()
         .enumerate()
@@ -4443,6 +4452,7 @@ mod tests {
                 subagent: None,
                 call: None,
                 shortened_to: None,
+                widened_from_call: false,
             }],
             None,
             None,
@@ -4482,6 +4492,7 @@ mod tests {
                 subagent: None,
                 call: None,
                 shortened_to: None,
+                widened_from_call: false,
             }],
             None,
             None,
@@ -4520,6 +4531,7 @@ mod tests {
                 subagent: None,
                 call: None,
                 shortened_to: None,
+                widened_from_call: false,
             }],
             Some(ProtocolHit {
                 subagent: None,
@@ -4556,6 +4568,7 @@ mod tests {
                 subagent: None,
                 call: None,
                 shortened_to: None,
+                widened_from_call: false,
             }],
             None,
             None,
@@ -4590,6 +4603,7 @@ mod tests {
                 subagent: None,
                 call: None,
                 shortened_to: None,
+                widened_from_call: false,
             }],
             None,
             Some(&ReadSlice::Lines(line_range(2, 4))),
@@ -4622,6 +4636,7 @@ mod tests {
                 subagent: None,
                 call: None,
                 shortened_to: None,
+                widened_from_call: false,
             }],
             None,
             Some(&ReadSlice::Match {
@@ -4917,6 +4932,7 @@ mod tests {
                     subagent: None,
                     call: None,
                     shortened_to: None,
+                    widened_from_call: false,
                 }],
                 None,
                 Some(&ReadSlice::Match {
@@ -5112,6 +5128,7 @@ mod tests {
                     subagent: read_ref.subagent.or(range.and_then(|range| range.subagent)),
                     call: None,
                     shortened_to: None,
+                    widened_from_call: false,
                 }
             })
             .collect::<Vec<_>>();
@@ -5258,6 +5275,7 @@ mod tests {
                 subagent: None,
                 call: None,
                 shortened_to: None,
+                widened_from_call: false,
             }],
             None,
             Some(&ReadSlice::Lines(lines)),
@@ -5315,6 +5333,7 @@ mod tests {
                     subagent: None,
                     call: None,
                     shortened_to: None,
+                    widened_from_call: false,
                 }],
                 None,
                 Some(&ReadSlice::Match {
@@ -5374,6 +5393,7 @@ mod tests {
                 subagent: None,
                 call: None,
                 shortened_to: None,
+                widened_from_call: false,
             }],
             None,
             Some(&slice),
@@ -5447,6 +5467,7 @@ mod tests {
                 subagent: None,
                 call: None,
                 shortened_to: None,
+                widened_from_call: false,
             }],
             None,
             None,
@@ -5477,6 +5498,7 @@ mod tests {
                 subagent: None,
                 call: None,
                 shortened_to: None,
+                widened_from_call: false,
             }],
             Some(ProtocolHit {
                 subagent: None,
@@ -5524,6 +5546,7 @@ mod tests {
                 subagent: None,
                 call: None,
                 shortened_to: None,
+                widened_from_call: false,
             }],
             Some(ProtocolHit {
                 subagent: None,
@@ -5575,6 +5598,7 @@ mod tests {
                 subagent: None,
                 call: None,
                 shortened_to: None,
+                widened_from_call: false,
             }],
             None,
             None,
@@ -5665,6 +5689,7 @@ mod tests {
                 subagent: None,
                 call: None,
                 shortened_to: None,
+                widened_from_call: false,
             }],
             None,
             None,
@@ -5679,6 +5704,7 @@ mod tests {
                 subagent: None,
                 call: None,
                 shortened_to: None,
+                widened_from_call: false,
             }],
             None,
             None,
@@ -5754,6 +5780,7 @@ mod tests {
                 subagent: None,
                 call: None,
                 shortened_to: None,
+                widened_from_call: false,
             }],
             None,
             None,
@@ -6344,6 +6371,7 @@ mod tests {
                 subagent: None,
                 call: None,
                 shortened_to: None,
+                widened_from_call: false,
             }],
             Some(ProtocolHit {
                 subagent: None,
@@ -6451,6 +6479,7 @@ mod tests {
                     subagent: None,
                     call: None,
                     shortened_to: None,
+                    widened_from_call: false,
                 }],
                 Some(ProtocolHit {
                     subagent: None,
@@ -6589,6 +6618,7 @@ mod tests {
                 subagent: None,
                 call: None,
                 shortened_to: None,
+                widened_from_call: false,
             }],
             tail,
             options,
@@ -7027,6 +7057,7 @@ mod tests {
             subagent: None,
             call: None,
             shortened_to: None,
+            widened_from_call: false,
         }
     }
 
@@ -7694,6 +7725,7 @@ mod tests {
                 subagent: Some(handle),
                 call: None,
                 shortened_to: None,
+                widened_from_call: false,
             }],
             None,
             None,
@@ -7729,6 +7761,7 @@ mod tests {
                 subagent: Some(1),
                 call: None,
                 shortened_to: None,
+                widened_from_call: false,
             }],
             None,
             None,
@@ -8447,6 +8480,7 @@ mod tests {
                     subagent: None,
                     call: None,
                     shortened_to: None,
+                    widened_from_call: false,
                 }],
                 None,
                 Some(&slice),
@@ -8587,6 +8621,7 @@ mod tests {
             subagent: None,
             call: None,
             shortened_to: None,
+            widened_from_call: false,
         };
         let index = TranscriptIndex::of(transcript);
         let message = &transcript.messages[0];
@@ -9681,6 +9716,7 @@ mod tests {
             subagent: None,
             call: None,
             shortened_to: None,
+            widened_from_call: false,
         };
         let with = |options: ProtocolOptions, budget| ProtocolOptions { budget, ..options };
         let mut cuts = BTreeSet::new();
@@ -10439,6 +10475,7 @@ mod tests {
             range: Some(MessageRange::single(ordinal)),
             call: Some(number),
             shortened_to: None,
+            widened_from_call: false,
             ..whole_session_request(&resolved, transcript)
         };
         format_read(&[request], None, None, options)
@@ -10485,6 +10522,7 @@ mod tests {
             subagent: read_ref.subagent.or(range.and_then(|range| range.subagent)),
             call: read_ref.call,
             shortened_to: range.and_then(|range| range.shortened_to),
+            widened_from_call: false,
         };
         format_read(&[request], None, slice, options).unwrap()
     }
@@ -10685,6 +10723,7 @@ mod tests {
             range: Some(MessageRange::single(ordinal)),
             call: Some(1),
             shortened_to: None,
+            widened_from_call: false,
             ..whole_session_request(&resolved, &transcript)
         };
 
@@ -10756,6 +10795,7 @@ mod tests {
                 range: Some(MessageRange::single(3)),
                 call: Some(1),
                 shortened_to: None,
+                widened_from_call: false,
                 ..whole_session_request(&resolved, &transcript)
             };
             let with_tools = ProtocolOptions {
@@ -10785,6 +10825,7 @@ mod tests {
                 range: Some(MessageRange::single(1)),
                 call: Some(1),
                 shortened_to: None,
+                widened_from_call: false,
                 ..whole_session_request(&resolved, &transcript)
             };
             let second_run = ReadRequest {
@@ -10875,6 +10916,7 @@ mod tests {
                 range: Some(MessageRange::single(1)),
                 call: Some(1),
                 shortened_to: None,
+                widened_from_call: false,
                 ..whole_session_request(&resolved, &transcript)
             }],
             None,

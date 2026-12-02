@@ -173,6 +173,8 @@
     hit and one after it.
   - `agent read <ref>:m8 -C 2` reads as `agent read <ref>:m6..m10 --hit m8`,
     and `--anchor` widens around the anchor's message.
+  - On a call, such as `<ref>:m2.1`, the flags count the messages around the
+    call's message, and the read shows their calls and results.
   - With `--match`, `-C` is the short form of `--context`.
 - Accept the visibility flags on `agent search` and `agent within`: `--tools`,
   `--tool-results`, `--thinking` and `--subagents`. Each sets its value in
@@ -416,6 +418,8 @@
   `read` record without `lines=`.
   - A range that starts past the message's last line now fails with
     `out-of-range`.
+- Fix `agent read <ref>:m2.1 --tail 1` printing a call's result without the
+  call. `--tail` now counts a call and its result as one.
 
 #### Claude Code
 

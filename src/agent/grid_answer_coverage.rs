@@ -280,6 +280,83 @@ fn budgeted_match_read_of_hidden_messages_names_kept_runs_and_continues_with_res
     )]);
 }
 
+/// On a call's address, `-B`, `-A` and `-C` read the messages around the
+/// call's message as a read of that message with them does, with the call's
+/// `--tools` and `--tool-results`; `--tail` counts the call and its result
+/// as one and prints both. In the session's own thread and in a sub-agent's.
+#[test]
+fn context_and_tail_on_call_read_around_it() {
+    let session = ClaudeSession::new();
+    let around_m2 = "\
+        protocol agent-read cut=none chars=20000 policy=text+tools+tool-results over-budget=none \
+        tz=-04:00 hidden-thinking=1\n\
+        CONVERSATION\n\
+        day 2026-09-01\n\
+        m1 user 06:00:00\n\
+        | USER_TEXT_SENTINEL: check the plugin's files and how it starts\n\
+        m2 06:00:02 hidden-thinking=1\n\
+        | ASSISTANT_TEXT_SENTINEL: listing the files first.\n\
+        m2.1 06:00:02 result=m3\n\
+        | Bash: ls TOOL_CALL_SENTINEL\n\
+        m3 06:00:03 call=m2.1\n\
+        | TOOL_RESULT_SENTINEL\n\
+        | plugin.json\n";
+    session.assert_prints(&[("read REF:m2.1 -C 1", around_m2)]);
+    let mut differing = Vec::new();
+    for (command, equivalent) in [
+        (
+            "read REF:m2.1 -B 1",
+            "read REF:m1..m2 --hit m2 --tools --tool-results",
+        ),
+        (
+            "read REF:m2.1 -A 1",
+            "read REF:m2..m3 --hit m2 --tools --tool-results",
+        ),
+        ("read REF:m2.1 --tail 1", "read REF:m2.1"),
+        (
+            "read REF:s2:m2.1 -C 1",
+            "read REF:s2:m1..m3 --hit s2:m2 --tools --tool-results",
+        ),
+        (
+            "read REF:s2:m2.1 -A 1",
+            "read REF:s2:m2..m3 --hit s2:m2 --tools --tool-results",
+        ),
+        ("read REF:s2:m2.1 --tail 1", "read REF:s2:m2.1"),
+    ] {
+        let (output, expected) = (session.run(command), session.run(equivalent));
+        if output != expected || output.contains("agent-error") {
+            differing.push(format!(
+                "{command} prints what {equivalent} prints:\n{output}\n{expected}"
+            ));
+        }
+    }
+    assert!(differing.is_empty(), "{}", differing.join("\n\n"));
+}
+
+/// A read of a call's ref and a message's ref with `-C` shows calls and
+/// results around the call, and hides them around the message.
+#[test]
+fn context_on_call_and_message_refs_shows_calls_around_call_alone() {
+    let session = ClaudeSession::new();
+    session.assert_prints(&[(
+        "read REF:m2.1 REF:m15 -C 1",
+        "protocol agent-read cut=none chars=20000 policy=text+tools+tool-results \
+         over-budget=none tz=-04:00 hidden-tools=3 hidden-tool-results=2 hidden-thinking=1\n\
+         CONVERSATION\n\
+         day 2026-09-01\n\
+         m1 user 06:00:00\n\
+         | USER_TEXT_SENTINEL: check the plugin's files and how it starts\n\
+         m2 06:00:02 hidden-thinking=1\n\
+         | ASSISTANT_TEXT_SENTINEL: listing the files first.\n\
+         m2.1 06:00:02 result=m3\n\
+         | Bash: ls TOOL_CALL_SENTINEL\n\
+         m3 06:00:03 call=m2.1\n\
+         | TOOL_RESULT_SENTINEL\n\
+         | plugin.json\n\
+         m14..m16 hidden 06:02:03 tools=3 tool-results=2\n",
+    )]);
+}
+
 /// An output without any message names the session's offset, `-04:00`, in
 /// `tz=`, and an outline's `at=` and `to=` don't repeat it.
 #[test]
