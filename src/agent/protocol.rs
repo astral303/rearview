@@ -294,7 +294,7 @@ struct RenderedMessage<'a> {
     matched_lines: Option<usize>,
     /// In a `--match` read, the read that
     /// continues from this message when a budget leaves it out.
-    match_continuation: Option<MatchContinuation>,
+    slice_continuation: Option<SliceContinuation>,
     /// `anchor=` on the record of a one-message read.
     anchor: Option<String>,
     /// The calls in other messages that its shown results answer: `call=`.
@@ -1019,9 +1019,9 @@ impl<'a> ReadEntry<'a> {
             if rendered.matched_lines.is_some_and(|lines| lines > 0))
     }
 
-    fn match_continuation(&mut self) -> Option<&mut MatchContinuation> {
+    fn slice_continuation(&mut self) -> Option<&mut SliceContinuation> {
         match self {
-            Self::Message { rendered, .. } => rendered.match_continuation.as_mut(),
+            Self::Message { rendered, .. } => rendered.slice_continuation.as_mut(),
             Self::Hidden(_) => None,
         }
     }
@@ -2355,13 +2355,13 @@ fn matched_entries<'a>(
         let last = entry.last_ordinal();
         if !entry.has_match() {
             unshown_hidden.add(entry.hidden());
-            if let Some(continuation) = matched.last_mut().and_then(ReadEntry::match_continuation) {
+            if let Some(continuation) = matched.last_mut().and_then(ReadEntry::slice_continuation) {
                 continuation.through = last;
             }
             continue;
         }
         if let ReadEntry::Message { rendered, .. } = &mut entry {
-            rendered.match_continuation = Some(MatchContinuation {
+            rendered.slice_continuation = Some(SliceContinuation {
                 atoms: format!(" {}", match_atoms(texts, context)),
                 through: last,
             });
@@ -2375,8 +2375,9 @@ fn matched_entries<'a>(
 /// `--match` read: it reads from that message through the
 /// messages up to the next matched one, with the read's `--match`.
 #[derive(Clone, Debug)]
-struct MatchContinuation {
-    /// ` match=B9 context=3`, or ` match=B9 match=B12 context=3`.
+struct SliceContinuation {
+    /// The slice's atoms: ` match=B9 context=3`, or
+    /// ` match=B9 match=B12 context=3`.
     atoms: String,
     /// The ordinal of the last message the recipe reads.
     through: usize,
@@ -2737,7 +2738,7 @@ fn render_message<'a>(
             truncation: None,
             slice: None,
             matched_lines: None,
-            match_continuation: None,
+            slice_continuation: None,
             anchor: None,
             answered,
             visibility,
@@ -3104,7 +3105,7 @@ fn continuation_records(spans: &[EntrySpan<'_>], selected: &BTreeSet<usize>) -> 
                 &group.first.canonical,
                 group.first.addresses,
                 &group.runs,
-                &group.first.match_atoms,
+                &group.first.slice_atoms,
                 group.flags,
             )
         })
@@ -3143,7 +3144,7 @@ struct EntrySpan<'a> {
     is_hidden: bool,
     /// ` match=B9 context=3` for a matched message of a `--match` read;
     /// empty otherwise.
-    match_atoms: String,
+    slice_atoms: String,
 }
 
 impl<'a> EntrySpan<'a> {
@@ -3154,7 +3155,7 @@ impl<'a> EntrySpan<'a> {
             ReadEntry::Message { rendered, .. } => (
                 rendered.visibility,
                 false,
-                rendered.match_continuation.as_ref(),
+                rendered.slice_continuation.as_ref(),
             ),
             ReadEntry::Hidden(run) => (run.flags, true, None),
         };
@@ -3166,7 +3167,7 @@ impl<'a> EntrySpan<'a> {
             last: continuation.map_or(entry.last_ordinal(), |continuation| continuation.through),
             flags,
             is_hidden,
-            match_atoms: continuation
+            slice_atoms: continuation
                 .map(|continuation| continuation.atoms.clone())
                 .unwrap_or_default(),
         }
