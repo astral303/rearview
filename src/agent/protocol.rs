@@ -1659,7 +1659,9 @@ pub(crate) fn outline_segments(
 /// of an outline that does not show a time names the offset of the
 /// session's first time, or of `written_at` in a session without times. The
 /// header's `hidden-` atoms count what `options` hide in those
-/// messages, as an unbudgeted read with them counts it.
+/// messages, as an unbudgeted read with them counts it. When `options` hide
+/// every message, the outline prints [`HiddenRecords`], cut short past its
+/// budget.
 pub fn format_outline_with_warnings(
     request: &ReadRequest<'_>,
     options: ProtocolOptions,
@@ -1682,8 +1684,16 @@ pub fn format_outline_with_warnings(
         hidden.add(&hidden_parts(message, options.visibility()));
     }
     let hidden_atoms = hidden.total_atoms();
-    let messages = OutlineMessages::new(request, requested, &index, options, written_at);
-    let offset = messages.header_offset;
+    let messages = OutlineMessages::new(request, requested.clone(), &index, options, written_at);
+    let hidden_records = if messages.len() == 0 {
+        read_hidden_records(request, requested, &index, options, messages.zone)?
+    } else {
+        None
+    };
+    let offset = hidden_records
+        .as_ref()
+        .and_then(|records| records.offset)
+        .unwrap_or(messages.header_offset);
     let header_fields = format!(
         "policy={}{}{}{}{}{in_window}{hidden_atoms}",
         options.visibility().atom(),
@@ -1701,6 +1711,18 @@ pub fn format_outline_with_warnings(
     );
     let (warning_count, warning_records) = format_warning_records(warnings);
     let warning_suffix = warning_atoms(warning_count, &warning_records);
+    let chars = budget_atom(options.budget);
+    if let Some(records) = hidden_records {
+        let output = format!(
+            "protocol agent-outline cut=none chars={chars} {header_fields}{warning_suffix}\n{}{}",
+            records.text,
+            warning_records.concat()
+        );
+        return Ok(match options.budget {
+            Some(budget) if output.chars().count() > budget => cut_short(&output, budget),
+            _ => output,
+        });
+    }
     let conversation = conversation_record(resolved);
     let render_with_chars = |chars: &str, records: &[OutlineRecord]| {
         let mut output = format!(
@@ -1713,7 +1735,6 @@ pub fn format_outline_with_warnings(
         }
         output
     };
-    let chars = budget_atom(options.budget);
     let render = |records: &[OutlineRecord]| render_with_chars(&chars, records);
 
     let Some(budget) = options.budget else {
@@ -1744,6 +1765,49 @@ pub fn format_outline_with_warnings(
             )
         }),
     )
+}
+
+/// The records `agent read` of `request` with `options` prints below its
+/// header when it shows none of the `requested` messages, and the offset of
+/// their first `day` record.
+struct HiddenRecords {
+    /// The `conversation` record, then the legend, `day` and `hidden`
+    /// records and the `read` record showing them.
+    text: String,
+    offset: Option<FixedOffset>,
+}
+
+/// The [`HiddenRecords`] of the read of `request`, whose `requested`
+/// messages `options` all hide, its times in `zone`; `None` when they don't
+/// hide a part.
+fn read_hidden_records<'a>(
+    request: &ReadRequest<'a>,
+    requested: Vec<&'a AgentMessage>,
+    index: &'a TranscriptIndex<'a>,
+    options: ProtocolOptions,
+    zone: Zone,
+) -> Result<Option<HiddenRecords>> {
+    let shape = ReadShape {
+        options,
+        one_message_ordinal: None,
+        slice: None,
+        searches_each_message: false,
+        zone,
+    };
+    let entries = read_entries(request, requested, index, &shape)?;
+    if entries.is_empty() {
+        return Ok(None);
+    }
+    let mut writer = RecordWriter::new(RecordSize::Shortened, zone);
+    write_entries(
+        &mut writer,
+        &entries,
+        &(0..entries.len()).collect::<Vec<_>>(),
+    );
+    Ok(Some(HiddenRecords {
+        offset: writer.header_offset(),
+        text: writer.into_output(),
+    }))
 }
 
 /// The fixed atoms of an outline's header, the offset its `tz=` names, and

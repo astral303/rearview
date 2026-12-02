@@ -420,6 +420,9 @@
     `out-of-range`.
 - Fix `agent read <ref>:m2.1 --tail 1` printing a call's result without the
   call. `--tail` now counts a call and its result as one.
+- Fix `agent outline` of hidden messages alone, such as a tool result at
+  `<ref>:m3`, printing its header alone. It now prints their `hidden` records
+  and a `read` record.
 
 #### Claude Code
 

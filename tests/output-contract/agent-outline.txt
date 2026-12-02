@@ -309,14 +309,32 @@ $ rearview agent outline ch_efbbec792ccc:m2..m5
 --- stdout
 protocol agent-outline cut=none chars=20000 policy=text messages=23 subagents=1 subagent-messages=3 at=2025-08-12T08:01:40 to=2025-08-12T08:06:30 tz=-04:00 hidden-tools=2 hidden-tool-results=1 hidden-thinking=1 hidden-subagent-messages=3
 conversation project=pr_bee3e188a306f039 uuid=ses_standard ref=ch_efbbec792ccc
+subagent s1 span=s1:m1..m3 : ses_subagent
+day 2025-08-12
+m2..m3 hidden 08:01:40 tools=1 tool-results=1
+s1:m1..m3 hidden 08:03:10..08:03:20 subagent-messages=3
+m4..m5 hidden 08:03:20..08:03:30 tools=1 thinking=1
+read ref=ch_efbbec792ccc:m2..m5 tools=true tool-results=true thinking=true subagents=true
 $ rearview agent outline ch_efbbec792ccc:m2..m5 --hit m3
 --- stdout
 protocol agent-outline cut=none chars=20000 policy=text messages=23 subagents=1 subagent-messages=3 at=2025-08-12T08:01:40 to=2025-08-12T08:06:30 tz=-04:00 hidden-tools=2 hidden-tool-results=1 hidden-thinking=1 hidden-subagent-messages=3
 conversation project=pr_bee3e188a306f039 uuid=ses_standard ref=ch_efbbec792ccc
+subagent s1 span=s1:m1..m3 : ses_subagent
+day 2025-08-12
+m2..m3 hidden 08:01:40 tools=1 tool-results=1
+s1:m1..m3 hidden 08:03:10..08:03:20 subagent-messages=3
+m4..m5 hidden 08:03:20..08:03:30 tools=1 thinking=1
+read ref=ch_efbbec792ccc:m2..m5 tools=true tool-results=true thinking=true subagents=true
 $ rearview agent outline ch_efbbec792ccc:m3 -B 1 -A 2
 --- stdout
 protocol agent-outline cut=none chars=20000 policy=text messages=23 subagents=1 subagent-messages=3 at=2025-08-12T08:01:40 to=2025-08-12T08:06:30 tz=-04:00 hidden-tools=2 hidden-tool-results=1 hidden-thinking=1 hidden-subagent-messages=3
 conversation project=pr_bee3e188a306f039 uuid=ses_standard ref=ch_efbbec792ccc
+subagent s1 span=s1:m1..m3 : ses_subagent
+day 2025-08-12
+m2..m3 hidden 08:01:40 tools=1 tool-results=1
+s1:m1..m3 hidden 08:03:10..08:03:20 subagent-messages=3
+m4..m5 hidden 08:03:20..08:03:30 tools=1 thinking=1
+read ref=ch_efbbec792ccc:m2..m5 tools=true tool-results=true thinking=true subagents=true
 $ rearview agent outline ch_efbbec792ccc:m17..m9999
 --- stdout
 protocol agent-outline cut=none chars=20000 policy=text last=m23 messages=23 subagents=1 subagent-messages=3 at=2025-08-12T08:01:40 to=2025-08-12T08:06:30 tz=-04:00 hidden-tools=3 hidden-tool-results=3

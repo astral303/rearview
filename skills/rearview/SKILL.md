@@ -215,8 +215,7 @@ Do not read a full transcript by default. Prefer search, then within or outline,
 then a bounded read. Use `--tools`, `--tool-results`, `--thinking`, or
 `--subagents` only when that content is relevant. `read` and `outline`
 headers report what they hide as `hidden-tools=`, `hidden-tool-results=`,
-`hidden-thinking=` and `hidden-subagent-messages=` counts, and `read`
-prints `hidden` records. `--tools`
-shows each tool call's command, file or pattern, such as `Bash: cargo test`;
+`hidden-thinking=` and `hidden-subagent-messages=` counts. `--tools` shows
+each tool call's command, file or pattern, such as `Bash: cargo test`;
 `(+N lines)` counts the call's other lines: search matches them, and
 `read ch_1234abcd5678:m7.2` shows them.

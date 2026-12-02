@@ -357,6 +357,40 @@ fn context_on_call_and_message_refs_shows_calls_around_call_alone() {
     )]);
 }
 
+/// An outline of an address whose messages are all hidden prints the
+/// `hidden` records and the `read` record `agent read` of it prints.
+#[test]
+fn outline_of_hidden_messages_prints_hidden_records_read_prints() {
+    let session = ClaudeSession::new();
+    let header = "protocol agent-outline cut=none chars=20000 policy=text messages=49 \
+                  subagents=3 subagent-messages=5 at=2026-09-01T06:00:00 \
+                  to=2026-09-01T06:34:01 tz=-04:00";
+    session.assert_prints(&[
+        (
+            "outline REF:m3",
+            &format!(
+                "{header} hidden-tool-results=1\n\
+                 CONVERSATION\n\
+                 day 2026-09-01\n\
+                 m3 hidden 06:00:03 tool-results=1 calls=m2.1\n\
+                 read ref=REF:m3 tools=false tool-results=true thinking=false \
+                 subagents=false\n"
+            ),
+        ),
+        (
+            "outline REF:m14..m22",
+            &format!(
+                "{header} hidden-tools=7 hidden-tool-results=5\n\
+                 CONVERSATION\n\
+                 day 2026-09-01\n\
+                 m14..m22 hidden 06:02:03..06:02:06 tools=7 tool-results=5\n\
+                 read ref=REF:m14..m22 tools=true tool-results=true thinking=false \
+                 subagents=false\n"
+            ),
+        ),
+    ]);
+}
+
 /// An output without any message names the session's offset, `-04:00`, in
 /// `tz=`, and an outline's `at=` and `to=` don't repeat it.
 #[test]
