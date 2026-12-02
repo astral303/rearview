@@ -170,6 +170,10 @@ the protocol adds it here, in the same pull request:
     argument before it: `read ch_…:m3 m5` reads m3 and m5.
   - A flag has one meaning on every command. A command accepts a flag that
     changes nothing for it.
+  - A command rejects a flag of another command when no record or recipe
+    pairs the flag with it. The `invalid-flag` error names the commands
+    whose help lists the flag, read from the parser's definitions, and
+    doesn't suggest an alternative.
   - Where grep or another common tool has a name and a behaviour for a
     feature, use both: a hit, its context, `-A`, `-B` and `-C`, inclusive
     ranges. One spelling has one meaning.
@@ -190,6 +194,9 @@ the protocol adds it here, in the same pull request:
     hit in `hit-outside=`.
   - An error is for a request without any answer. It names the command
     that works, and it does not fault a ref the output printed.
+  - When rearview can compute the value that fixes the request, the error
+    names it in a field and in its detail, as the flag's value:
+    `budget-too-small` prints `minimum=508` and `rerun with --budget 508`.
 - **A field name has one meaning in every record** (consistency).
   `subagents=` with a number counts sub-agents; a count of their messages is
   `subagent-messages=`.

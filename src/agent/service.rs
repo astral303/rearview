@@ -1983,7 +1983,7 @@ impl AgentService {
                 )?);
                 set_recipe_visibility(&mut output, &args.recipe_visibility, &agent_config);
                 let warnings = self.with_stale_cache_record(warnings.into_inner(), &output);
-                Ok(self.render_search(&output, args.context.hit_context(), warnings))
+                self.render_search(output, args.context.hit_context(), warnings)
             }
             SearchMode::Semantic => {
                 let (mut output, semantic_warnings) = perf.time(Stage::Semantic, || {
@@ -2000,7 +2000,7 @@ impl AgentService {
                 let mut warnings = warnings.into_inner();
                 warnings.extend(semantic_warnings);
                 let warnings = self.with_stale_cache_record(warnings, &output);
-                Ok(self.render_search(&output, args.context.hit_context(), warnings))
+                self.render_search(output, args.context.hit_context(), warnings)
             }
             SearchMode::Hybrid => {
                 let inputs = agent_inputs_for_indices(&conversations, &keys, &scoped)?;
@@ -2064,7 +2064,7 @@ impl AgentService {
                 )?);
                 set_recipe_visibility(&mut output, &args.recipe_visibility, &agent_config);
                 let warnings = self.with_stale_cache_record(warnings.into_inner(), &output);
-                Ok(self.render_search(&output, args.context.hit_context(), warnings))
+                self.render_search(output, args.context.hit_context(), warnings)
             }
         }
     }
@@ -2112,19 +2112,21 @@ impl AgentService {
 
     fn render_search(
         &self,
-        output: &agent::search::AgentSearchOutput,
+        mut output: agent::search::AgentSearchOutput,
         context: agent::address::HitContext,
         warnings: Vec<AgentWarning>,
-    ) -> CommandOutput {
-        let records = self.perf.time(Stage::Render, || {
-            agent::search::format_agent_output_with_warnings(
-                output,
-                context,
-                &warnings,
-                self.clock().local_wall(),
-            )
-        });
-        CommandOutput { records, warnings }
+    ) -> Result<CommandOutput> {
+        self.perf.time(Stage::Render, || {
+            CommandOutput::rendered(output.budget, warnings, |budget, warnings| {
+                output.budget = budget;
+                Ok(agent::search::format_agent_output_with_warnings(
+                    &output,
+                    context,
+                    warnings,
+                    self.clock().local_wall(),
+                ))
+            })
+        })
     }
 
     /// Loads the history and the environment, applies `rules`, adds the
@@ -2172,18 +2174,20 @@ impl AgentService {
             )?;
             let warnings =
                 self.with_stale_cache_record(std::mem::take(&mut selection.warnings), &listing);
-            let records = agent::sessions::format_sessions_with_warnings(
-                &listing,
-                configured_budget(
-                    DEFAULT_OUTPUT_CHARS,
-                    args.no_budget,
-                    args.budget,
-                    agent_config.output_chars,
-                ),
-                &warnings,
-                self.clock().local_wall(),
+            let budget = configured_budget(
+                DEFAULT_OUTPUT_CHARS,
+                args.no_budget,
+                args.budget,
+                agent_config.output_chars,
             );
-            Ok(CommandOutput { records, warnings })
+            CommandOutput::rendered(budget, warnings, |budget, warnings| {
+                Ok(agent::sessions::format_sessions_with_warnings(
+                    &listing,
+                    budget,
+                    warnings,
+                    self.clock().local_wall(),
+                ))
+            })
         })
     }
 
@@ -2333,17 +2337,10 @@ impl AgentService {
             }
         }
         let warnings = self.with_stale_cache_record(warnings, &CommandTargets);
-        let records = perf.time(Stage::Render, || {
-            set_recipe_visibility(&mut output, &args.recipe_visibility, &agent_config);
-            agent::search::format_agent_output_with_warnings(
-                &output,
-                args.context.hit_context(),
-                &warnings,
-                self.clock().local_wall(),
-            )
-        });
+        set_recipe_visibility(&mut output, &args.recipe_visibility, &agent_config);
+        let rendered = self.render_search(output, args.context.hit_context(), warnings)?;
         operation.finish().fail_if_low_space()?;
-        Ok(CommandOutput { records, warnings })
+        Ok(rendered)
     }
 
     /// The lines of the messages `request` searches in `transcript`, of
@@ -3463,27 +3460,81 @@ fn target_error(error: AppError, resolved: &agent::refs::ResolvedConversation) -
 }
 
 /// The records a command prints on success, and the command's warnings, for
-/// its failure when the budget cut the records short.
+/// its failure when the budget truncates the records.
 #[derive(Debug)]
 pub(crate) struct CommandOutput {
     records: String,
     warnings: Vec<AgentWarning>,
+    /// The smallest budget printing the records complete, when the
+    /// command's budget truncates them.
+    minimum_budget: Option<usize>,
 }
 
 impl CommandOutput {
-    /// The records; or, when the budget cut them short, the
+    /// The records `render` prints at `budget` beside `warnings`. When
+    /// `budget` truncates them, render them at larger budgets to find the
+    /// smallest that prints them complete.
+    fn rendered(
+        budget: Option<usize>,
+        warnings: Vec<AgentWarning>,
+        mut render: impl FnMut(Option<usize>, &[AgentWarning]) -> Result<String>,
+    ) -> Result<Self> {
+        let records = render(budget, &warnings)?;
+        let minimum_budget = match budget {
+            Some(budget) if !is_complete(&records) => {
+                Some(smallest_complete_budget(budget, |budget| {
+                    render(Some(budget), &warnings)
+                })?)
+            }
+            _ => None,
+        };
+        Ok(Self {
+            records,
+            warnings,
+            minimum_budget,
+        })
+    }
+
+    /// The records; or, when the budget truncates them, the
     /// `budget-too-small` error printed after the warning records.
     fn records_if_complete(self) -> Result<String> {
-        if self.records.ends_with('\n') {
-            return Ok(self.records);
+        match self.minimum_budget {
+            None => Ok(self.records),
+            Some(minimum) => Err(failure_after_warnings(
+                AgentError::budget_too_small(minimum).into(),
+                &self.warnings,
+            )),
         }
-        let error = AgentError::new(
-            AgentErrorKind::BudgetTooSmall,
-            None,
-            "output budget cannot fit a complete compact record; increase --budget",
-        );
-        Err(failure_after_warnings(error.into(), &self.warnings))
     }
+}
+
+/// True when `records` end with a complete record: a budget truncates the
+/// last record before its line break.
+fn is_complete(records: &str) -> bool {
+    records.ends_with('\n')
+}
+
+/// The smallest budget printing complete records from `render`, larger
+/// than `truncating`, a budget truncating them. The search assumes that
+/// each budget larger than a complete one prints complete records too.
+fn smallest_complete_budget(
+    truncating: usize,
+    mut render: impl FnMut(usize) -> Result<String>,
+) -> Result<usize> {
+    let (mut truncating, mut complete) =
+        (truncating, truncating.saturating_mul(2).max(truncating + 1));
+    while !is_complete(&render(complete)?) {
+        (truncating, complete) = (complete, complete.saturating_mul(2));
+    }
+    while complete - truncating > 1 {
+        let middle = truncating + (complete - truncating) / 2;
+        if is_complete(&render(middle)?) {
+            complete = middle;
+        } else {
+            truncating = middle;
+        }
+    }
+    Ok(complete)
 }
 
 /// When the transcript at `path` was last written. `None` when the file cannot
@@ -4300,6 +4351,12 @@ impl AgentService {
                     .map_err(|error| target_error(error, resolved))
             })
             .collect::<Result<Vec<_>>>()?;
+        if let (Some(_), [request]) = (args.lines, requests.as_slice())
+            && let Some(error) = agent::protocol::lines_on_calls_error(request)
+                .map_err(|error| target_error(error, request.resolved))?
+        {
+            return Err(error.into());
+        }
         let priority = match (args.tail, hit) {
             (Some(tail), _) => agent::protocol::ReadPriority::Tail(tail),
             (None, Some(hit)) => hit_priority(&hit, &requests),
@@ -4320,23 +4377,25 @@ impl AgentService {
             },
         ));
         let warnings = self.with_stale_cache_record(warnings, &CommandTargets);
-        let records = perf
+        let rendered = perf
             .time(Stage::Render, || {
-                agent::protocol::format_read_with_warnings(
-                    &requests,
-                    priority,
-                    slice.as_ref(),
-                    options,
-                    &warnings,
-                    self.clock().local_wall(),
-                )
+                CommandOutput::rendered(options.budget, warnings, |budget, warnings| {
+                    agent::protocol::format_read_with_warnings(
+                        &requests,
+                        priority.clone(),
+                        slice.as_ref(),
+                        agent::protocol::ProtocolOptions { budget, ..options },
+                        warnings,
+                        self.clock().local_wall(),
+                    )
+                })
             })
             .map_err(|error| match resolved_refs.first() {
                 Some((_, resolved)) => target_error(error, resolved),
                 None => structured_agent_error(error),
             })?;
         operation.finish().fail_if_low_space()?;
-        Ok(CommandOutput { records, warnings })
+        Ok(rendered)
     }
 
     pub(crate) fn run_outline(
@@ -4389,18 +4448,20 @@ impl AgentService {
         let warnings = self.with_stale_cache_record(warnings, &CommandTargets);
         let request = read_request(&outline_ref, &resolved, &transcript, range)
             .map_err(|error| target_error(error, &resolved))?;
-        let records = perf
+        let rendered = perf
             .time(Stage::Render, || {
-                agent::protocol::format_outline_with_warnings(
-                    &request,
-                    options,
-                    &warnings,
-                    self.clock().local_wall(),
-                )
+                CommandOutput::rendered(options.budget, warnings, |budget, warnings| {
+                    agent::protocol::format_outline_with_warnings(
+                        &request,
+                        agent::protocol::ProtocolOptions { budget, ..options },
+                        warnings,
+                        self.clock().local_wall(),
+                    )
+                })
             })
             .map_err(|error| target_error(error, &resolved))?;
         operation.finish().fail_if_low_space()?;
-        Ok(CommandOutput { records, warnings })
+        Ok(rendered)
     }
 }
 
@@ -4589,10 +4650,11 @@ impl ParsedReadRefs {
                 Err(_) => return Err(agent::refs::misplaced_anchor_flag()),
             };
         }
+        // `--lines` on a call fails once its messages are known, naming them.
         if args.lines.is_some()
             && (refs.len() != 1
-                || refs[0].call.is_some()
-                || (!refs[0].range.is_some_and(|range| range.names_one_message())
+                || (refs[0].call.is_none()
+                    && !refs[0].range.is_some_and(|range| range.names_one_message())
                     && refs[0].anchor.is_none()))
         {
             return Err(AppError::ConfigError(
@@ -6038,7 +6100,22 @@ mod tests {
         );
     }
 
-    const BUDGET_TOO_SMALL_RECORD: &str = "protocol agent-error kind=budget-too-small detail=output%20budget%20cannot%20fit%20a%20complete%20compact%20record%3B%20increase%20--budget\n";
+    /// The `budget-too-small` error, its minimum budget read as `N`.
+    const BUDGET_TOO_SMALL_RECORD: &str = "protocol agent-error kind=budget-too-small minimum=N detail=output%20budget%20cannot%20fit%20a%20complete%20compact%20record%3B%20rerun%20with%20--budget%20N\n";
+
+    /// `failure` with the minimum budget its `budget-too-small` error names
+    /// replaced by `N`.
+    fn with_minimum_as_n(failure: &str) -> String {
+        let Some(minimum) = failure
+            .lines()
+            .find_map(|line| crate::agent::test_support::atom(line, "minimum"))
+        else {
+            return failure.to_owned();
+        };
+        failure
+            .replace(&format!("minimum={minimum} "), "minimum=N ")
+            .replace(&format!("--budget%20{minimum}\n"), "--budget%20N\n")
+    }
 
     impl CachedClaudeSessions {
         /// The commands among `sessions`, `search`, `within`, `read` and
@@ -6074,7 +6151,7 @@ mod tests {
                     match self.execute_beside_another_refresh(&args) {
                         Ok(output) => Some(format!("{} succeeded:\n{output}", command_args[0])),
                         Err(error) => {
-                            let failure = crate::error_report(error);
+                            let failure = with_minimum_as_n(&crate::error_report(error));
                             (failure != expected)
                                 .then(|| format!("{} failed with:\n{failure}", command_args[0]))
                         }
@@ -6120,7 +6197,8 @@ mod tests {
         );
     }
 
-    /// The budget is shorter than any command's header.
+    /// The budget is shorter than any command's header. The minimum budget
+    /// the error names counts the warning record.
     #[test]
     fn budget_failure_prints_warnings_of_one_kind_for_two_sessions_as_one_count_record() {
         let sessions = CachedClaudeSessions::new();
@@ -6129,18 +6207,37 @@ mod tests {
             text.push_str("{malformed\n");
             std::fs::write(&transcript, text).unwrap();
         }
-        let environment =
-            test_environment(vec![sessions.storage], Some(sessions.cache_base.path()));
 
-        let failure = AgentService::new(environment)
-            .execute(agent_command(&["sessions", "--all", "--budget", "60"]))
-            .unwrap_or_else(crate::error_report);
+        let run = |budget: &str| {
+            AgentService::new(test_environment(
+                vec![sessions.storage],
+                Some(sessions.cache_base.path()),
+            ))
+            .execute(agent_command(&["sessions", "--all", "--budget", budget]))
+            .unwrap_or_else(crate::error_report)
+        };
+
+        let failure = run("60");
 
         assert_eq!(
-            failure,
+            with_minimum_as_n(&failure),
             format!(
                 "protocol agent-warning kind=malformed-transcript count=2\n{BUDGET_TOO_SMALL_RECORD}"
             )
+        );
+        let minimum = crate::agent::test_support::atom(failure.lines().last().unwrap(), "minimum")
+            .unwrap()
+            .parse::<usize>()
+            .unwrap();
+        let at_minimum = run(&minimum.to_string());
+        assert!(
+            at_minimum.starts_with("protocol agent-sessions "),
+            "the minimum budget prints the sessions beside the warning:\n{at_minimum}"
+        );
+        assert_eq!(
+            run(&(minimum - 1).to_string()),
+            failure,
+            "the budget one below the minimum prints the error"
         );
     }
 

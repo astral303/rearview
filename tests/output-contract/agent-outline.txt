@@ -37,7 +37,7 @@ seg m36..m45 chars=367 at=2026-09-01T06:33:05 to=2026-09-01T06:33:30 | WebFetch:
 seg m46..m49 chars=215 at=2026-09-01T06:33:31 to=2026-09-01T06:34:01 | Write: /tmp/claude-every-record-fixture/RELEASE.md (+3 lines) / *Skill: release-notes*
 $ rearview agent outline ch_581699c40efc --budget 500
 --- stderr, exit 1
-protocol agent-error kind=budget-too-small detail=output%20budget%20cannot%20fit%20a%20complete%20compact%20record%3B%20increase%20--budget
+protocol agent-error kind=budget-too-small minimum=508 detail=output%20budget%20cannot%20fit%20a%20complete%20compact%20record%3B%20rerun%20with%20--budget%20508
 $ rearview agent outline ch_581699c40efc:m2..m5
 --- stdout
 protocol agent-outline cut=none chars=20000 policy=text messages=49 subagents=3 subagent-messages=5 at=2026-09-01T06:00:00 to=2026-09-01T06:34:01 tz=-04:00 hidden-tools=2 hidden-tool-results=2 hidden-thinking=1 hidden-subagent-messages=1
@@ -105,7 +105,7 @@ protocol agent-warning kind=malformed-transcript ref=ch_0b26e45343df detail=skip
 $ rearview agent outline ch_0b26e45343df --budget 500
 --- stderr, exit 1
 protocol agent-warning kind=malformed-transcript ref=ch_0b26e45343df detail=skipped%201%20malformed%20JSONL%20record%28s%29%20at%20lines%2014
-protocol agent-error kind=budget-too-small detail=output%20budget%20cannot%20fit%20a%20complete%20compact%20record%3B%20increase%20--budget
+protocol agent-error kind=budget-too-small minimum=656 detail=output%20budget%20cannot%20fit%20a%20complete%20compact%20record%3B%20rerun%20with%20--budget%20656
 $ rearview agent outline ch_0b26e45343df:m2..m6
 --- stdout
 protocol agent-outline cut=none chars=20000 policy=text messages=31 subagents=1 subagent-messages=3 at=2026-08-06T06:00:01 to=2026-08-06T06:03:21 tz=-04:00 hidden-tools=1 hidden-tool-results=1 hidden-thinking=1 warnings=1 warning-records=1
@@ -178,7 +178,7 @@ protocol agent-warning kind=malformed-transcript ref=ch_74aec3f6df49 detail=skip
 $ rearview agent outline ch_74aec3f6df49 --budget 500
 --- stderr, exit 1
 protocol agent-warning kind=malformed-transcript ref=ch_74aec3f6df49 detail=skipped%201%20malformed%20JSONL%20record%28s%29%20at%20lines%2017
-protocol agent-error kind=budget-too-small detail=output%20budget%20cannot%20fit%20a%20complete%20compact%20record%3B%20increase%20--budget
+protocol agent-error kind=budget-too-small minimum=650 detail=output%20budget%20cannot%20fit%20a%20complete%20compact%20record%3B%20rerun%20with%20--budget%20650
 $ rearview agent outline ch_74aec3f6df49:m2..m5
 --- stdout
 protocol agent-outline cut=none chars=20000 policy=text messages=70 subagents=2 subagent-messages=5 at=2026-08-01T06:00:02 to=2026-08-01T06:03:51 tz=-04:00 hidden-tools=1 hidden-tool-results=1 hidden-thinking=1 warnings=1 warning-records=1
@@ -417,7 +417,7 @@ seg m8..m18 chars=392 at=1969-12-31T19:00:01 to=1969-12-31T19:00:02 | run_termin
 seg m19..m23 chars=196 at=1969-12-31T19:00:02 | read_file: /tmp/grok-project/IMAGE_RESULT_SENTINEL.png / The file /tmp/grok-project/RELEASE.md has been created.
 $ rearview agent outline ch_982349c13ee4 --budget 500
 --- stderr, exit 1
-protocol agent-error kind=budget-too-small detail=output%20budget%20cannot%20fit%20a%20complete%20compact%20record%3B%20increase%20--budget
+protocol agent-error kind=budget-too-small minimum=504 detail=output%20budget%20cannot%20fit%20a%20complete%20compact%20record%3B%20rerun%20with%20--budget%20504
 $ rearview agent outline ch_982349c13ee4:m2..m6
 --- stdout
 protocol agent-outline cut=none chars=20000 policy=text messages=23 subagents=1 subagent-messages=3 at=1969-12-31T19:00:01 to=1969-12-31T19:00:02 tz=-05:00 hidden-tools=2 hidden-tool-results=1 hidden-thinking=1
@@ -469,3 +469,6 @@ protocol agent-warning kind=malformed-transcript ref=ch_74aec3f6df49 detail=skip
 $ rearview agent outline ch_000000000000
 --- stderr, exit 1
 protocol agent-error kind=not-found ref=ch_000000000000 detail=conversation%20ref%20ch_000000000000%20was%20not%20found
+$ rearview agent outline ch_000000000000 m3
+--- stderr, exit 1
+protocol agent-error kind=invalid-ref ref=ch_000000000000%2Cm3 detail=outline%20covers%20one%20ref%3B%20read%20a%20list%20of%20refs%20with%20agent%20read%20ch_000000000000%2Cm3

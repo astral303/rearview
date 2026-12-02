@@ -1299,6 +1299,36 @@ fn malformed_and_missing_refs_have_structured_stderr_and_nonzero_exit() {
     );
 }
 
+/// A flag of another agent command exits 1 with its typed error; an
+/// unknown flag, such as a misspelt one, exits 2 with the parser's usage
+/// text.
+#[test]
+fn flag_of_another_agent_command_exits_with_typed_error() {
+    let config = tempfile::tempdir().expect("config");
+
+    let invalid = run(
+        config.path(),
+        &["agent", "read", "ch_0123456789ab", "--top", "3"],
+    );
+    assert_eq!(invalid.status.code(), Some(1), "the read exits 1");
+    assert!(
+        invalid.stdout.is_empty(),
+        "the read prints nothing on stdout"
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&invalid.stderr),
+        "protocol agent-error kind=invalid-flag flag=--top command=read \
+         detail=--top%20is%20a%20flag%20of%20search%20and%20within\n"
+    );
+
+    let unknown = run(config.path(), &["agent", "read", "ch_0123456789ab", "--zz"]);
+    assert_eq!(unknown.status.code(), Some(2), "the read exits 2");
+    assert!(
+        String::from_utf8_lossy(&unknown.stderr).starts_with("error: unexpected argument '--zz'"),
+        "the read prints the parser's usage text"
+    );
+}
+
 #[test]
 fn target_transcript_and_range_failures_have_precise_kinds() {
     let config = tempfile::tempdir().expect("config");

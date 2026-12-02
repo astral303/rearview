@@ -191,9 +191,9 @@ warning records:
 protocol agent-error kind=not-found ref=ch_1234abcd5678 detail=...
 ```
 
-Branch on `kind=`. Values include `invalid-ref`, `ambiguous-ref`, `not-found`,
-`out-of-range`, `budget-too-small`, `malformed-transcript`, `io`, and
-`semantic-unavailable`.
+Branch on `kind=`. Values include `invalid-ref`, `invalid-flag`,
+`ambiguous-ref`, `not-found`, `out-of-range`, `budget-too-small`,
+`malformed-transcript`, `io`, and `semantic-unavailable`.
 
 A `protocol agent-progress` record on stderr means the command is still
 running; wait for it to exit.

@@ -159,6 +159,9 @@
 - Add `full=N` to the header of truncated agent output: the same command with
   `--budget N` prints what `--no-budget` prints. A header with `cut=` other
   than `none` prints it after `chars=`.
+- Add `minimum=N` to the `budget-too-small` error of every agent command:
+  the smallest budget that prints the output. Its detail now ends with
+  `rerun with --budget N`.
 - Raise the default budget of `agent read` and `agent outline` from 6,000 to
   20,000 characters. `[agent].output_chars = 6000` sets the earlier default.
 - Read a range to the end in `agent read` and `agent outline`:
@@ -391,8 +394,9 @@
   small for any complete output. They now print on stderr before
   `budget-too-small`.
 - Fix `agent read`, `agent outline` and `agent within` listing every agent's
-  sessions before rejecting a malformed ref, a flag the ref does not allow or
-  `--after` later than `--before`. They now fail at once.
+  sessions before rejecting a malformed ref, a flag the ref does not allow
+  other than `--lines` on a call's address, or `--after` later than
+  `--before`. They now fail at once.
 - Fix `agent within` rejecting an address after the ref, such as `<ref>:s3`
   or `<ref>:m7..m40`. It now searches the messages `agent read` of the
   address shows with every visibility flag, and its `conversation` record
@@ -420,6 +424,11 @@
     visibility flags, `--tools`, `--tool-results`, `--thinking` and
     `--subagents`.
   - `agent outline` accepts `--hit <address>`.
+- Fix `agent` commands printing the parser's usage text, without `kind=`,
+  and exiting with status 2 for a flag of another `agent` command, such as
+  `agent read <ref> --top 3`. They now exit with status 1 and print an
+  `invalid-flag` error naming the commands whose help lists the flag:
+  `detail=--top is a flag of search and within`, percent-encoded.
 - Fix `tz=` naming the current UTC offset, not the session's, in an
   `agent read`, `agent outline` or `agent within` output without a message.
   - In that output, `agent outline` no longer adds the session's offset to
@@ -428,6 +437,10 @@
   `read` record without `lines=`.
   - A range that starts past the message's last line now fails with
     `out-of-range`.
+- Fix `agent read <ref>:m2.1 --lines 1..1` failing with an error that
+  names `ch_...:m7`, not the call's messages. The error now names a read of
+  each: `<ref>:m2 --tools` for the call and `<ref>:m3 --tool-results` for its
+  result.
 - Fix `agent read <ref>:m2.1 --tail 1` printing a call's result without the
   call. `--tail` now counts a call and its result as one.
 - Fix `agent outline` rejecting a call's address, such as `<ref>:m2.1`. It
@@ -445,8 +458,9 @@
   - In a list, an address without a conversation ref uses the one before
     it: `agent read <ref>:m3,m5` reads m3 and m5, and so does
     `agent read <ref>:m3 m5`.
-  - `agent outline` and `agent within` of a list now fail with an error
-    naming `agent read`.
+  - `agent outline` and `agent within` of a list, and `agent outline` of
+    several refs such as `<ref>:m3 m5`, now fail with an error naming
+    `agent read`.
 - Fix `agent outline` of hidden messages alone, such as a tool result at
   `<ref>:m3`, printing its header alone. It now prints their `hidden` records
   and a `read` record.

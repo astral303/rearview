@@ -1,11 +1,11 @@
-//! The whole output of `agent read`, `agent outline` and `agent within` for
-//! the commands of the agent command grid, run through [`AgentService`] on the
-//! Claude Code every-record session. The test's current date is in December,
+//! The whole output of the agent commands of the agent command grid, parsed
+//! as the binary parses them and run through [`AgentService`] on the Claude
+//! Code every-record session. The test's current date is in December,
 //! in US Eastern Time (`-05:00`); the session was written in September
 //! (`-04:00`).
 
 use crate::agent::service::AgentService;
-use crate::agent::test_support::{agent_command, atom, percent_decoded};
+use crate::agent::test_support::{atom, percent_decoded};
 use crate::cache_file::test_support::TemporaryCacheDirectory;
 use crate::clock::{TestClock, Zone};
 use crate::history;
@@ -90,13 +90,27 @@ impl ClaudeSession {
         self.run_words(&words.iter().map(String::as_str).collect::<Vec<_>>())
     }
 
-    /// [`Self::run`] of the command's words.
+    /// [`Self::run`] of the command's words. A command that doesn't parse
+    /// prints its `agent-error` record, or the parser's usage text.
     fn run_words(&self, words: &[&str]) -> String {
         let words = words
             .iter()
             .map(|word| word.replace("REF", &self.reference))
             .collect::<Vec<_>>();
-        let words = words.iter().map(String::as_str).collect::<Vec<_>>();
+        let arguments = ["rearview", "agent"]
+            .into_iter()
+            .chain(words.iter().map(String::as_str));
+        let command = match crate::cli::parse_args(arguments) {
+            Ok(crate::cli::Args {
+                command: Some(crate::cli::Commands::Agent { command }),
+                ..
+            }) => *command,
+            Ok(_) => panic!("{words:?} is an agent command"),
+            Err(crate::cli::ArgsFailure::Agent(error)) => {
+                return crate::agent::diagnostic::format_error(&error);
+            }
+            Err(crate::cli::ArgsFailure::Parser(error)) => return error.render().to_string(),
+        };
         let clock = TestClock::in_zone(Zone::UsEastern);
         clock.set_wall(
             chrono::DateTime::parse_from_rfc3339("2026-12-02T12:00:00Z")
@@ -109,7 +123,7 @@ impl ClaudeSession {
             Arc::new(clock),
         );
         AgentService::new(environment)
-            .execute(agent_command(&words))
+            .execute(command)
             .unwrap_or_else(crate::error_report)
     }
 
@@ -713,6 +727,205 @@ fn read_reads_list_of_refs_in_one_argument() {
             .iter()
             .all(|record| continued.contains(record)),
         "the continue read record's refs=, as one argument, reads each ref:\n{budgeted}\n{continued}"
+    );
+}
+
+/// A flag of another agent command fails with an `invalid-flag` error naming
+/// the commands whose help lists it, and several refs on `outline` with the
+/// error of their list. An unknown flag, such as a misspelt one, keeps the
+/// parser's usage text.
+#[test]
+fn flag_of_another_command_and_refs_on_outline_print_typed_errors() {
+    let session = ClaudeSession::new();
+    session.assert_prints(&[
+        (
+            "read REF --top 3",
+            "protocol agent-error kind=invalid-flag flag=--top command=read \
+             detail=--top%20is%20a%20flag%20of%20search%20and%20within\n",
+        ),
+        (
+            "outline REF -n 3",
+            "protocol agent-error kind=invalid-flag flag=-n command=outline \
+             detail=-n%20is%20a%20flag%20of%20sessions\n",
+        ),
+        (
+            "search plugin --anchor ma_cb848a543e3d8e2d",
+            "protocol agent-error kind=invalid-flag flag=--anchor command=search \
+             detail=--anchor%20is%20a%20flag%20of%20within%2C%20read%20and%20outline\n",
+        ),
+    ]);
+    assert_eq!(
+        session.run("outline REF:m3 m5"),
+        session.run("outline REF:m3,m5"),
+        "an outline of two refs prints the error of their list"
+    );
+    let unknown = session.run("read REF --zz");
+    assert!(
+        unknown.starts_with("error: unexpected argument '--zz' found"),
+        "an unknown flag prints the parser's usage text:\n{unknown}"
+    );
+}
+
+/// `--lines` on a call's address fails naming the reads of the call's
+/// message and of the message containing its result, and each read the
+/// error names shows the call or its result: a call with its result in a
+/// later message, in its own message or without a result, and a sub-agent's
+/// call.
+#[test]
+fn lines_on_call_names_reads_of_its_messages() {
+    let session = ClaudeSession::new();
+    let error = |detail: &str| {
+        format!(
+            "protocol agent-error kind=invalid-ref ref=command detail={}\n",
+            crate::agent::protocol::escape_atom(detail)
+        )
+    };
+    session.assert_prints(&[
+        (
+            "read REF:m2.1 --lines 1..1",
+            &error(
+                "--lines slices one message; use REF:m2 --tools for the call or REF:m3 \
+                 --tool-results for its result",
+            ),
+        ),
+        (
+            "read REF:m2.1..1 --lines 1..1",
+            &error(
+                "--lines slices one message; use REF:m2 --tools for the call or REF:m3 \
+                 --tool-results for its result",
+            ),
+        ),
+        (
+            "read REF:m14.1 --lines 1..1",
+            &error(
+                "--lines slices one message; use REF:m14 --tools --tool-results for the \
+                 call and its result",
+            ),
+        ),
+        (
+            "read REF:m16.1 --lines 1..1",
+            &error("--lines slices one message; use REF:m16 --tools for the call"),
+        ),
+        (
+            "read REF:s2:m2.1 --lines 1..1",
+            &error(
+                "--lines slices one message; use REF:s2:m2 --tools for the call or \
+                 REF:s2:m3 --tool-results for its result",
+            ),
+        ),
+    ]);
+    let mut missing = Vec::new();
+    for (call, lines) in [
+        (
+            "m2.1",
+            &["Bash: ls TOOL_CALL_SENTINEL", "TOOL_RESULT_SENTINEL"][..],
+        ),
+        (
+            "m14.1",
+            &["List dir: plans", "DIRECTORY_LISTING_SENTINEL.md"],
+        ),
+        ("m16.1", &["Reference: src/REFERENCE_SENTINEL.rs"]),
+        ("s2:m2.1", &["tool SubagentHandback", "Nothing was sent"]),
+    ] {
+        let failure = session.run(&format!("read REF:{call} --lines 1..1"));
+        let detail = percent_decoded(atom(&failure, "detail").unwrap());
+        let reads = detail
+            .split_once("; use ")
+            .unwrap()
+            .1
+            .split(" or ")
+            .map(|read| read.split_once(" for ").unwrap().0)
+            .map(|read| session.run(&format!("read {read}")))
+            .collect::<String>();
+        for line in lines {
+            if reads.contains("agent-error") || !reads.contains(line) {
+                missing.push(format!("{call}: {line}\n{reads}"));
+            }
+        }
+    }
+    assert!(
+        missing.is_empty(),
+        "the reads each error names show the call and its result:\n{}",
+        missing.join("\n")
+    );
+}
+
+/// The `budget-too-small` error names the smallest budget printing output.
+#[test]
+fn budget_too_small_names_smallest_budget_printing_output() {
+    let session = ClaudeSession::new();
+    session.assert_prints(&[(
+        "outline REF --budget 507",
+        "protocol agent-error kind=budget-too-small minimum=508 \
+         detail=output%20budget%20cannot%20fit%20a%20complete%20compact%20record%3B%20rerun\
+         %20with%20--budget%20508\n",
+    )]);
+}
+
+/// On every command, for each address and flag, the `budget-too-small`
+/// error of a budget of 1 names a `minimum=` that prints output, and the
+/// budget one below it prints the same error.
+#[test]
+fn minimum_budget_prints_output_and_one_below_it_doesnt() {
+    let session = ClaudeSession::new();
+    let mut wrong = Vec::new();
+    for command in [
+        "sessions --all",
+        "search plugin --all --mode lexical",
+        "search plugin --all --mode lexical --flat",
+        "within REF plugin --mode lexical",
+        "within REF:m2.1 TOOL --mode lexical",
+        "within REF:s2 plugin --mode lexical",
+        "read REF",
+        "read REF --tools --tool-results --thinking --subagents",
+        "read REF:m2..m8",
+        "read REF:m2.1",
+        "read REF:m3",
+        "read REF:m3,m5",
+        "read REF:s2",
+        "read REF:ma_cb848a543e3d8e2d",
+        "read REF:m8 -C 2",
+        "read REF --tail 3",
+        "read REF:m1..m8 --hit m5",
+        "read REF:m2..m3 --hit m9",
+        "read REF:m2..m8 --match plugin",
+        "read REF:m3 --lines 1..2",
+        "read REF:m46..m60",
+        "outline REF",
+        "outline REF --tools --tool-results --thinking --subagents",
+        "outline REF:m3",
+        "outline REF:m14..m22",
+        "outline REF:m2.1",
+        "outline REF:s2",
+        "outline REF:ma_cb848a543e3d8e2d",
+        "outline REF:m8 -C 2",
+        "outline REF:m3 --after 2026-11-01",
+    ] {
+        let failure = session.run(&format!("{command} --budget 1"));
+        let Some(minimum) = atom(&failure, "minimum") else {
+            wrong.push(format!(
+                "{command} --budget 1 doesn't name a minimum:\n{failure}"
+            ));
+            continue;
+        };
+        let minimum = minimum.parse::<usize>().unwrap();
+        let output = session.run(&format!("{command} --budget {minimum}"));
+        if output.contains("agent-error") {
+            wrong.push(format!("{command} --budget {minimum} fails:\n{output}"));
+        }
+        let below = session.run(&format!("{command} --budget {}", minimum - 1));
+        if below != failure {
+            wrong.push(format!(
+                "{command} --budget {} doesn't print the error of --budget 1:\n{below}",
+                minimum - 1
+            ));
+        }
+    }
+    assert!(
+        wrong.is_empty(),
+        "each command's minimum budget prints output, and the budget one below it prints \
+         the error of --budget 1:\n{}",
+        wrong.join("\n")
     );
 }
 

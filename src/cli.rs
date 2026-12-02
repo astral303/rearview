@@ -8,12 +8,14 @@ use crate::time_filter::{TimeFilter, TimeFilterError, TimePoint};
 use clap::builder::{PossibleValue, TypedValueParser};
 use clap::error::ErrorKind;
 use clap::{Arg, ArgGroup, Args as ClapArgs, Command, Parser, Subcommand};
-use std::ffi::OsStr;
+use std::ffi::{OsStr, OsString};
 use std::fmt;
 use std::num::NonZeroUsize;
 use std::path::PathBuf;
 use std::str::FromStr;
 use std::sync::LazyLock;
+
+mod agent_parse_errors;
 
 /// Log level for debug output filtering
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -846,6 +848,34 @@ pub struct Args {
         conflicts_with_all = ["global", "local"]
     )]
     pub input_file: Option<PathBuf>,
+}
+
+/// The binary's arguments that didn't parse.
+#[derive(Debug)]
+pub enum ArgsFailure {
+    /// A failure of a `rearview agent` command that an agent can branch on:
+    /// a flag of another `agent` command, or several refs on `agent
+    /// outline`. It prints as an `agent-error` record.
+    Agent(crate::agent::diagnostic::AgentError),
+    /// Every other failure, printed as the parser's usage text on stderr
+    /// with exit status 2; and `--help` and `--version`, printed on stdout
+    /// with exit status 0.
+    Parser(clap::Error),
+}
+
+/// `arguments`, the binary's name first, parsed as the binary parses them.
+pub fn parse_args<I, T>(arguments: I) -> Result<Args, ArgsFailure>
+where
+    I: IntoIterator<Item = T>,
+    T: Into<OsString>,
+{
+    let arguments = arguments.into_iter().map(Into::into).collect::<Vec<_>>();
+    Args::try_parse_from(&arguments).map_err(|error| {
+        match agent_parse_errors::agent_error(&arguments, &error) {
+            Some(agent_error) => ArgsFailure::Agent(agent_error),
+            None => ArgsFailure::Parser(error),
+        }
+    })
 }
 
 /// A path argument, spelled with the platform's separator.
