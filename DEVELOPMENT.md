@@ -73,6 +73,14 @@ Dependency policy:
   between the two versions.
 - Do not trust semantic versioning. A patch or minor update gets the same
   review as a major one.
+- Dependency resolution ignores a crate version published less than 14 days
+  ago (`global-min-publish-age` in `.cargo/config.toml`). To resolve to a
+  younger version, such as a security fix, set
+  `CARGO_REGISTRY_GLOBAL_MIN_PUBLISH_AGE="0 days"` for that one command.
+- Remove a dependency with the last code that uses it. `mise run check`
+  fails on an unused dependency (`unused_dependencies` in `Cargo.toml`),
+  except a dev-dependency or a dependency that another dependency also
+  uses: Cargo doesn't report those.
 
 ## Design principles
 
@@ -106,6 +114,11 @@ Dependency policy:
   `ThreadPoolBuilder::thread_name`, with a name of at most 15 characters,
   the length Linux keeps. Crash reports, debuggers and profilers show the
   name.
+- **A one-off clean-up is a `DropGuard`.** Run a clean-up that one function
+  needs on every exit, a panic included, through `std::mem::DropGuard`. A
+  guard that a struct stores or another function receives stays a named
+  type with `Drop`, such as `LiveBatch`: its name and doc comment explain
+  what holding it means.
 
 ## Agent protocol design
 

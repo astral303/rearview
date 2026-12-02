@@ -695,7 +695,7 @@ fn installed_version_output() -> Option<String> {
 /// `1.19.0`, OpenCode 2 prints `opencode v2.0.26`.
 fn major_version(version_output: &str) -> Option<u32> {
     version_output.split_whitespace().find_map(|word| {
-        let version = word.strip_prefix('v').unwrap_or(word);
+        let version = word.trim_prefix('v');
         let (major, _) = version.split_once('.')?;
         major.parse().ok()
     })

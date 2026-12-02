@@ -2,6 +2,7 @@
 name = "rearview"
 version = "0.6.1"
 edition = "2024"
+rust-version = "1.100"
 description = "Browse and search Claude Code, Codex, OpenCode, Kimi Code, Grok Build, Pi and Oh My Pi (OMP) conversation history from the terminal, semantically or lexically."
 readme = "README.md"
 license = "MIT"
@@ -28,6 +29,11 @@ doctest = false
 [[bin]]
 name = "rearview"
 test = false
+
+# Cargo doesn't report an unused dev-dependency, or an unused dependency that
+# another dependency also uses.
+[lints.cargo]
+unused_dependencies = "deny"
 
 [profile.release]
 strip = true

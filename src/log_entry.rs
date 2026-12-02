@@ -659,9 +659,7 @@ pub fn agent_progress_identity(data: &serde_json::Value) -> Option<(&str, Subage
 /// Format a parent_tool_use_id into a short display ID.
 /// Strips the "toolu_" prefix and takes the first 7 characters.
 pub fn short_parent_id(parent_tool_use_id: &str) -> String {
-    let stripped = parent_tool_use_id
-        .strip_prefix("toolu_")
-        .unwrap_or(parent_tool_use_id);
+    let stripped = parent_tool_use_id.trim_prefix("toolu_");
     stripped[..stripped.len().min(7)].to_string()
 }
 

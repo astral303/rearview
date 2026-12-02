@@ -87,10 +87,7 @@ impl TextBlock {
         let (name, text) = match &self.kind {
             BlockKind::Paragraph => ("Paragraph", markdown.to_owned()),
             BlockKind::Heading => ("Heading", markdown.to_owned()),
-            BlockKind::CodeBlock { code } => (
-                "Code block",
-                code.strip_suffix('\n').unwrap_or(code).to_owned(),
-            ),
+            BlockKind::CodeBlock { code } => ("Code block", code.trim_suffix('\n').to_owned()),
             BlockKind::Quote => ("Quote", quote_content(markdown)),
             BlockKind::List => ("List", markdown.to_owned()),
             BlockKind::Table => ("Table", markdown.to_owned()),

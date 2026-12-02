@@ -1,6 +1,7 @@
 //! Work over a ranked list on two thread pools, consumed in rank order.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::mem::DropGuard;
 use std::num::NonZeroUsize;
 use std::sync::mpsc;
 use std::sync::{Condvar, Mutex, PoisonError};
@@ -206,7 +207,7 @@ where
             std::thread::Builder::new()
                 .name("scan-read".into())
                 .spawn_scoped(scope, move || {
-                    let _stop = StopOnUnwind { schedule, changed };
+                    let _stop = stop_on_unwind(schedule, changed);
                     while let Some(position) = claim_read(schedule, changed, sizes, pools) {
                         let item = read(&items[position]);
                         let mut schedule = schedule.lock().unwrap();
@@ -222,7 +223,7 @@ where
             std::thread::Builder::new()
                 .name("scan-search".into())
                 .spawn_scoped(scope, move || {
-                    let _stop = StopOnUnwind { schedule, changed };
+                    let _stop = stop_on_unwind(schedule, changed);
                     while let Some((position, item)) = take_read(schedule, changed, items.len()) {
                         let result = search(&items[position], item);
                         let mut locked = schedule.lock().unwrap();
@@ -312,23 +313,22 @@ fn take_read<D>(
     }
 }
 
-/// Stops the scan when a pool thread panics, so the other threads stop
-/// waiting and the panic reaches the caller.
-struct StopOnUnwind<'a, D> {
-    schedule: &'a Mutex<Schedule<D>>,
-    changed: &'a Condvar,
-}
-
-impl<D> Drop for StopOnUnwind<'_, D> {
-    fn drop(&mut self) {
+/// A guard that stops the scan when its pool thread panics: the other threads
+/// stop waiting and the panic reaches the caller.
+#[must_use = "the scan stops on a panic only while the guard lives"]
+fn stop_on_unwind<D>(
+    schedule: &Mutex<Schedule<D>>,
+    changed: &Condvar,
+) -> DropGuard<(), impl FnOnce(())> {
+    DropGuard::new((), move |()| {
         if std::thread::panicking() {
-            self.schedule
+            schedule
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)
                 .stopped = true;
-            self.changed.notify_all();
+            changed.notify_all();
         }
-    }
+    })
 }
 
 #[cfg(test)]
@@ -653,6 +653,37 @@ mod tests {
         }));
 
         assert!(outcome.is_err());
+    }
+
+    /// The scan runs on a thread of its own: search threads that wait for the
+    /// panicked read fail the test at the timeout, and don't hang it.
+    #[test]
+    fn panicking_read_reaches_caller() {
+        let (sender, panicked) = mpsc::channel();
+        std::thread::spawn(move || {
+            let items = (0..20).collect::<Vec<usize>>();
+            let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                scan_in_order_with(
+                    pools(2, 2),
+                    &items,
+                    usize::MAX,
+                    |_: &usize| Some(1),
+                    |item: &usize| {
+                        assert_ne!(*item, 3, "read failed");
+                        *item
+                    },
+                    |_: &usize, item: usize| item,
+                    |_| keep_going(),
+                )
+            }));
+            let _ = sender.send(outcome.is_err());
+        });
+
+        assert_eq!(
+            panicked.recv_timeout(Duration::from_secs(30)),
+            Ok(true),
+            "the scan ends with the read's panic"
+        );
     }
 
     #[test]

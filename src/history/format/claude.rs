@@ -160,7 +160,7 @@ impl TranscriptReader for ClaudeTranscript {
             }
             if !line.trim().is_empty() {
                 let text = &line[..line.len() - 1];
-                return Ok(identity_of(text.strip_suffix('\r').unwrap_or(text)));
+                return Ok(identity_of(text.trim_suffix('\r')));
             }
         }
     }
@@ -1387,7 +1387,7 @@ pub(crate) fn subagent_label(transcript: &Path, sidecar: &SubagentSidecar) -> St
 /// `agent-a1111.jsonl`.
 fn agent_id_of(transcript: &Path) -> Option<&str> {
     let stem = transcript.file_stem()?.to_str()?;
-    Some(stem.strip_prefix(SUBAGENT_FILE_PREFIX).unwrap_or(stem))
+    Some(stem.trim_prefix(SUBAGENT_FILE_PREFIX))
 }
 
 /// Claude's tool names mapped onto the canonical [`Tool`] set.

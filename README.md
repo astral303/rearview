@@ -105,7 +105,7 @@ the executable directly, so its updates do not have the browser download mark.
 
 ### Cargo
 
-If Rust and Cargo are installed:
+If Rust 1.100 or newer and Cargo are installed:
 
 ```sh
 cargo install --locked rearview

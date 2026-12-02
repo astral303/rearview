@@ -48,7 +48,7 @@ fn shared_code_names_no_agent() {
             if registry_statics.contains(&line) {
                 continue;
             }
-            let relative = file.strip_prefix(crate_root).unwrap_or(file);
+            let relative = file.trim_prefix(crate_root);
             violations.push(format!("{}:{line}: {name}", relative.display()));
         }
     }

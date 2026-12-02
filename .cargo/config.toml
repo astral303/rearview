@@ -3,6 +3,12 @@
 [target.x86_64-pc-windows-msvc]
 linker = "rust-lld.exe"
 
+# Dependency resolution ignores a crate version published less than 14 days
+# ago, so an update doesn't resolve to a release before others have used it.
+# A version already in Cargo.lock is used whatever its age.
+[registry]
+global-min-publish-age = "14 days"
+
 # Windows: tests and build scripts started by cargo create their temporary
 # files in target. Antivirus real-time scanning reads every file written to
 # the system temp folder; a developer's exclusion for the project folder

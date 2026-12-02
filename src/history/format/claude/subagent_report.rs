@@ -218,7 +218,7 @@ impl<'a> Handback<'a> {
             .split_once(REPORT_FOLLOWS)?;
         let report = report
             .lines()
-            .map(|line| line.strip_prefix(REPORT_INDENT).unwrap_or(line))
+            .map(|line| line.trim_prefix(REPORT_INDENT))
             .collect::<Vec<_>>()
             .join("\n");
         Some(Self { agent_id, report })

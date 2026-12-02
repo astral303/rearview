@@ -653,7 +653,7 @@ impl App {
     /// narrow at once, and the search runs again on its worker.
     pub(super) fn toggle_workspace_filter(&mut self) {
         if self.workspace.is_some() {
-            self.workspace_filter = !self.workspace_filter;
+            self.workspace_filter.toggle();
             self.invalidate_search_generation();
             if !self.query.trim().is_empty() {
                 let shown = std::mem::take(&mut self.filtered);
