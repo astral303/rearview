@@ -6,7 +6,8 @@
 //! session and markers are in its provider's `ProviderFixture`.
 //!
 //! The viewer's search stops at the matching line of a Codex command result
-//! a script passed to `text()`.
+//! a script passed to `text()`, also after the marker of a result Codex
+//! truncated.
 
 use super::export::{ExportFormat, ExportOptions, export_content, format_entry_for_clipboard};
 use super::viewer::{
@@ -441,8 +442,9 @@ fn each_agents_list_line_is_viewers_first_stop_and_counts_sum_to_its_stops() {
     );
 }
 
-#[test]
-fn viewer_search_stops_at_line_of_codex_command_result_stored_as_json() {
+/// The lines the viewer's search for `query` stops at in the Codex
+/// every-record session.
+fn codex_viewer_stopped_lines(query: &str) -> Vec<String> {
     use crate::search::lexical::stops::StopQuery;
     let session = every_record_sessions()
         .into_iter()
@@ -458,20 +460,33 @@ fn viewer_search_stops_at_line_of_codex_command_result_stored_as_json() {
     .conversation;
     let viewer = super::viewer::StopTexts::of(&conversation);
 
-    let stops = StopQuery::parse("lead")
+    let stops = StopQuery::parse(query)
         .finder()
         .session_stops(viewer.origins_and_texts(), &|| true)
         .expect("a search that keeps going ends");
 
-    let stopped_lines: Vec<&str> = stops
+    stops
         .stops
         .iter()
-        .map(|stop| &viewer.texts()[stop.text].text[stop.line.clone()])
-        .collect();
+        .map(|stop| viewer.texts()[stop.text].text[stop.line.clone()].to_owned())
+        .collect()
+}
+
+#[test]
+fn viewer_search_stops_at_line_of_codex_command_result_stored_as_json() {
     assert_eq!(
-        stopped_lines,
+        codex_viewer_stopped_lines("lead"),
         ["lead | JSON_RESULT_SENTINEL"],
         "the viewer's search stops at the output line containing `lead`"
+    );
+}
+
+#[test]
+fn viewer_search_stops_at_line_after_marker_of_codex_truncated_result() {
+    assert_eq!(
+        codex_viewer_stopped_lines("tardy"),
+        ["tardy | TRUNCATED_RESULT_SENTINEL"],
+        "the viewer's search stops at the output line containing `tardy`"
     );
 }
 

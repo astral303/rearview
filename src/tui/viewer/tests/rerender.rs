@@ -547,7 +547,7 @@ fn every_agents_outputs_render_in_place_as_in_whole_render() {
     // mode.
     let expected = [
         ("Claude", 64),
-        ("Codex", 108),
+        ("Codex", 116),
         ("OpenCode", 52),
         ("Kimi", 72),
         ("Grok", 48),

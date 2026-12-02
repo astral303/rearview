@@ -5,18 +5,28 @@
 //!   here as one line.
 //! - Codex stores a command's result that the script passes to `text()` as
 //!   one JSON line. The result reads here as the command's output.
+//! - Over the script's token limit, Codex replaces the items after the
+//!   header with one item, [`TruncatedOutput`].
+
+mod truncation;
 
 use super::output_item_text;
 use crate::history::format::{append_exit_code, append_output_note, trim_blank_lines};
 use serde::de::{Deserialize, Deserializer, Error as _, MapAccess, SeqAccess, Visitor};
 use serde_json::Value;
 use std::fmt;
+use truncation::TruncatedOutput;
 
 /// A tool result's output items that open with a script header.
 pub(super) struct ScriptOutput<'a> {
     header: ScriptHeader<'a>,
-    /// The items after the header.
-    items: &'a [Value],
+    body: ScriptBody<'a>,
+}
+
+/// The items after a script's header.
+enum ScriptBody<'a> {
+    Items(&'a [Value]),
+    Truncated(TruncatedOutput<'a>),
 }
 
 impl<'a> ScriptOutput<'a> {
@@ -25,17 +35,32 @@ impl<'a> ScriptOutput<'a> {
     pub(super) fn parse(items: &'a [Value]) -> Option<Self> {
         let (first, items) = items.split_first()?;
         let header = ScriptHeader::parse(input_text(first)?)?;
-        Some(Self { header, items })
+        let body = match TruncatedOutput::parse(items) {
+            Some(truncated) => ScriptBody::Truncated(truncated),
+            None => ScriptBody::Items(items),
+        };
+        Some(Self { header, body })
     }
 
     /// The header line, then each item's text on a line of its own. The
     /// output's first line follows the header line directly, without the
-    /// `Output:` line.
+    /// `Output:` line. For an output Codex truncated, the header line ends
+    /// with Codex's token counts in place of its warning lines.
     pub(super) fn text(&self) -> String {
         let mut text = self.header.text();
-        for item_text in self.items.iter().filter_map(item_text) {
-            text.push('\n');
-            text.push_str(&item_text);
+        match &self.body {
+            ScriptBody::Items(items) => {
+                for item_text in items.iter().filter_map(item_text) {
+                    text.push('\n');
+                    text.push_str(&item_text);
+                }
+            }
+            ScriptBody::Truncated(truncated) => {
+                text.push_str(" · ");
+                text.push_str(&truncated.header_note());
+                text.push('\n');
+                text.push_str(&truncated.text());
+            }
         }
         text
     }
@@ -90,8 +115,18 @@ fn input_text(item: &Value) -> Option<&str> {
 /// code 0.
 fn item_text(item: &Value) -> Option<String> {
     match input_text(item).and_then(command_results_text) {
-        Some(text) => (!text.is_empty()).then_some(text),
+        Some(text) => non_empty(text),
         None => output_item_text(item),
+    }
+}
+
+/// The text a line of an item Codex truncated shows: the reading of the
+/// command results in it, or the line as the script passed it. `None` for
+/// a result that reads as nothing.
+fn line_text(line: &str) -> Option<String> {
+    match command_results_text(line) {
+        Some(text) => non_empty(text),
+        None => Some(line.to_owned()),
     }
 }
 

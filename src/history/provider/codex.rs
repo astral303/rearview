@@ -477,7 +477,7 @@ impl SessionStorage for CodexStorage {
     fn cache(&self) -> SessionCache {
         SessionCache {
             directory: "codex",
-            schema_version: 36,
+            schema_version: 37,
         }
     }
 
@@ -1342,11 +1342,30 @@ pub(super) mod tests {
                         "response_item",
                         json!({"type": "custom_tool_call_output", "id": "ctco_json_result", "call_id": "call_json_result", "output": [{"type": "input_text", "text": "Script completed\nWall time 0.3 seconds\nOutput:\n"}, {"type": "input_text", "text": "{\"chunk_id\":\"aa7720\",\"wall_time_seconds\":0.148416,\"exit_code\":0,\"original_token_count\":9,\"output\":\"Recorded findings\\r\\nlead | JSON_RESULT_SENTINEL\\r\\n\"}"}]}),
                     ),
+                    // Codex truncated a script's output inside a command's
+                    // output. The line after the marker starts with a word
+                    // found nowhere else in the session.
+                    line(
+                        52,
+                        "response_item",
+                        json!({"type": "custom_tool_call", "id": "ctc_truncated_result", "status": "completed", "call_id": "call_truncated_result", "name": "exec", "input": "const r = await tools.exec_command({cmd:\"cargo build\"});\ntext(r);"}),
+                    ),
+                    line(
+                        53,
+                        "response_item",
+                        json!({"type": "custom_tool_call_output", "id": "ctco_truncated_result", "call_id": "call_truncated_result", "output": [{"type": "input_text", "text": "Script completed\nWall time 0.5 seconds\nOutput:\n"}, {"type": "input_text", "text": concat!(
+                            "Warning: truncated output (original token count: 2000)\nTotal output lines: 1\n\n",
+                            r#"{"chunk_id":"dd1150","wall_time_seconds":0.4,"exit_code":101,"original_token_count":2200,"output":"Compiling rearview\r\nwarning: unused var"#,
+                            "…1930 tokens truncated…",
+                            r#"iable\r\ntardy | TRUNCATED_RESULT_SENTINEL\r\n  --> src/lib.rs:7:13\r\nerror: could not compile `rearview` (lib) due to 1 previous error\r\n"}"#,
+                        )}]}),
+                    ),
                 ],
             );
             const PATCH_RUN: &str = "Edited 2 files, messaged 1 agent, received 1 message, waited 1 time, asked the user 1 time, updated the task list 1 time";
             const LAUNCH_RUN: &str = "Started 2 agents";
             const SCRIPT_RUN: &str = "Ran 4 shell commands, ran 2 scripts, edited 2 files, waited 3 times, updated the task list 1 time";
+            const RESULT_RUN: &str = "Read 1 file, ran 2 shell commands";
             AgentSession::new(
                 Source::Codex,
                 session,
@@ -1457,7 +1476,12 @@ pub(super) mod tests {
                         "command result a script passed to `text()`",
                         "JSON_RESULT_SENTINEL",
                     )
-                    .in_summary_row("Read 1 file, ran 1 shell command"),
+                    .in_summary_row(RESULT_RUN),
+                    Marker::shown(
+                        "command result Codex truncated inside its output",
+                        "TRUNCATED_RESULT_SENTINEL",
+                    )
+                    .in_summary_row(RESULT_RUN),
                 ],
             )
             .with_hidden(&[

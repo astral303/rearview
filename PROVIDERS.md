@@ -551,7 +551,7 @@ None recorded.
 | Session, from the headers  | a rollout whose header names no parent, or names one with no rollout; its sub-agent threads are every rollout whose header chain reaches it   |
 | Schema pin                 | `_sqlx_migrations` version 59                                                                                                                 |
 | Cache key                  | `codex`                                                                                                                                       |
-| Cache schema version       | 36                                                                                                                                            |
+| Cache schema version       | 37                                                                                                                                            |
 
 The session state database is Codex's own list of its threads:
 

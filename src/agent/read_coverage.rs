@@ -36,7 +36,8 @@
 //!   marker prints reads the messages of its `hit=`, and the `-B` and `-A`
 //!   messages of its thread before and after it, up to the thread's ends.
 //! - A Codex command result a script passed to `text()` prints each line of
-//!   its output on a line of its own.
+//!   its output on a line of its own. A command result Codex truncated
+//!   inside its output does too, with Codex's marker on a line of its own.
 
 use crate::agent::address::{HitContext, MessageAddresses};
 use crate::agent::protocol::{
@@ -1484,5 +1485,22 @@ fn codex_command_result_stored_as_json_prints_each_output_line_on_its_own_line()
     assert!(
         output.contains("\n| Recorded findings\n| lead | JSON_RESULT_SENTINEL\n"),
         "the read prints each line of the command's output on a line of its own:\n{output}"
+    );
+}
+
+#[test]
+fn codex_command_result_truncated_inside_output_prints_marker_on_its_own_line() {
+    let session = every_record_sessions()
+        .into_iter()
+        .find(|session| session.row.source == Source::Codex)
+        .expect("Codex has an every-record session");
+
+    let output = read(&session, TOOL_RESULTS_ALONE);
+
+    assert!(
+        output.contains(
+            "\n| Script completed · Wall time 0.5 seconds · Codex truncated 1,930 of 2,000 tokens\n| Compiling rearview\n| warning: unused var\n| …1930 tokens truncated…\n| iable\n| tardy | TRUNCATED_RESULT_SENTINEL\n|   --> src/lib.rs:7:13\n| error: could not compile `rearview` (lib) due to 1 previous error\n| Exit code: 101\n"
+        ),
+        "the read prints the output's lines around Codex's marker, then the exit code:\n{output}"
     );
 }
