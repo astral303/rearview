@@ -7,7 +7,9 @@ use crate::search::mode::SearchMode;
 use crate::time_filter::{TimeFilter, TimeFilterError, TimePoint};
 use clap::builder::{PossibleValue, TypedValueParser};
 use clap::error::ErrorKind;
-use clap::{Arg, ArgGroup, Args as ClapArgs, Command, Parser, Subcommand};
+use clap::{
+    Arg, ArgGroup, Args as ClapArgs, Command, CommandFactory, FromArgMatches, Parser, Subcommand,
+};
 use std::ffi::{OsStr, OsString};
 use std::fmt;
 use std::num::NonZeroUsize;
@@ -16,6 +18,9 @@ use std::str::FromStr;
 use std::sync::LazyLock;
 
 mod agent_parse_errors;
+mod ignored_flags;
+
+pub use ignored_flags::IgnoredFlags;
 
 /// Log level for debug output filtering
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -109,6 +114,24 @@ impl AgentCommand {
             Self::Read(_) => "read",
             Self::Outline(_) => "outline",
         }
+    }
+
+    /// Records `flags`, those typed on the command that it accepts without
+    /// effect, each as typed, in the order typed.
+    fn record_ignored_flags(&mut self, flags: Vec<String>) {
+        let command = self.name();
+        let typed = match self {
+            Self::Sessions(args) => &mut args.unused_search_flags.typed,
+            Self::Outline(args) => &mut args.unused_read_flags.typed,
+            Self::Search(_) | Self::Within(_) | Self::Read(_) => {
+                debug_assert!(
+                    flags.is_empty(),
+                    "{command} reads every flag it accepts: {flags:?}"
+                );
+                return;
+            }
+        };
+        *typed = IgnoredFlags::new(command, flags);
     }
 
     pub fn reports_perf_stats(&self) -> bool {
@@ -287,13 +310,16 @@ pub struct AgentSessionsArgs {
 
 // An agent copies `agent search`'s context flags, visibility flags, `--mode`
 // and its short forms into an `agent sessions` command; a list of sessions
-// doesn't have hits or message content to apply them to.
+// doesn't have hits or message content to apply them to. Each one typed
+// prints an `ignored-flag` warning.
 #[derive(Debug, Default, ClapArgs)]
 #[expect(
     dead_code,
-    reason = "accepted and changing nothing: nothing reads them"
+    reason = "accepted without effect: `typed` lists the flags given"
 )]
 pub struct UnusedSearchFlags {
+    #[arg(skip)]
+    pub typed: IgnoredFlags,
     #[arg(long, value_enum, hide = true)]
     mode: Option<SearchMode>,
     #[arg(long, hide = true)]
@@ -489,7 +515,7 @@ pub struct AgentOutlineArgs {
         long,
         value_name = "N",
         value_parser = non_zero_count,
-        conflicts_with_all = ["hit", "before_context", "after_context", "context"]
+        conflicts_with_all = ["before_context", "after_context", "context"]
     )]
     pub tail: Option<NonZeroUsize>,
     /// Messages of the ref's thread before and after its messages that the
@@ -514,10 +540,16 @@ pub struct AgentOutlineArgs {
 }
 
 // The `--hit` of a `read` recipe, which an agent copies into an `agent
-// outline` command. An outline doesn't keep a hit first.
+// outline` command. An outline doesn't keep a hit first. Typed, it prints
+// an `ignored-flag` warning.
 #[derive(Debug, Default, ClapArgs)]
-#[expect(dead_code, reason = "accepted and changing nothing: nothing reads it")]
+#[expect(
+    dead_code,
+    reason = "accepted without effect: `typed` lists it when given"
+)]
 pub struct UnusedReadFlags {
+    #[arg(skip)]
+    pub typed: IgnoredFlags,
     #[arg(long, value_name = "ADDRESS", hide = true)]
     hit: Option<String>,
 }
@@ -893,12 +925,25 @@ where
     T: Into<OsString>,
 {
     let arguments = arguments.into_iter().map(Into::into).collect::<Vec<_>>();
-    Args::try_parse_from(&arguments).map_err(|error| {
-        match agent_parse_errors::agent_error(&arguments, &error) {
+    parse_recording_ignored_flags(&arguments).map_err(
+        |error| match agent_parse_errors::agent_error(&arguments, &error) {
             Some(agent_error) => ArgsFailure::Agent(agent_error),
             None => ArgsFailure::Parser(error),
-        }
-    })
+        },
+    )
+}
+
+/// `arguments` parsed as `Args::try_parse_from` parses them, with the flags
+/// of an `agent` command that it accepts without effect recorded as typed.
+fn parse_recording_ignored_flags(arguments: &[OsString]) -> Result<Args, clap::Error> {
+    let mut matches = Args::command().try_get_matches_from(arguments)?;
+    let ignored = ignored_flags::typed_hidden_flags(arguments, &matches);
+    let mut args = Args::from_arg_matches_mut(&mut matches)
+        .map_err(|error| error.format(&mut Args::command()))?;
+    if let Some(Commands::Agent { command }) = &mut args.command {
+        command.record_ignored_flags(ignored);
+    }
+    Ok(args)
 }
 
 /// The position of the first word of `arguments` typing `flag`: alone,
@@ -1862,7 +1907,7 @@ mod tests {
     }
 
     /// `outline` and `within` reject `--tail` beside the flags `read`
-    /// rejects it beside, of those they accept. `within`'s `-B`, `-A` and
+    /// rejects it beside, of those they read. `within`'s `-B`, `-A` and
     /// `-C` set the context of each hit's recipe, not the messages searched.
     /// `--anchor` names an address, and combines with `--tail` on each.
     #[test]
@@ -1893,8 +1938,7 @@ mod tests {
             );
         }
         let conflicting = [
-            (&outline[..], &["--hit", "m2"][..]),
-            (&outline, &["-B", "1"]),
+            (&outline[..], &["-B", "1"][..]),
             (&outline, &["-A", "1"]),
             (&outline, &["-C", "1"]),
         ];

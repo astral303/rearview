@@ -418,12 +418,15 @@
     and the flags that show those messages. `match=` is percent-encoded:
     `match=cargo%20test` is `--match "cargo test"`.
 - Fix `agent sessions` and `agent outline` rejecting flags an agent copies
-  from another command. They now accept them:
+  from another command: they now accept them, and warn for each flag
+  without effect.
   - `agent sessions --top N` lists N sessions.
   - `agent sessions` accepts `--mode`, `--lexical`, `--semantic`, `--exact`,
     `--hybrid`, `-B`, `-A`, `-C`, `--tools`, `--tool-results`, `--thinking`
-    and `--subagents`, and they change nothing there.
-  - `agent outline` accepts `--hit <address>`, and it changes nothing there.
+    and `--subagents` without effect, and `agent outline` accepts
+    `--hit <address>` without effect.
+  - Each such flag prints an `ignored-flag` warning naming the flag as
+    typed and the command: `flag=-B command=sessions`.
 - Fix `agent` commands printing the parser's usage text, without `kind=`,
   and exiting with status 2 for a flag of another `agent` command, such as
   `agent read <ref> --top 3`. They now exit with status 1 and print an

@@ -141,6 +141,8 @@ impl std::error::Error for AgentError {}
 
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub enum AgentWarningKind {
+    /// A flag the command accepts without effect; `flag=` names it as typed.
+    IgnoredFlag,
     Skipped,
     MalformedTranscript,
     Io,
@@ -165,6 +167,7 @@ pub enum AgentWarningKind {
 impl AgentWarningKind {
     pub fn as_str(self) -> &'static str {
         match self {
+            Self::IgnoredFlag => "ignored-flag",
             Self::Skipped => "skipped",
             Self::MalformedTranscript => "malformed-transcript",
             Self::Io => "io",
@@ -179,6 +182,7 @@ impl AgentWarningKind {
     /// The kind `atom` names, as [`Self::as_str`] writes it.
     fn of_atom(atom: &str) -> Option<Self> {
         [
+            Self::IgnoredFlag,
             Self::Skipped,
             Self::MalformedTranscript,
             Self::Io,
@@ -252,6 +256,18 @@ impl AgentWarning {
     pub(crate) fn from_recorded(recorded: &str) -> Option<Self> {
         let (atom, detail) = recorded.split_once(' ')?;
         Some(Self::new(AgentWarningKind::of_atom(atom)?, None, detail))
+    }
+
+    /// `flag`, as typed, accepted by `command` without effect.
+    pub fn ignored_flag(flag: &str, command: &str) -> Self {
+        Self {
+            fields: vec![("flag", flag.to_owned()), ("command", command.to_owned())],
+            ..Self::new(
+                AgentWarningKind::IgnoredFlag,
+                None,
+                format!("{flag} has no effect on {command}"),
+            )
+        }
     }
 
     pub fn skipped(reference: Option<&str>, detail: impl Into<String>) -> Self {
@@ -503,6 +519,15 @@ mod tests {
         assert_eq!(
             format_warning(&warning),
             "protocol agent-warning kind=skipped ref=ch_12345678 detail=empty%20transcript\n"
+        );
+    }
+
+    #[test]
+    fn ignored_flag_warning_names_flag_and_command() {
+        assert_eq!(
+            format_warning(&AgentWarning::ignored_flag("-B", "sessions")),
+            "protocol agent-warning kind=ignored-flag flag=-B command=sessions \
+             detail=-B%20has%20no%20effect%20on%20sessions\n"
         );
     }
 

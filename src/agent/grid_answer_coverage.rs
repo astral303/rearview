@@ -5,7 +5,7 @@
 //! (`-04:00`).
 
 use crate::agent::service::AgentService;
-use crate::agent::test_support::{atom, percent_decoded};
+use crate::agent::test_support::{atom, percent_decoded, without_ignored_flag_records};
 use crate::cache_file::test_support::TemporaryCacheDirectory;
 use crate::clock::{TestClock, Zone};
 use crate::history;
@@ -872,6 +872,7 @@ fn minimum_budget_prints_output_and_one_below_it_doesnt() {
     let mut wrong = Vec::new();
     for command in [
         "sessions --all",
+        "sessions --all --mode semantic -B 2",
         "search plugin --all --mode lexical",
         "search plugin --all --mode lexical --flat",
         "within REF plugin --mode lexical",
@@ -903,6 +904,8 @@ fn minimum_budget_prints_output_and_one_below_it_doesnt() {
         "outline REF:m8 -C 2",
         "outline REF:m3 --after 2026-11-01",
         "outline REF --tail 3",
+        "outline REF --hit m3",
+        "outline REF --tail 3 --hit m3",
     ] {
         let failure = session.run(&format!("{command} --budget 1"));
         let Some(minimum) = atom(&failure, "minimum") else {
@@ -1188,8 +1191,7 @@ fn tail_of_sub_agent_covers_its_report() {
     ]);
 }
 
-/// `sessions --top N` lists N sessions, as `-n N` does, and `sessions
-/// --mode` and its short forms change nothing.
+/// `sessions --top N` lists N sessions, as `-n N` does.
 #[test]
 fn sessions_top_lists_as_many_sessions_as_limit() {
     let session = ClaudeSession::new();
@@ -1204,16 +1206,215 @@ fn sessions_top_lists_as_many_sessions_as_limit() {
     )]);
     let differing = differing_outputs(
         &session,
-        &[
-            ("sessions --all --top 1", "sessions --all -n 1"),
-            ("sessions --all --mode semantic", "sessions --all"),
-            ("sessions --all --lexical", "sessions --all"),
-            ("sessions --all --semantic", "sessions --all"),
-            ("sessions --all --exact", "sessions --all"),
-            ("sessions --all --hybrid", "sessions --all"),
-        ],
+        &[("sessions --all --top 1", "sessions --all -n 1")],
     );
     assert!(differing.is_empty(), "{}", differing.join("\n\n"));
+}
+
+/// A flag a command accepts without effect prints an `ignored-flag`
+/// warning naming it as typed, one for each flag, in the order typed, and
+/// before a `budget-too-small` or `not-found` error.
+#[test]
+fn flags_without_effect_print_ignored_flag_warnings() {
+    let session = ClaudeSession::new();
+    session.assert_prints(&[
+        (
+            "sessions --mode semantic -B 2",
+            "protocol agent-sessions cut=none chars=6000 tz=-04:00 warnings=2 warning-records=2\n\
+             sessions matched=1 offset=0 listed=1\n\
+             session project=pr_21cafa6a9e25db55 uuid=5c0f1a2b-3d4e-4f60-8172-93a4b5c6d7e8 ref=REF \
+             agent=claude messages=49 subagents=3 subagent-messages=5 at=2026-09-01T06:00:00 \
+             to=2026-09-01T06:34:01 : USER_TEXT_SENTINEL: check the plugin's files and how it \
+             starts ... ASSISTANT_TEXT_SENTINEL: listing the files first. ...\n\
+             protocol agent-warning kind=ignored-flag flag=--mode command=sessions \
+             detail=--mode%20has%20no%20effect%20on%20sessions\n\
+             protocol agent-warning kind=ignored-flag flag=-B command=sessions \
+             detail=-B%20has%20no%20effect%20on%20sessions\n",
+        ),
+        (
+            "outline REF --hit m3",
+            "protocol agent-outline cut=none chars=20000 policy=text messages=49 subagents=3 \
+             subagent-messages=5 at=2026-09-01T06:00:00 to=2026-09-01T06:34:01 tz=-04:00 \
+             hidden-tools=18 hidden-tool-results=16 hidden-thinking=1 hidden-subagent-messages=5 \
+             warnings=1 warning-records=1\n\
+             CONVERSATION\n\
+             day 2026-09-01\n\
+             m1 user 06:00:00 chars=62 | USER_TEXT_SENTINEL: check the plugin's files and how it \
+             starts\n\
+             m2 06:00:02 chars=49 | ASSISTANT_TEXT_SENTINEL: listing the files first.\n\
+             m8 report 06:01:00 chars=85 | Agent \"Background check\" finished \
+             TASK_REPORT_SENTINEL: the background check pas\n\
+             m9 user 06:02:00 chars=29 | /model SLASH_COMMAND_SENTINEL\n\
+             m10 user 06:02:01 chars=42 | SLASH_OUTPUT_SENTINEL: set model to Opus 5\n\
+             m11 user 06:02:01 chars=8 | /compact\n\
+             m12 user 06:02:01 chars=96 | FAILED_SLASH_COMMAND_SENTINEL: Error during compaction: \
+             API Error: Connection lo\n\
+             m13 user 06:02:02 chars=41 | QUEUED_PROMPT_SENTINEL: and run the tests\n\
+             m23 user 06:02:07 chars=75 | [Hook] UserPromptSubmit: HOOK_ROW_SENTINEL: run the \
+             tests before you finish\n\
+             m24 user 06:02:09 chars=62 | [Hook] Stop error: STOP_HOOK_ERROR_SENTINEL: notify: \
+             not found\n\
+             m25 user 06:02:10 chars=137 | Found 1 new diagnostic issue in 1 file src/main.rs: \
+             [Line 3:5] DIAGNOSTICS_SENTI\n\
+             m26 user 06:30:00 chars=59 | [Recap] RECAP_SENTINEL: fix the parser, then run the \
+             tests.\n\
+             m27 user 06:31:00 chars=74 | [Notice] NOTICE_SENTINEL: safeguards flagged this \
+             message; switched model.\n\
+             m30 06:32:02 chars=70 | NUMBERED_REPLY_SENTINEL: the reader keeps its numbering in \
+             one module.\n\
+             m31 user 06:33:00 chars=37 | Fix the tokenizer, then plan the rest\n\
+             m42 user 06:33:19 chars=15 | Show the window\n\
+             m45 user 06:33:30 chars=23 | Write the release notes\n\
+             m48 user 06:34:00 chars=59 | is <command-name>/model</command-name> \
+             QUOTED_TAG_SENTINEL?\n\
+             m49 user 06:34:01 chars=22 | *Skill: release-notes*\n\
+             protocol agent-warning kind=ignored-flag flag=--hit command=outline \
+             detail=--hit%20has%20no%20effect%20on%20outline\n",
+        ),
+        (
+            "sessions -B 2 --budget 1",
+            "protocol agent-warning kind=ignored-flag flag=-B command=sessions \
+             detail=-B%20has%20no%20effect%20on%20sessions\n\
+             protocol agent-error kind=budget-too-small minimum=292 \
+             detail=output%20budget%20cannot%20fit%20a%20complete%20compact%20record%3B%20rerun\
+             %20with%20--budget%20292\n",
+        ),
+        (
+            "outline ch_000000000000 --hit m3",
+            "protocol agent-warning kind=ignored-flag flag=--hit command=outline \
+             detail=--hit%20has%20no%20effect%20on%20outline\n\
+             protocol agent-error kind=not-found ref=ch_000000000000 \
+             detail=conversation%20ref%20ch_000000000000%20was%20not%20found\n",
+        ),
+    ]);
+}
+
+/// A flag without effect beside a flag its command reads prints its
+/// `ignored-flag` warning, and otherwise what the command prints with the
+/// other flag alone.
+#[test]
+fn flag_without_effect_beside_flag_with_effect_prints_its_warning_and_that_output() {
+    let session = ClaudeSession::new();
+    let wrong = [
+        (
+            "sessions --all --mode semantic --top 1",
+            "sessions --all --top 1",
+            "--mode",
+        ),
+        (
+            "outline REF --hit m3 --tail 3",
+            "outline REF --tail 3",
+            "--hit",
+        ),
+        (
+            "outline REF:m8 --hit m3 -C 1",
+            "outline REF:m8 -C 1",
+            "--hit",
+        ),
+    ]
+    .into_iter()
+    .filter_map(|(with_flag, without, flag)| {
+        ignored_flag_difference(&session, with_flag, without, flag)
+    })
+    .collect::<Vec<_>>();
+    assert!(wrong.is_empty(), "{}", wrong.join("\n\n"));
+}
+
+/// Each hidden flag of each agent command, in each spelling, prints the
+/// `ignored-flag` warning naming it, and otherwise prints what the command
+/// prints without the flag, apart from the header's `warnings=` and
+/// `warning-records=`.
+#[test]
+fn every_hidden_flag_prints_ignored_flag_warning_and_changes_nothing_else() {
+    let session = ClaudeSession::new();
+    let agent = <crate::cli::Args as clap::CommandFactory>::command()
+        .find_subcommand("agent")
+        .expect("rearview has an agent command")
+        .clone();
+    let mut wrong = Vec::new();
+    let mut flags = 0;
+    for command in agent.get_subcommands() {
+        let hidden = command
+            .get_arguments()
+            .filter(|argument| argument.is_hide_set())
+            .collect::<Vec<_>>();
+        if hidden.is_empty() {
+            continue;
+        }
+        let required = command
+            .get_positionals()
+            .filter(|positional| positional.is_required_set())
+            .map(|_| "REF");
+        let without_flag = std::iter::once(command.get_name())
+            .chain(required)
+            .collect::<Vec<_>>()
+            .join(" ");
+        for argument in hidden {
+            let value = argument.get_action().takes_values().then(|| {
+                argument
+                    .get_possible_values()
+                    .first()
+                    .map_or_else(|| "1".to_owned(), |value| value.get_name().to_owned())
+            });
+            for spelling in every_spelling(argument) {
+                flags += 1;
+                let with_flag = match &value {
+                    Some(value) => format!("{without_flag} {spelling} {value}"),
+                    None => format!("{without_flag} {spelling}"),
+                };
+                wrong.extend(ignored_flag_difference(
+                    &session,
+                    &with_flag,
+                    &without_flag,
+                    &spelling,
+                ));
+            }
+        }
+    }
+    assert!(
+        flags > 0 && wrong.is_empty(),
+        "each of {flags} hidden flags prints its warning and changes nothing else:\n{}",
+        wrong.join("\n\n")
+    );
+}
+
+/// A message when `with_flag`, a command with `flag` typed, fails or doesn't
+/// print `flag`'s `ignored-flag` record and, apart from that record and the
+/// header's `warnings=` and `warning-records=`, what `without` prints.
+fn ignored_flag_difference(
+    session: &ClaudeSession,
+    with_flag: &str,
+    without: &str,
+    flag: &str,
+) -> Option<String> {
+    let command = with_flag.split(' ').next().unwrap();
+    let (output, expected) = (session.run(with_flag), session.run(without));
+    let record = crate::agent::diagnostic::format_warning(
+        &crate::agent::diagnostic::AgentWarning::ignored_flag(flag, command),
+    );
+    (output.contains("agent-error")
+        || !output.contains(&record)
+        || without_ignored_flag_records(&output) != without_ignored_flag_records(&expected))
+    .then(|| {
+        format!(
+            "{with_flag} prints {record:?} beside the output of {without}:\n{output}\n{expected}"
+        )
+    })
+}
+
+/// Each spelling of `argument`'s flag: `--long`, `-s` and every alias.
+fn every_spelling(argument: &clap::Arg) -> Vec<String> {
+    let longs = argument
+        .get_long()
+        .into_iter()
+        .chain(argument.get_all_aliases().into_iter().flatten())
+        .map(|long| format!("--{long}"));
+    let shorts = argument
+        .get_short()
+        .into_iter()
+        .chain(argument.get_all_short_aliases().into_iter().flatten())
+        .map(|short| format!("-{short}"));
+    longs.chain(shorts).collect()
 }
 
 /// A message for each of `pairs` that differs, with both outputs. A pair
