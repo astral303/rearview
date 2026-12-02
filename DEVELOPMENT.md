@@ -114,6 +114,11 @@ Dependency policy:
   `ThreadPoolBuilder::thread_name`, with a name of at most 15 characters,
   the length Linux keeps. Crash reports, debuggers and profilers show the
   name.
+- **A one-off clean-up is a `DropGuard`.** Run a clean-up that one function
+  needs on every exit, a panic included, through `std::mem::DropGuard`. A
+  guard that a struct stores or another function receives stays a named
+  type with `Drop`, such as `LiveBatch`: its name and doc comment explain
+  what holding it means.
 
 ## Agent protocol design
 
