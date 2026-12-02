@@ -1497,27 +1497,23 @@ impl App {
     }
 
     pub(super) fn next_search_stop(&mut self, viewport_height: usize) {
-        self.step_search_stop(viewport_height, |current, count| (current + 1) % count);
+        self.step_search_stop(viewport_height, ViewStops::next_index);
     }
 
     pub(super) fn prev_search_stop(&mut self, viewport_height: usize) {
-        self.step_search_stop(viewport_height, |current, count| {
-            current.checked_sub(1).unwrap_or(count - 1)
-        });
+        self.step_search_stop(viewport_height, ViewStops::previous_index);
     }
 
-    /// Move to the stop `step` gives from the current one and the count of
-    /// stops, in reading order, and show it.
-    fn step_search_stop(&mut self, viewport_height: usize, step: fn(usize, usize) -> usize) {
+    /// Move to the stop `step` gives from the search's position, and show
+    /// it.
+    fn step_search_stop(&mut self, viewport_height: usize, step: fn(&ViewStops) -> Option<usize>) {
         let AppMode::View(state) = &mut self.app_mode else {
             return;
         };
-        let count = state.search_stops.stops.len();
-        if count == 0 {
+        let Some(index) = step(&state.search_stops) else {
             return;
-        }
-        let StopPosition::On(current) = state.search_stops.position;
-        state.search_stops.position = StopPosition::On(step(current, count));
+        };
+        state.search_stops.position = StopPosition::On(index);
         self.show_current_stop(viewport_height);
     }
 
@@ -3311,17 +3307,7 @@ fn blocks_hidden_with_thinking(
     let Some(entry) = conversation.entry(stop.place.entry_index) else {
         return Vec::new();
     };
-    let is_hidden = stop.kind == StopBlockKind::Thinking
-        || match entry {
-            LogEntry::User {
-                parent_tool_use_id, ..
-            }
-            | LogEntry::Assistant {
-                parent_tool_use_id, ..
-            } => parent_tool_use_id.is_some(),
-            LogEntry::PiMetadata { label, .. } => label == RECAP_LABEL,
-            _ => false,
-        };
+    let is_hidden = stop.kind == StopBlockKind::Thinking || is_shown_only_with_thinking(entry);
     if !is_hidden {
         return Vec::new();
     }
@@ -3329,6 +3315,21 @@ fn blocks_hidden_with_thinking(
         .then(|| conversation.subagent_call_answered_at(stop.place))
         .flatten();
     std::iter::once(stop.place).chain(call).collect()
+}
+
+/// True for an entry that shows whole with thinking alone: a sub-agent
+/// message or a recap.
+fn is_shown_only_with_thinking(entry: &LogEntry) -> bool {
+    match entry {
+        LogEntry::User {
+            parent_tool_use_id, ..
+        }
+        | LogEntry::Assistant {
+            parent_tool_use_id, ..
+        } => parent_tool_use_id.is_some(),
+        LogEntry::PiMetadata { label, .. } => label == RECAP_LABEL,
+        _ => false,
+    }
 }
 
 /// Reveal the blocks of `stop` that show with thinking alone. True when any

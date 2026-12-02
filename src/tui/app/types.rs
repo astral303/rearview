@@ -445,6 +445,22 @@ impl ViewStops {
         let StopPosition::On(index) = self.position;
         (index < self.stops.len()).then_some(index)
     }
+
+    /// The index of the stop next match (`n`) moves to, in reading order,
+    /// from the last stop to the first; none without stops.
+    pub fn next_index(&self) -> Option<usize> {
+        let count = self.stops.len();
+        let StopPosition::On(index) = self.position;
+        (count > 0).then(|| (index + 1) % count)
+    }
+
+    /// The index of the stop previous match (`N`) moves to, from the first
+    /// stop to the last; none without stops.
+    pub fn previous_index(&self) -> Option<usize> {
+        let count = self.stops.len();
+        let StopPosition::On(index) = self.position;
+        (count > 0).then(|| index.checked_sub(1).unwrap_or(count - 1))
+    }
 }
 
 /// The search's place among its stops, which `n` and `N` move from.

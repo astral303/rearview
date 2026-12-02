@@ -86,9 +86,20 @@ impl SessionStops {
     /// The index of the first stop of the origin that precedes the others
     /// ([`SearchOrigin::precedes`]); `None` without stops.
     pub(crate) fn first_by_precedence(&self) -> Option<usize> {
+        self.first_by_precedence_among(|_| true)
+    }
+
+    /// [`Self::first_by_precedence`] among the stops `is_candidate` accepts;
+    /// `None` when it accepts none.
+    pub(crate) fn first_by_precedence_among(
+        &self,
+        is_candidate: impl Fn(&Stop) -> bool,
+    ) -> Option<usize> {
         let mut first: Option<usize> = None;
         for (index, stop) in self.stops.iter().enumerate() {
-            if first.is_none_or(|first| stop.origin.precedes(self.stops[first].origin)) {
+            if is_candidate(stop)
+                && first.is_none_or(|first| stop.origin.precedes(self.stops[first].origin))
+            {
                 first = Some(index);
             }
         }
