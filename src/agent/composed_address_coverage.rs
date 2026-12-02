@@ -217,6 +217,7 @@ fn within_address_differences(
         &parse_within_ref(&reference).unwrap(),
         &loaded.resolved,
         &loaded.transcript,
+        None,
     )
     .unwrap();
     let sorted = |hits: &[ThreadRange]| {
@@ -366,6 +367,7 @@ fn every_agents_match_read_of_own_message_searches_subagent_messages_written_dur
                 &parse_within_ref(&reference).unwrap(),
                 &loaded.resolved,
                 &loaded.transcript,
+                None,
             )
             .unwrap();
             for marker in &session.markers {

@@ -107,19 +107,21 @@ pub struct AgentWithinRequest {
     pub budget: Option<usize>,
     /// Hits come only from the messages inside it.
     pub window: TimeFilter,
-    /// The address after the conversation ref; `None` searches the whole
-    /// session.
+    /// The messages searched: those at the address after the ref, the
+    /// `--tail` of them or of the session; `None` searches the whole session.
     pub address: Option<WithinAddress>,
 }
 
-/// The address an `agent within` searches, such as `s3` or `m7..m40`: hits
-/// come only from the messages `agent read` of it shows with every flag.
+/// The address an `agent within` searches, such as `s3` or `m7..m40`, or a
+/// `--tail` of it or of the session: hits come only from the messages
+/// `agent read` of it shows with every flag.
 #[derive(Clone, Debug)]
 pub struct WithinAddress {
     /// `s3`: the address as the `conversation` record prints it after the
-    /// ref.
-    pub ref_suffix: String,
-    /// The ordinals of the messages at the address.
+    /// ref; `None` for a `--tail` of the session.
+    pub ref_suffix: Option<String>,
+    /// The ordinals of the messages searched: those at the address after the
+    /// ref, the `--tail` of them or of the session.
     pub messages: BTreeSet<usize>,
     /// The thread's last message, when the address's range ended past it
     /// and was shortened to it: `last=` in the header.
@@ -937,8 +939,12 @@ pub fn run_within_search_with_lines(
     output.target = Some(AgentConversationMetadata {
         project_id: resolved.key.project_id(),
         conversation_uuid: resolved.reference.uuid(),
-        conversation_ref: match &request.address {
-            Some(address) => format!("{reference}:{}", address.ref_suffix),
+        conversation_ref: match request
+            .address
+            .as_ref()
+            .and_then(|address| address.ref_suffix.as_deref())
+        {
+            Some(ref_suffix) => format!("{reference}:{ref_suffix}"),
             None => reference,
         },
         first_time: TimeSpan::of_messages(&transcript.messages),
@@ -2806,7 +2812,7 @@ pub(crate) mod tests {
         ordinals: impl IntoIterator<Item = usize>,
     ) -> Option<WithinAddress> {
         Some(WithinAddress {
-            ref_suffix: ref_suffix.to_owned(),
+            ref_suffix: Some(ref_suffix.to_owned()),
             messages: ordinals.into_iter().collect(),
             last: None,
             called: None,
@@ -2884,7 +2890,8 @@ pub(crate) mod tests {
         let transcript = transcript(vec![shell]);
         let within_ref = crate::agent::refs::parse_within_ref("ch_123456789abc:m1.1").unwrap();
         let address =
-            crate::agent::service::within_address(&within_ref, &resolved, &transcript).unwrap();
+            crate::agent::service::within_address(&within_ref, &resolved, &transcript, None)
+                .unwrap();
         let within = |query| {
             let request = AgentWithinRequest {
                 address: address.clone(),

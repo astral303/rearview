@@ -342,6 +342,15 @@ mod tests {
     }
 
     #[test]
+    fn invalid_flag_names_outline_and_within_for_tail() {
+        assert_eq!(
+            failure_of(&["rearview", "agent", "search", "x", "--tail", "3"]).unwrap(),
+            "protocol agent-error kind=invalid-flag flag=--tail command=search \
+             detail=--tail%20is%20a%20flag%20of%20within%2C%20read%20and%20outline\n"
+        );
+    }
+
+    #[test]
     fn outline_of_several_refs_prints_error_of_their_list() {
         let list_failure = crate::agent::refs::parse_outline_ref("ch_0123456789ab,m5")
             .expect_err("an outline of a list fails");

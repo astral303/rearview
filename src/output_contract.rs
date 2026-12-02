@@ -530,6 +530,7 @@ fn within_records_of(reference: &str, agent: &str) -> String {
         vec!["agent", "within", reference, "searchable", "--top", "2"],
         vec!["agent", "within", reference, "--mode", "exact", "Sentinel"],
         vec!["agent", "within", reference, "the", "--budget", "400"],
+        vec!["agent", "within", reference, "the", "--tail", "3"],
         vec!["agent", "within", &in_range, "answer"],
         vec!["agent", "within", &to_the_end, "the", "--top", "2"],
         vec!["agent", "within", &call, "answer"],
@@ -698,6 +699,7 @@ fn outline_records_of(reference: &str, agent: &str) -> String {
         "--no-budget",
     ]);
     run(&["agent", "outline", reference, "--budget", "500"]);
+    run(&["agent", "outline", reference, "--tail", "3"]);
     run(&["agent", "outline", &format!("{reference}:{range}")]);
     run(&[
         "agent",

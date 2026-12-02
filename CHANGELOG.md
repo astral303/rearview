@@ -443,6 +443,12 @@
   result.
 - Fix `agent read <ref>:m2.1 --tail 1` printing a call's result without the
   call. `--tail` now counts a call and its result as one.
+- Fix `agent outline` and `agent within` rejecting `--tail N`. They now cover
+  the last N messages `agent read` with `--tail N` reads, on every address.
+  - `agent outline` counts the messages its flags show.
+  - `agent within` counts the messages a read with every visibility flag
+    shows.
+  - `agent read` no longer rejects `--tail` beside `--anchor`.
 - Fix `agent outline` rejecting a call's address, such as `<ref>:m2.1`. It
   now prints a record for the call and one for each of its results.
 - Fix `agent read`, `agent outline` and `agent within` rejecting the range

@@ -79,6 +79,7 @@ impl ClaudeSession {
             let (name, value) = field.split_once('=').unwrap();
             match (name, value) {
                 ("ref" | "refs", refs) => words.push(refs.to_owned()),
+                ("hit", hit) => words.extend(["--hit".to_owned(), hit.to_owned()]),
                 ("match", text) => words.extend(["--match".to_owned(), percent_decoded(text)]),
                 ("context", lines) => words.extend(["--context".to_owned(), lines.to_owned()]),
                 ("lines", range) => words.extend(["--lines".to_owned(), range.to_owned()]),
@@ -876,6 +877,7 @@ fn minimum_budget_prints_output_and_one_below_it_doesnt() {
         "within REF plugin --mode lexical",
         "within REF:m2.1 TOOL --mode lexical",
         "within REF:s2 plugin --mode lexical",
+        "within REF release --mode lexical --tail 3",
         "read REF",
         "read REF --tools --tool-results --thinking --subagents",
         "read REF:m2..m8",
@@ -900,6 +902,7 @@ fn minimum_budget_prints_output_and_one_below_it_doesnt() {
         "outline REF:ma_cb848a543e3d8e2d",
         "outline REF:m8 -C 2",
         "outline REF:m3 --after 2026-11-01",
+        "outline REF --tail 3",
     ] {
         let failure = session.run(&format!("{command} --budget 1"));
         let Some(minimum) = atom(&failure, "minimum") else {
@@ -927,6 +930,262 @@ fn minimum_budget_prints_output_and_one_below_it_doesnt() {
          the error of --budget 1:\n{}",
         wrong.join("\n")
     );
+}
+
+/// `--tail N` outlines the last N messages a read with the outline's flags
+/// shows, and `within` searches the last N a read with every flag shows.
+#[test]
+fn tail_outlines_and_searches_last_messages_read_shows() {
+    let session = ClaudeSession::new();
+    session.assert_prints(&[
+        (
+            "outline REF --tail 3",
+            "protocol agent-outline cut=none chars=20000 policy=text messages=49 subagents=3 \
+             subagent-messages=5 at=2026-09-01T06:00:00 to=2026-09-01T06:34:01 tz=-04:00 \
+             hidden-tools=1 hidden-tool-results=1\n\
+             CONVERSATION\n\
+             day 2026-09-01\n\
+             m45 user 06:33:30 chars=23 | Write the release notes\n\
+             m48 user 06:34:00 chars=59 | is <command-name>/model</command-name> \
+             QUOTED_TAG_SENTINEL?\n\
+             m49 user 06:34:01 chars=22 | *Skill: release-notes*\n",
+        ),
+        (
+            "within REF release --mode lexical --tail 3",
+            "protocol agent-within mode=lexical cut=none chars=6000 policy=per-hit hits=2 \
+             tz=-04:00\n\
+             query text=release hits=2\n\
+             CONVERSATION\n\
+             title project=pr_21cafa6a9e25db55 uuid=5c0f1a2b-3d4e-4f60-8172-93a4b5c6d7e8 \
+             ref=REF : USER_TEXT_SENTINEL: check the plugin's files and how it starts ... \
+             ASSISTANT_TEXT_SENTINEL: listing the files first. ... Agent \"Background check\" \
+             finished\n\
+             hit project=pr_21cafa6a9e25db55 uuid=5c0f1a2b-3d4e-4f60-8172-93a4b5c6d7e8 ref=REF \
+             anchors=ma_fcab25381fcd2769 source=lexical origin=said score=4.045455 hit=m49 \
+             at=2026-09-01T06:34:01 | *Skill: release-notes*\n\
+             read ref=REF:m48..m49 hit=m49 tools=false tool-results=false thinking=false \
+             subagents=false\n\
+             hit project=pr_21cafa6a9e25db55 uuid=5c0f1a2b-3d4e-4f60-8172-93a4b5c6d7e8 ref=REF \
+             anchors=ma_f6e3937c9e8b432b source=tool origin=output score=4.013699 hit=m47 \
+             at=2026-09-01T06:33:32 | Write: …/RELEASE.md · ly at: \
+             /tmp/claude-every-record-fixture/RELEASE.md\n\
+             read ref=REF:m46..m48 hit=m47 tools=false tool-results=true thinking=false \
+             subagents=false\n",
+        ),
+    ]);
+}
+
+/// On each address form, `--tail N` on `outline` covers the messages `read`
+/// with `--tail N` reads, and on `within` the messages such a read with
+/// every flag reads: each command prints what it prints for the address of
+/// those messages, `within` apart from its `conversation` record, and
+/// `messages-in-window=` counts the window's messages before the tail. The
+/// recipes the hits print run.
+#[test]
+fn tail_on_outline_and_within_covers_messages_read_tail_reads() {
+    let session = ClaudeSession::new();
+    let every_flag = "--tools --tool-results --thinking --subagents";
+    let without_conversation = |output: String| {
+        output
+            .lines()
+            .filter(|line| !line.starts_with("conversation "))
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
+    let mut differing = Vec::new();
+    for (tail, messages) in [
+        ("REF --tail 3", "REF:m45.."),
+        ("REF --tail 3 --subagents", "REF:m45.. --subagents"),
+        ("REF:m30..m44 --tail 2", "REF:m31..m44"),
+        ("REF:m1..m8 --tail 2 --subagents", "REF:m2..m8 --subagents"),
+        ("REF:m45..m99 --tail 2", "REF:m48..m99"),
+        (
+            "REF --before 2026-09-01T06:20 --tail 2",
+            "REF:m24.. --before 2026-09-01T06:20",
+        ),
+        ("REF:s2 --tail 2", "REF:s2"),
+        ("REF:s2:m1.. --tail 1 --tools", "REF:s2:m2.. --tools"),
+        ("REF:m2.1..1 --tail 1", "REF:m2.1"),
+        (
+            "REF:ma_cb848a543e3d8e2d --tail 1",
+            "REF:ma_cb848a543e3d8e2d",
+        ),
+    ] {
+        for command in ["read", "outline"] {
+            differing.extend(tail_differences(
+                &session,
+                &format!("{command} {tail}"),
+                &format!("{command} {messages}"),
+            ));
+        }
+    }
+    for (tail, messages, text) in [
+        ("REF --tail 3", "REF:m47..", "release"),
+        ("REF:m30..m44 --tail 2", "REF:m43..m44", "window"),
+        ("REF:m45..m99 --tail 2", "REF:m48..m99", "release"),
+        (
+            "REF --before 2026-09-01T06:20 --tail 2",
+            "REF:m24.. --before 2026-09-01T06:20",
+            "diagnostic",
+        ),
+        ("REF:s2 --tail 4", "REF:s2", "plugin"),
+        ("REF:s2:m1.. --tail 2", "REF:s2:m2..", "plugin"),
+        ("REF:m2.1..1 --tail 1", "REF:m2.1", "TOOL"),
+        (
+            "REF:ma_cb848a543e3d8e2d --tail 1",
+            "REF:ma_cb848a543e3d8e2d",
+            "plugin",
+        ),
+    ] {
+        differing.extend(tail_differences(
+            &session,
+            &format!("read {tail} {every_flag}"),
+            &format!("read {messages} {every_flag}"),
+        ));
+        let within = session.run(&format!("within {tail} {text} --mode lexical"));
+        let expected = session.run(&format!("within {messages} {text} --mode lexical"));
+        if !within.contains(" hit=") || within.contains("agent-error") {
+            differing.push(format!("within {tail} {text} finds a hit:\n{within}"));
+        }
+        if without_conversation(within.clone()) != without_conversation(expected.clone()) {
+            differing.push(format!(
+                "within {tail} {text} returns the hits of within {messages}:\n{within}\n{expected}"
+            ));
+        }
+        for recipe in within.lines().filter(|line| line.starts_with("read ")) {
+            let read = session.run_recipe(recipe);
+            if read.contains("agent-error") {
+                differing.push(format!("{recipe} runs:\n{read}"));
+            }
+        }
+    }
+    assert!(differing.is_empty(), "{}", differing.join("\n\n"));
+}
+
+/// A message for each difference of `tail`, a command with `--tail`: its
+/// output from that of `messages`, the address of the messages the tail
+/// covers, apart from `messages-in-window=`; and that count from the count
+/// without `--tail`, since it counts the window's messages before the tail.
+fn tail_differences(session: &ClaudeSession, tail: &str, messages: &str) -> Vec<String> {
+    let (output, expected) = (session.run(tail), session.run(messages));
+    let untailed = without_tail(tail);
+    let untailed_output = session.run(&untailed);
+    let mut differing = Vec::new();
+    if without_window_counts(&output) != without_window_counts(&expected)
+        || output.contains("agent-error")
+    {
+        differing.push(format!(
+            "{tail} prints what {messages} prints, apart from messages-in-window=:\n\
+             {output}\n{expected}"
+        ));
+    }
+    if window_counts(&output) != window_counts(&untailed_output) {
+        differing.push(format!(
+            "{tail} counts messages-in-window= as {untailed} counts it:\n\
+             {output}\n{untailed_output}"
+        ));
+    }
+    differing
+}
+
+/// `command` without its `--tail` and the count after it.
+fn without_tail(command: &str) -> String {
+    let mut words = command.split(' ');
+    let mut kept = Vec::new();
+    while let Some(word) = words.next() {
+        if word == "--tail" {
+            words.next();
+        } else {
+            kept.push(word);
+        }
+    }
+    kept.join(" ")
+}
+
+/// The `messages-in-window=` and `subagent-messages-in-window=` atoms of
+/// `output`'s header.
+fn window_counts(output: &str) -> Vec<&str> {
+    let header = output.lines().next().unwrap_or_default();
+    header
+        .split(' ')
+        .filter(|atom| is_window_count(atom))
+        .collect()
+}
+
+/// `output` without the atoms [`window_counts`] reads.
+fn without_window_counts(output: &str) -> String {
+    let (header, records) = output.split_once('\n').unwrap_or((output, ""));
+    let header = header
+        .split(' ')
+        .filter(|atom| !is_window_count(atom))
+        .collect::<Vec<_>>()
+        .join(" ");
+    format!("{header}\n{records}")
+}
+
+fn is_window_count(atom: &str) -> bool {
+    atom.starts_with("messages-in-window=") || atom.starts_with("subagent-messages-in-window=")
+}
+
+/// `--anchor` beside `--tail` prints what the anchor's address after the
+/// ref prints with it, on every command.
+#[test]
+fn anchor_flag_beside_tail_prints_what_anchor_address_prints() {
+    let session = ClaudeSession::new();
+    let differing = differing_outputs(
+        &session,
+        &[
+            (
+                "read REF --anchor ma_cb848a543e3d8e2d --tail 1",
+                "read REF:ma_cb848a543e3d8e2d --tail 1",
+            ),
+            (
+                "outline REF --anchor ma_cb848a543e3d8e2d --tail 1",
+                "outline REF:ma_cb848a543e3d8e2d --tail 1",
+            ),
+            (
+                "within REF --anchor ma_cb848a543e3d8e2d plugin --mode lexical --tail 1",
+                "within REF:ma_cb848a543e3d8e2d plugin --mode lexical --tail 1",
+            ),
+        ],
+    );
+    assert!(differing.is_empty(), "{}", differing.join("\n\n"));
+}
+
+/// The tail of a sub-agent counts its messages, and covers the messages
+/// after the first it counts: its report.
+#[test]
+fn tail_of_sub_agent_covers_its_report() {
+    let session = ClaudeSession::new();
+    session.assert_prints(&[
+        (
+            "outline REF:s2 --tail 1",
+            "protocol agent-outline cut=none chars=20000 policy=text+subagents messages=49 \
+             subagents=3 subagent-messages=5 at=2026-09-01T06:00:00 to=2026-09-01T06:34:01 \
+             tz=-04:00 hidden-tools=1 hidden-tool-results=2 hidden-thinking=1\n\
+             CONVERSATION\n\
+             subagent s2 type=Explore launch=m6 span=s2:m1..m3 report=m7 : Check how the plugin starts\n\
+             day 2026-09-01\n\
+             s2:m1 06:00:12..06:00:15 chars=62 | SPLICED_SUBAGENT_SENTINEL: the plugin starts from \
+             plugin.json.\n",
+        ),
+        (
+            "within REF:s2 plugin --mode lexical --tail 1",
+            "protocol agent-within mode=lexical cut=none chars=6000 policy=per-hit hits=1 \
+             tz=-04:00\n\
+             query text=plugin hits=1\n\
+             CONVERSATION:s2\n\
+             title project=pr_21cafa6a9e25db55 uuid=5c0f1a2b-3d4e-4f60-8172-93a4b5c6d7e8 \
+             ref=REF : USER_TEXT_SENTINEL: check the plugin's files and how it starts ... \
+             ASSISTANT_TEXT_SENTINEL: listing the files first. ... Agent \"Background check\" \
+             finished\n\
+             hit project=pr_21cafa6a9e25db55 uuid=5c0f1a2b-3d4e-4f60-8172-93a4b5c6d7e8 ref=REF \
+             anchors=ma_d559b4719b288feb source=tool origin=said score=4.028571 hit=m7 \
+             at=2026-09-01T06:00:20 | The plugin starts from plugin.json.\n\
+             read ref=REF:m6..m8 hit=m7 tools=false tool-results=true thinking=false \
+             subagents=false\n",
+        ),
+    ]);
 }
 
 /// A message for each of `pairs` that differs, with both outputs. A pair

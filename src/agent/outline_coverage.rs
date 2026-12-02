@@ -114,7 +114,8 @@ fn every_agents_outline_header_counts_what_its_flags_hide_as_read_does() {
             let request = request_of(&resolved, &transcript, part);
             for options in [without_flags, with_tools, EVERY_PART] {
                 let outline =
-                    format_outline_with_warnings(&request, options, &[], written_at()).unwrap();
+                    format_outline_with_warnings(&request, None, options, &[], written_at())
+                        .unwrap();
                 let read =
                     format_read(std::slice::from_ref(&request), None, None, options).unwrap();
                 if hidden_atoms(&outline) != hidden_atoms(&read) {

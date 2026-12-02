@@ -68,6 +68,7 @@ fn bounded_reads_and_outlines_keep_global_links_handles_and_times_for_every_prov
                         assert_eq!(
                             format_outline_with_warnings(
                                 &request(&actual),
+                                None,
                                 options,
                                 &[],
                                 written_at
@@ -75,6 +76,7 @@ fn bounded_reads_and_outlines_keep_global_links_handles_and_times_for_every_prov
                             .unwrap(),
                             format_outline_with_warnings(
                                 &request(&expected),
+                                None,
                                 options,
                                 &[],
                                 written_at

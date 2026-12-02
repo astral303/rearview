@@ -340,6 +340,11 @@ pub struct AgentWithinArgs {
     /// Durable message anchor to search within one conversation
     #[arg(long, value_parser = non_empty_string)]
     pub anchor: Option<String>,
+    /// Search the last N of the ref's or range's own messages (a
+    /// sub-agent's for :sN), as `agent read --tail N` with every visibility
+    /// flag reads them
+    #[arg(long, value_name = "N", value_parser = non_zero_count)]
+    pub tail: Option<NonZeroUsize>,
     /// Maximum number of results
     #[arg(long, value_parser = non_zero_usize)]
     pub top: Option<usize>,
@@ -411,7 +416,6 @@ pub struct AgentReadArgs {
         value_name = "N",
         value_parser = non_zero_count,
         conflicts_with_all = [
-            "anchor",
             "hit",
             "lines",
             "match_texts",
@@ -469,6 +473,15 @@ pub struct AgentOutlineArgs {
     /// Durable message anchor to outline within one conversation
     #[arg(long, value_parser = non_empty_string)]
     pub anchor: Option<String>,
+    /// Outline the last N of the ref's or range's own messages (a
+    /// sub-agent's for :sN), as `agent read --tail N` reads them
+    #[arg(
+        long,
+        value_name = "N",
+        value_parser = non_zero_count,
+        conflicts_with_all = ["hit", "before_context", "after_context", "context"]
+    )]
+    pub tail: Option<NonZeroUsize>,
     /// Messages of the ref's thread before and after its messages that the
     /// outline covers; -B and -A set one side
     #[arg(short = 'C', long, value_name = "N")]
@@ -1768,8 +1781,7 @@ mod tests {
     }
 
     #[test]
-    fn agent_read_tail_accepts_nonzero_count_and_conflicts_with_anchor_hit_lines_match_and_context()
-    {
+    fn agent_read_tail_accepts_nonzero_count_and_conflicts_with_hit_lines_match_and_context() {
         let parse_read = |extra: &[&str]| {
             Args::try_parse_from(
                 ["rearview", "agent", "read", "ch_abc123"]
@@ -1785,18 +1797,62 @@ mod tests {
         }
         assert!(parse_read(&["--tail", "0"]).is_err());
         for other in [
-            &["--anchor", "ma_1234"][..],
-            &["--hit", "m2"],
+            &["--hit", "m2"][..],
             &["--lines", "1..2"],
             &["--match", "needle"],
             &["-B", "1"],
             &["-A", "1"],
             &["-C", "1"],
         ] {
-            let error = parse_read(&[&["--tail", "5"][..], other].concat()).expect_err(
-                "--tail conflicts with --anchor, --hit, --lines, --match, -B, -A and -C",
-            );
+            let error = parse_read(&[&["--tail", "5"][..], other].concat())
+                .expect_err("--tail conflicts with --hit, --lines, --match, -B, -A and -C");
             assert!(error.to_string().contains("cannot be used with"), "{error}");
+        }
+    }
+
+    /// `outline` and `within` reject `--tail` beside the flags `read`
+    /// rejects it beside, of those they accept. `within`'s `-B`, `-A` and
+    /// `-C` set the context of each hit's recipe, not the messages searched.
+    /// `--anchor` names an address, and combines with `--tail` on each.
+    #[test]
+    fn outline_and_within_tail_conflict_with_flags_read_tail_conflicts_with() {
+        let parse = |command: &[&str], extra: &[&str]| {
+            Args::try_parse_from(
+                [&["rearview", "agent"][..], command, &["--tail", "5"], extra].concat(),
+            )
+        };
+        let outline = ["outline", "ch_abc123"];
+        let within = ["within", "ch_abc123", "cache"];
+        match agent_command(parse(&outline, &[]).unwrap()) {
+            AgentCommand::Outline(outline) => {
+                assert_eq!(outline.tail.map(NonZeroUsize::get), Some(5))
+            }
+            other => panic!("unexpected command: {other:?}"),
+        }
+        match agent_command(parse(&within, &["-C", "2"]).unwrap()) {
+            AgentCommand::Within(within) => {
+                assert_eq!(within.tail.map(NonZeroUsize::get), Some(5))
+            }
+            other => panic!("unexpected command: {other:?}"),
+        }
+        for command in [&["read", "ch_abc123"][..], &outline, &within] {
+            assert!(
+                parse(command, &["--anchor", "ma_1234"]).is_ok(),
+                "{command:?} --tail 5 --anchor ma_1234 parses"
+            );
+        }
+        let conflicting = [
+            (&outline[..], &["--hit", "m2"][..]),
+            (&outline, &["-B", "1"]),
+            (&outline, &["-A", "1"]),
+            (&outline, &["-C", "1"]),
+        ];
+        for (command, extra) in conflicting {
+            let error = parse(command, extra).expect_err("--tail conflicts with the flag");
+            assert!(
+                error.to_string().contains("cannot be used with"),
+                "{command:?} --tail 5 {extra:?} fails as read's conflict fails: {error}"
+            );
         }
     }
 

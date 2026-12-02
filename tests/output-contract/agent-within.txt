@@ -29,6 +29,11 @@ protocol agent-within mode=lexical cut=tail chars=400 full=7465 policy=per-hit h
 query text=the hits=20
 conversation project=pr_21cafa6a9e25db55 uuid=5c0f1a2b-3d4e-4f60-8172-93a4b5c6d7e8 ref=ch_581699c40efc
 continue within ref=ch_581699c40efc action=narrow-query-or-increase-budget
+$ rearview agent within ch_581699c40efc the --tail 3
+--- stdout
+protocol agent-within mode=lexical cut=none chars=6000 policy=per-hit hits=0 tz=-04:00
+query text=the hits=0
+conversation project=pr_21cafa6a9e25db55 uuid=5c0f1a2b-3d4e-4f60-8172-93a4b5c6d7e8 ref=ch_581699c40efc
 $ rearview agent within ch_581699c40efc:m2..m5 answer
 --- stdout
 protocol agent-within mode=lexical cut=none chars=6000 policy=per-hit hits=0 tz=-04:00
@@ -104,6 +109,17 @@ $ rearview agent within ch_0b26e45343df the --budget 400
 protocol agent-within mode=lexical cut=tail chars=400 full=4700 policy=per-hit hits=12 tz=-04:00 warnings=1 warning-records=1 over-budget-lines=26
 query text=the hits=12
 continue within ref=ch_0b26e45343df action=narrow-query-or-increase-budget
+protocol agent-warning kind=malformed-transcript ref=ch_0b26e45343df detail=skipped%201%20malformed%20JSONL%20record%28s%29%20at%20lines%2014
+$ rearview agent within ch_0b26e45343df the --tail 3
+--- stdout
+protocol agent-within mode=lexical cut=none chars=6000 policy=per-hit hits=2 tz=-04:00 warnings=1 warning-records=1
+query text=the hits=2
+conversation project=pr_d1f3a41d6218050d uuid=session_0f000000-0000-4000-8000-000000000001 ref=ch_0b26e45343df
+title project=pr_d1f3a41d6218050d uuid=session_0f000000-0000-4000-8000-000000000001 ref=ch_0b26e45343df : kimi title
+hit project=pr_d1f3a41d6218050d uuid=session_0f000000-0000-4000-8000-000000000001 ref=ch_0b26e45343df anchors=ma_92e751967a318dc9 source=tool origin=wrote score=4.011905 hit=m30 at=2026-08-06T06:03:21 | Write: RELEASE.md · WRITTEN_CONTENT_SENTINEL: the dated release steps
+read ref=ch_0b26e45343df:m29..m31 hit=m30 tools=true tool-results=false thinking=false subagents=false
+hit project=pr_d1f3a41d6218050d uuid=session_0f000000-0000-4000-8000-000000000001 ref=ch_0b26e45343df anchors=ma_e6e99891fa6fb640 source=lexical origin=said score=4.043478 hit=m29 at=2026-08-06T06:03:20 | Write the release notes
+read ref=ch_0b26e45343df:m28..m30 hit=m29 tools=false tool-results=false thinking=false subagents=false
 protocol agent-warning kind=malformed-transcript ref=ch_0b26e45343df detail=skipped%201%20malformed%20JSONL%20record%28s%29%20at%20lines%2014
 $ rearview agent within ch_0b26e45343df:m2..m6 answer
 --- stdout
@@ -211,6 +227,12 @@ protocol agent-within mode=lexical cut=tail chars=400 full=6479 policy=per-hit h
 query text=the hits=17
 continue within ref=ch_74aec3f6df49 action=narrow-query-or-increase-budget
 protocol agent-warning kind=malformed-transcript ref=ch_74aec3f6df49 detail=skipped%201%20malformed%20JSONL%20record%28s%29%20at%20lines%2017
+$ rearview agent within ch_74aec3f6df49 the --tail 3
+--- stdout
+protocol agent-within mode=lexical cut=none chars=6000 policy=per-hit hits=0 tz=-04:00 warnings=1 warning-records=1
+query text=the hits=0
+conversation project=pr_8e04fd81f1edba6b uuid=019f0000-0000-7000-8000-00000000000a ref=ch_74aec3f6df49
+protocol agent-warning kind=malformed-transcript ref=ch_74aec3f6df49 detail=skipped%201%20malformed%20JSONL%20record%28s%29%20at%20lines%2017
 $ rearview agent within ch_74aec3f6df49:m2..m5 answer
 --- stdout
 protocol agent-within mode=lexical cut=none chars=6000 policy=per-hit hits=1 tz=-04:00 warnings=1 warning-records=1
@@ -298,6 +320,16 @@ protocol agent-within mode=lexical cut=tail chars=400 full=4573 policy=per-hit h
 query text=the hits=13
 conversation project=pr_ff736763805b1bd0 uuid=omp_session_custom_id ref=ch_974c3840e189
 continue within ref=ch_974c3840e189 action=narrow-query-or-increase-budget
+$ rearview agent within ch_974c3840e189 the --tail 3
+--- stdout
+protocol agent-within mode=lexical cut=none chars=6000 policy=per-hit hits=2 tz=-05:00
+query text=the hits=2
+conversation project=pr_ff736763805b1bd0 uuid=omp_session_custom_id ref=ch_974c3840e189
+title project=pr_ff736763805b1bd0 uuid=omp_session_custom_id ref=ch_974c3840e189 : Updated OMP title
+hit project=pr_ff736763805b1bd0 uuid=omp_session_custom_id ref=ch_974c3840e189 anchors=ma_c33b13010ef98996 source=tool origin=wrote score=4.011905 hit=m25 at=2026-01-01T22:04:34 | write: RELEASE.md · WRITTEN_CONTENT_SENTINEL: the dated release steps
+read ref=ch_974c3840e189:m24..m26 hit=m25 tools=true tool-results=false thinking=false subagents=false
+hit project=pr_ff736763805b1bd0 uuid=omp_session_custom_id ref=ch_974c3840e189 anchors=ma_72d7184de5d87167 source=lexical origin=said score=4.043478 hit=m24 at=2026-01-01T22:04:33 | Write the release notes
+read ref=ch_974c3840e189:m23..m25 hit=m24 tools=false tool-results=false thinking=false subagents=false
 $ rearview agent within ch_974c3840e189:m2..m5 answer
 --- stdout
 protocol agent-within mode=lexical cut=none chars=6000 policy=per-hit hits=3 tz=-05:00
@@ -363,6 +395,16 @@ protocol agent-within mode=lexical cut=tail chars=400 full=4220 policy=per-hit h
 query text=the hits=12
 conversation project=pr_bee3e188a306f039 uuid=ses_standard ref=ch_efbbec792ccc
 continue within ref=ch_efbbec792ccc action=narrow-query-or-increase-budget
+$ rearview agent within ch_efbbec792ccc the --tail 3
+--- stdout
+protocol agent-within mode=lexical cut=none chars=6000 policy=per-hit hits=2 tz=-04:00
+query text=the hits=2
+conversation project=pr_bee3e188a306f039 uuid=ses_standard ref=ch_efbbec792ccc
+title project=pr_bee3e188a306f039 uuid=ses_standard ref=ch_efbbec792ccc : fixture generated title
+hit project=pr_bee3e188a306f039 uuid=ses_standard ref=ch_efbbec792ccc anchors=ma_4c9aa37924dfb042 source=tool origin=wrote score=4.009434 hit=m22 at=2025-08-12T08:05:00 | write: /tmp/opencode-project/RELEASE.md · WRITTEN_CONTENT_SENTINEL: the dated release steps
+read ref=ch_efbbec792ccc:m21..m23 hit=m22 tools=true tool-results=false thinking=false subagents=false
+hit project=pr_bee3e188a306f039 uuid=ses_standard ref=ch_efbbec792ccc anchors=ma_381d5062812bf3ef source=lexical origin=said score=4.038462 hit=m21 at=2025-08-12T08:06:30 | Writing the release notes.
+read ref=ch_efbbec792ccc:m20..m22 hit=m21 tools=false tool-results=false thinking=false subagents=false
 $ rearview agent within ch_efbbec792ccc:m2..m5 answer
 --- stdout
 protocol agent-within mode=lexical cut=none chars=6000 policy=per-hit hits=1 tz=-04:00
@@ -431,6 +473,16 @@ protocol agent-within mode=lexical cut=tail chars=400 full=3031 policy=per-hit h
 query text=the hits=8
 conversation project=pr_a9bea395f21dc494 uuid=01912345-6789-7abc-8def-0123456789ab ref=ch_f04d3718e406
 continue within ref=ch_f04d3718e406 action=narrow-query-or-increase-budget
+$ rearview agent within ch_f04d3718e406 the --tail 3
+--- stdout
+protocol agent-within mode=lexical cut=none chars=6000 policy=per-hit hits=2 tz=-05:00
+query text=the hits=2
+conversation project=pr_a9bea395f21dc494 uuid=01912345-6789-7abc-8def-0123456789ab ref=ch_f04d3718e406
+title project=pr_a9bea395f21dc494 uuid=01912345-6789-7abc-8def-0123456789ab ref=ch_f04d3718e406 : Final Pi title
+hit project=pr_a9bea395f21dc494 uuid=01912345-6789-7abc-8def-0123456789ab ref=ch_f04d3718e406 anchors=ma_14eaf91a1036f010 source=tool origin=wrote score=4.011905 hit=m20 at=2024-02-29T19:21:01 | write: RELEASE.md · WRITTEN_CONTENT_SENTINEL: the dated release steps
+read ref=ch_f04d3718e406:m19..m21 hit=m20 tools=true tool-results=false thinking=false subagents=false
+hit project=pr_a9bea395f21dc494 uuid=01912345-6789-7abc-8def-0123456789ab ref=ch_f04d3718e406 anchors=ma_7480f6ac2bc5b4f2 source=lexical origin=said score=4.033333 hit=m22 at=2024-02-29T19:21:03 | The release notes are written.
+read ref=ch_f04d3718e406:m21..m22 hit=m22 tools=false tool-results=false thinking=false subagents=false
 $ rearview agent within ch_f04d3718e406:m2..m5 answer
 --- stdout
 protocol agent-within mode=lexical cut=none chars=6000 policy=per-hit hits=1 tz=-05:00
@@ -505,6 +557,18 @@ protocol agent-within mode=lexical cut=tail chars=400 full=4181 policy=per-hit h
 query text=the hits=11
 conversation project=pr_189d5258b8d193e6 uuid=019a0000-0000-7000-8000-000000000001 ref=ch_982349c13ee4
 continue within ref=ch_982349c13ee4 action=narrow-query-or-increase-budget
+$ rearview agent within ch_982349c13ee4 the --tail 3
+--- stdout
+protocol agent-within mode=lexical cut=none chars=6000 policy=per-hit hits=3 tz=-05:00
+query text=the hits=3
+conversation project=pr_189d5258b8d193e6 uuid=019a0000-0000-7000-8000-000000000001 ref=ch_982349c13ee4
+title project=pr_189d5258b8d193e6 uuid=019a0000-0000-7000-8000-000000000001 ref=ch_982349c13ee4 : summary text
+hit project=pr_189d5258b8d193e6 uuid=019a0000-0000-7000-8000-000000000001 ref=ch_982349c13ee4 anchors=ma_18d92834634e08ef source=tool origin=wrote score=4.009804 hit=m22 at=1969-12-31T19:00:02 | write: /tmp/grok-project/RELEASE.md · WRITTEN_CONTENT_SENTINEL: the dated release steps
+read ref=ch_982349c13ee4:m21..m23 hit=m22 tools=true tool-results=false thinking=false subagents=false
+hit project=pr_189d5258b8d193e6 uuid=019a0000-0000-7000-8000-000000000001 ref=ch_982349c13ee4 anchors=ma_7aafa2b78e7aa984 source=lexical origin=said score=4.043478 hit=m21 at=1969-12-31T19:00:02 | Write the release notes
+read ref=ch_982349c13ee4:m20..m22 hit=m21 tools=false tool-results=false thinking=false subagents=false
+hit project=pr_189d5258b8d193e6 uuid=019a0000-0000-7000-8000-000000000001 ref=ch_982349c13ee4 anchors=ma_a4d2ddbe0fe80937 source=tool origin=output score=4.018182 hit=m23 at=1969-12-31T19:00:02 | write: /tmp/grok-project/RELEASE.md · The file /tmp/grok-project/RELEASE.md has been created.
+read ref=ch_982349c13ee4:m22..m23 hit=m23 tools=false tool-results=true thinking=false subagents=false
 $ rearview agent within ch_982349c13ee4:m2..m6 answer
 --- stdout
 protocol agent-within mode=lexical cut=none chars=6000 policy=per-hit hits=1 tz=-05:00
