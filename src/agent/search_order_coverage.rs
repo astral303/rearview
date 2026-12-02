@@ -203,7 +203,8 @@ impl AuthorAndReaders {
         };
         let fused = run_global_hybrid_search(
             &request,
-            lexical.output,
+            lexical.output.hits,
+            lexical.output.coverage,
             &lexical.session_order,
             &lexical.groups_without_hits,
             &without_semantic_hits,

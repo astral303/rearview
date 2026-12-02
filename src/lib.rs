@@ -2822,9 +2822,11 @@ mod agent_command_tests {
             &inputs,
             &ranked,
         ));
+        let lexical = lexical_search(SearchMode::Lexical);
         let hybrid_search = with_addresses(agent::search::run_global_hybrid_search(
             &search_request(SearchMode::Hybrid),
-            lexical_search(SearchMode::Lexical),
+            lexical.hits,
+            lexical.coverage,
             &[resolved.reference.canonical()],
             &[],
             &ranked,

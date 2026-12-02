@@ -1319,13 +1319,15 @@ pub fn run_global_semantic_search(
     }
 }
 
-/// Fuses the hits of `lexical`, whose listed sessions rank in
-/// `lexical_order`, with the semantic hits of `inputs`. A session of
-/// `lexical_groups_without_hits` takes the lexical rank of the next session
-/// with a lexical hit; without a semantic hit, it is listed without hits.
+/// Fuses `lexical_hits`, whose listed sessions rank in `lexical_order`, with
+/// the semantic hits of `inputs`. A session of `lexical_groups_without_hits`
+/// takes the lexical rank of the next session with a lexical hit; without a
+/// semantic hit, it is listed without hits. The output reports
+/// `lexical_coverage`, the lexical half's.
 pub fn run_global_hybrid_search(
     request: &AgentSearchRequest,
-    lexical: AgentSearchOutput,
+    lexical_hits: Vec<AgentOutputHit>,
+    lexical_coverage: Option<SessionCoverage>,
     lexical_order: &[String],
     lexical_groups_without_hits: &[AgentConversationGroup],
     semantic: &RankedHits,
@@ -1344,9 +1346,9 @@ pub fn run_global_hybrid_search(
     sort_output_hits(&mut semantic_hits);
     deduplicate_hits_by_identity(&mut semantic_hits);
     let ranks_without_hits =
-        lexical_ranks_without_hits(lexical_groups_without_hits, lexical_order, &lexical.hits);
+        lexical_ranks_without_hits(lexical_groups_without_hits, lexical_order, &lexical_hits);
     let hits = hybrid_hits_with_orders(
-        lexical.hits,
+        lexical_hits,
         lexical_order,
         &ranks_without_hits,
         semantic_hits,
@@ -1383,7 +1385,7 @@ pub fn run_global_hybrid_search(
         groups,
         flat: request.flat,
         budget: request.budget,
-        coverage: lexical.coverage,
+        coverage: lexical_coverage,
     }
 }
 
@@ -1667,17 +1669,14 @@ enum GroupOrder<'a> {
 /// and `groups_without_hits` in `order`. A flat output leaves out
 /// `groups_without_hits`.
 fn finalize_global_hits(
-    mut hits: Vec<AgentOutputHit>,
+    hits: Vec<AgentOutputHit>,
     groups_without_hits: Vec<AgentConversationGroup>,
     request: &AgentSearchRequest,
     order: GroupOrder<'_>,
     hit_order: HitOrder,
 ) -> (Vec<AgentOutputHit>, Vec<AgentConversationGroup>) {
     if request.flat {
-        sort_output_hits(&mut hits);
-        deduplicate_hits_by_identity(&mut hits);
-        hits.truncate(request.top);
-        return (hits, Vec::new());
+        return (best_hits(hits, request.top), Vec::new());
     }
 
     let groups = build_conversation_groups(
@@ -1693,6 +1692,15 @@ fn finalize_global_hits(
     );
     let output_hits = flatten_groups(&groups, request.top);
     (output_hits, groups)
+}
+
+/// The `top` best of `hits`, a duplicate merged into the hit it repeats: a
+/// flat output's hits.
+fn best_hits(mut hits: Vec<AgentOutputHit>, top: usize) -> Vec<AgentOutputHit> {
+    sort_output_hits(&mut hits);
+    deduplicate_hits_by_identity(&mut hits);
+    hits.truncate(top);
+    hits
 }
 
 fn deduplicate_hits_by_identity(hits: &mut Vec<AgentOutputHit>) {
@@ -2566,7 +2574,8 @@ pub(crate) mod tests {
                         );
                         run_global_hybrid_search(
                             &global,
-                            lexical,
+                            lexical.hits,
+                            lexical.coverage,
                             &[resolved.reference.canonical()],
                             &[],
                             &ranked,
@@ -4170,7 +4179,8 @@ pub(crate) mod tests {
             assert_eq!(
                 format_agent_output(&run_global_hybrid_search(
                     &request,
-                    lexical(&inputs),
+                    lexical(&inputs).hits,
+                    None,
                     &lexical_order,
                     &[],
                     &top,
@@ -4178,7 +4188,8 @@ pub(crate) mod tests {
                 )),
                 format_agent_output(&run_global_hybrid_search(
                     &request,
-                    lexical(&inputs),
+                    lexical(&inputs).hits,
+                    None,
                     &lexical_order,
                     &[],
                     &every_chunk,
@@ -4790,7 +4801,8 @@ pub(crate) mod tests {
         );
         run_global_hybrid_search(
             &request,
-            lexical.output,
+            lexical.output.hits,
+            lexical.output.coverage,
             &lexical.session_order,
             &lexical.groups_without_hits,
             &ranked_hits(Vec::new()),
@@ -4861,7 +4873,8 @@ pub(crate) mod tests {
 
         let output = run_global_hybrid_search(
             &request,
-            lexical.output,
+            lexical.output.hits,
+            lexical.output.coverage,
             &lexical.session_order,
             &lexical.groups_without_hits,
             &semantic,
@@ -4978,7 +4991,8 @@ pub(crate) mod tests {
 
         let output = run_global_hybrid_search(
             &request,
-            lexical,
+            lexical.hits,
+            lexical.coverage,
             &lexical_order,
             &[],
             &ranked_hits(Vec::new()),
@@ -5193,22 +5207,12 @@ pub(crate) mod tests {
             MessageRange::single(1),
             MessageRange::single(1),
         );
-        let lexical = AgentSearchOutput {
-            protocol: AgentProtocolKind::Search,
-            target: None,
-            query: "concept".to_string(),
-            mode: SearchMode::Lexical,
-            hits: vec![lexical_hit],
-            groups: Vec::new(),
-            flat: true,
-            budget: None,
-            coverage: None,
-        };
         let request = global_request("concept", SearchMode::Hybrid, 2, false);
 
         let output = run_global_hybrid_search(
             &request,
-            lexical,
+            vec![lexical_hit],
+            None,
             &[inputs[0].resolved.reference.canonical()],
             &[],
             &ranked_hits(vec![semantic_hit(

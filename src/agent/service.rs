@@ -2040,7 +2040,8 @@ impl AgentService {
                             |semantic, inputs| {
                                 agent::search::run_global_hybrid_search(
                                     &request,
-                                    lexical.output.clone(),
+                                    lexical.output.hits.clone(),
+                                    lexical.output.coverage,
                                     &lexical.session_order,
                                     &lexical.groups_without_hits,
                                     semantic,
