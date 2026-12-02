@@ -29,6 +29,11 @@ doctest = false
 name = "rearview"
 test = false
 
+# Cargo doesn't report an unused dev-dependency, or an unused dependency that
+# another dependency also uses.
+[lints.cargo]
+unused_dependencies = "deny"
+
 [profile.release]
 strip = true
 

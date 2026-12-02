@@ -73,6 +73,10 @@ Dependency policy:
   between the two versions.
 - Do not trust semantic versioning. A patch or minor update gets the same
   review as a major one.
+- Remove a dependency with the last code that uses it. `mise run check`
+  fails on an unused dependency (`unused_dependencies` in `Cargo.toml`),
+  except a dev-dependency or a dependency that another dependency also
+  uses: Cargo doesn't report those.
 
 ## Design principles
 
