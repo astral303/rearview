@@ -381,7 +381,7 @@ conversation project=pr_21cafa6a9e25db55 uuid=5c0f1a2b-3d4e-4f60-8172-93a4b5c6d7
 day 2026-09-01
 m5..m6 hidden 06:00:07..06:00:08 launches=s2 tools=1 tool-results=1 calls=m4.1
 read ref=ch_581699c40efc:m5..m6 tools=true tool-results=true thinking=false subagents=false
-continue read refs=ch_581699c40efc:m1..m4;ch_581699c40efc:s2:m1..m3;ch_581699c40efc:m7..m8 tools=true tool-results=true thinking=false subagents=true
+continue read refs=ch_581699c40efc:m1..m4,ch_581699c40efc:s2:m1..m3,ch_581699c40efc:m7..m8 tools=true tool-results=true thinking=false subagents=true
 $ rearview agent read ch_581699c40efc --budget 900
 --- stdout
 protocol agent-read cut=tail chars=900 full=2602 policy=text over-budget=s2:m1..m3,m7..m49 tz=-04:00 hidden-tools=3 hidden-tool-results=2 hidden-thinking=1 hidden-subagent-messages=1
@@ -395,8 +395,8 @@ m2 06:00:02 hidden-tools=Bash hidden-thinking=1
 m3..m4 hidden 06:00:03..06:00:04 launches=s1 tools=1 tool-results=1 calls=m2.1
 s1:m1 hidden 06:00:06 subagent-messages=1
 m5..m6 hidden 06:00:07..06:00:08 launches=s2 tools=1 tool-results=1 calls=m4.1
-continue read refs=ch_581699c40efc:s2:m1..m3;ch_581699c40efc:m7..m49 tools=true tool-results=true thinking=false subagents=true
-$ rearview agent read ch_581699c40efc:s2:m1..m3 ch_581699c40efc:m7..m49 --tools --tool-results --subagents
+continue read refs=ch_581699c40efc:s2:m1..m3,ch_581699c40efc:m7..m49 tools=true tool-results=true thinking=false subagents=true
+$ rearview agent read ch_581699c40efc:s2:m1..m3,ch_581699c40efc:m7..m49 --tools --tool-results --subagents
 --- stdout
 protocol agent-read cut=none chars=20000 policy=text+tools+tool-results+subagents over-budget=none tz=-04:00 hidden-thinking=1
 conversation project=pr_21cafa6a9e25db55 uuid=5c0f1a2b-3d4e-4f60-8172-93a4b5c6d7e8 ref=ch_581699c40efc
@@ -769,7 +769,7 @@ protocol agent-warning kind=malformed-transcript ref=ch_0b26e45343df detail=skip
 $ rearview agent read ch_0b26e45343df --match the -C 0 --budget 800
 --- stdout
 protocol agent-read cut=tail chars=800 full=1402 policy=text over-budget=s1:m2..m3,m2..m31 matched-messages=6 hidden-matched-messages=6 tz=-04:00 hidden-tools=5 hidden-tool-results=6 hidden-thinking=1 hidden-subagent-messages=2 warnings=1 warning-records=1
-continue read refs=ch_0b26e45343df:s1:m2..m3;ch_0b26e45343df:m2..m31 match=the context=0 tools=true tool-results=true thinking=true subagents=true
+continue read refs=ch_0b26e45343df:s1:m2..m3,ch_0b26e45343df:m2..m31 match=the context=0 tools=true tool-results=true thinking=true subagents=true
 protocol agent-warning kind=malformed-transcript ref=ch_0b26e45343df detail=skipped%201%20malformed%20JSONL%20record%28s%29%20at%20lines%2014
 $ rearview agent read ch_0b26e45343df --match zzqqxx
 --- stdout
@@ -889,7 +889,7 @@ m2 hidden 06:00:03 thinking=1
 m3 06:00:04
 | kimi answer searchable
 m4..m5 hidden 06:00:05..06:00:06 tools=1 tool-results=1
-continue read refs=ch_0b26e45343df:m1;ch_0b26e45343df:m6..m8 tools=false tool-results=false thinking=true subagents=true
+continue read refs=ch_0b26e45343df:m1,ch_0b26e45343df:m6..m8 tools=false tool-results=false thinking=true subagents=true
 protocol agent-warning kind=malformed-transcript ref=ch_0b26e45343df detail=skipped%201%20malformed%20JSONL%20record%28s%29%20at%20lines%2014
 $ rearview agent read ch_0b26e45343df --budget 900
 --- stdout
@@ -1305,7 +1305,7 @@ protocol agent-warning kind=malformed-transcript ref=ch_74aec3f6df49 detail=skip
 $ rearview agent read ch_74aec3f6df49 --match the -C 0 --budget 800
 --- stdout
 protocol agent-read cut=tail chars=800 full=1814 policy=text over-budget=s2:m2..m3,m9..m34,m36..m70 matched-messages=8 hidden-matched-messages=10 tz=-04:00 hidden-tools=24 hidden-tool-results=24 hidden-thinking=1 hidden-subagent-messages=3 warnings=1 warning-records=1
-continue read refs=ch_74aec3f6df49:s2:m2..m3;ch_74aec3f6df49:m9..m34;ch_74aec3f6df49:m36..m70 match=the context=0 tools=true tool-results=true thinking=true subagents=true
+continue read refs=ch_74aec3f6df49:s2:m2..m3,ch_74aec3f6df49:m9..m34,ch_74aec3f6df49:m36..m70 match=the context=0 tools=true tool-results=true thinking=true subagents=true
 protocol agent-warning kind=malformed-transcript ref=ch_74aec3f6df49 detail=skipped%201%20malformed%20JSONL%20record%28s%29%20at%20lines%2017
 $ rearview agent read ch_74aec3f6df49 --match zzqqxx
 --- stdout
@@ -1449,7 +1449,7 @@ m2 hidden 06:00:04 thinking=1
 m3 06:00:05
 | codex answer searchable
 m4..m8 hidden 06:00:07..06:00:11 tools=3 tool-results=2
-continue read refs=ch_74aec3f6df49:m1;ch_74aec3f6df49:s2:m1..m3 tools=true tool-results=false thinking=true subagents=true
+continue read refs=ch_74aec3f6df49:m1,ch_74aec3f6df49:s2:m1..m3 tools=true tool-results=false thinking=true subagents=true
 protocol agent-warning kind=malformed-transcript ref=ch_74aec3f6df49 detail=skipped%201%20malformed%20JSONL%20record%28s%29%20at%20lines%2017
 $ rearview agent read ch_74aec3f6df49 --budget 900
 --- stdout
@@ -1464,9 +1464,9 @@ m2 hidden 06:00:04 thinking=1
 m3 06:00:05
 | codex answer searchable
 m4..m8 hidden 06:00:07..06:00:11 tools=3 tool-results=2
-continue read refs=ch_74aec3f6df49:s2:m1..m3;ch_74aec3f6df49:m9..m70 tools=true tool-results=true thinking=true subagents=true
+continue read refs=ch_74aec3f6df49:s2:m1..m3,ch_74aec3f6df49:m9..m70 tools=true tool-results=true thinking=true subagents=true
 protocol agent-warning kind=malformed-transcript ref=ch_74aec3f6df49 detail=skipped%201%20malformed%20JSONL%20record%28s%29%20at%20lines%2017
-$ rearview agent read ch_74aec3f6df49:s2:m1..m3 ch_74aec3f6df49:m9..m70 --tools --tool-results --thinking --subagents
+$ rearview agent read ch_74aec3f6df49:s2:m1..m3,ch_74aec3f6df49:m9..m70 --tools --tool-results --thinking --subagents
 --- stdout
 protocol agent-read cut=none chars=20000 policy=text+tools+tool-results+thinking+subagents over-budget=none tz=-04:00 warnings=1 warning-records=1
 conversation project=pr_8e04fd81f1edba6b uuid=019f0000-0000-7000-8000-00000000000a ref=ch_74aec3f6df49

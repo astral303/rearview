@@ -568,7 +568,7 @@ impl AgentTranscript {
     }
 }
 
-const ANCHOR_PREFIX: &str = "ma_";
+pub(crate) const ANCHOR_PREFIX: &str = "ma_";
 const ANCHOR_DIGEST_HEX_DIGITS: usize = 16;
 
 fn message_anchor(resolved: &ResolvedConversation, message: &AgentMessage) -> String {
@@ -615,7 +615,7 @@ fn normalized_anchor_text(text: &str) -> String {
         .join(" ")
 }
 
-fn validate_anchor(anchor: &str) -> Result<()> {
+pub(crate) fn validate_anchor(anchor: &str) -> Result<()> {
     let valid = anchor.strip_prefix(ANCHOR_PREFIX).is_some_and(|digest| {
         digest.len() == ANCHOR_DIGEST_HEX_DIGITS && digest.chars().all(|c| c.is_ascii_hexdigit())
     });

@@ -229,11 +229,17 @@ impl<'e> RecordWriter<'e> {
         }
     }
 
-    /// Write a call's record and `lines`, `copy` of the call, below it. A
-    /// call not truncated prints `same=` in place of its lines when it
-    /// repeats a call above it showing at least as much and the atom is the
-    /// shorter.
-    pub fn write_call_record(&mut self, record: &CallRecord<'e>, lines: &[&str], copy: CallCopy) {
+    /// Write a call's record, ending with `trailing_atoms`, and `lines`,
+    /// `copy` of the call, below it. A call not truncated prints `same=` in
+    /// place of its lines when it repeats a call above it showing at least
+    /// as much and the atom is the shorter.
+    pub fn write_call_record(
+        &mut self,
+        record: &CallRecord<'e>,
+        lines: &[&str],
+        copy: CallCopy,
+        trailing_atoms: &str,
+    ) {
         let time = self.write_day_record(record.time);
         let addresses = self.addresses();
         let first_copy = match self.shown_mut() {
@@ -246,17 +252,9 @@ impl<'e> RecordWriter<'e> {
         let same = first_copy
             .map(|first| format!(" same={}", addresses.call(first)))
             .filter(|same| is_shorter_than_content(same, lines));
-        let results = record
-            .results
-            .iter()
-            .map(|&ordinal| addresses.message(ordinal))
-            .collect::<Vec<_>>();
         self.output.push_str(&format!(
-            "{}{time}{}{}{}{}\n",
-            addresses.call(record.address),
-            handle_atom("launches", record.launches),
-            handle_atom("target", record.target),
-            list_atom("result", &results),
+            "{}{}{trailing_atoms}\n",
+            call_record_start(record, addresses, &time),
             same.as_deref().unwrap_or_default()
         ));
         if same.is_none() {
@@ -264,20 +262,20 @@ impl<'e> RecordWriter<'e> {
         }
     }
 
-    /// Write the record of a result in its call's own message and `lines`
-    /// below it, without `call=`: its address names its call. It carries
-    /// `tool=` when the output does not print the call's record above it.
-    pub fn write_call_result_record(&mut self, record: &CallResultRecord<'_>, lines: &[&str]) {
+    /// Write the record of a result in its call's own message, ending with
+    /// `trailing_atoms`, and `lines` below it. It carries `tool=` when the
+    /// output does not print the call's record above it.
+    pub fn write_call_result_record(
+        &mut self,
+        record: &CallResultRecord<'_>,
+        lines: &[&str],
+        trailing_atoms: &str,
+    ) {
         let time = self.write_day_record(record.time);
-        let call = record.call;
-        let tool = if self.has_call_record(call.address) {
-            String::new()
-        } else {
-            format!(" tool={}", escape_atom(call.tool))
-        };
+        let names_tool = !self.has_call_record(record.call.address);
         self.output.push_str(&format!(
-            "{} result{time}{tool}\n",
-            self.addresses().call(call.address)
+            "{}{trailing_atoms}\n",
+            call_result_record_start(record, self.addresses(), &time, names_tool)
         ));
         self.write_content_lines(lines);
     }
@@ -476,6 +474,47 @@ pub(crate) fn message_record_start(
     )
 }
 
+/// `s3:m5.15 01:35:07 launches=s4 result=s3:m9`: the start of a call's
+/// record, in a read or an outline. `time` is the positional time, with its
+/// leading space.
+pub(crate) fn call_record_start(
+    record: &CallRecord<'_>,
+    addresses: &MessageAddresses,
+    time: &str,
+) -> String {
+    let results = record
+        .results
+        .iter()
+        .map(|&ordinal| addresses.message(ordinal))
+        .collect::<Vec<_>>();
+    format!(
+        "{}{time}{}{}{}",
+        addresses.call(record.address),
+        handle_atom("launches", record.launches),
+        handle_atom("target", record.target),
+        list_atom("result", &results)
+    )
+}
+
+/// `m5.1 result 10:00:00 tool=bash`: the start of the record of a result in
+/// its call's own message, in a read or an outline, without `call=`: its
+/// address names its call. `time` is the positional time, with its leading
+/// space. `names_tool` adds the call's tool.
+pub(crate) fn call_result_record_start(
+    record: &CallResultRecord<'_>,
+    addresses: &MessageAddresses,
+    time: &str,
+    names_tool: bool,
+) -> String {
+    let call = record.call;
+    let tool = if names_tool {
+        format!(" tool={}", escape_atom(call.tool))
+    } else {
+        String::new()
+    };
+    format!("{} result{time}{tool}", addresses.call(call.address))
+}
+
 /// ` s326,s327`: the handles after the address of a record covering these
 /// sub-agents' messages; empty for none.
 pub(crate) fn handles_field(handles: &[Handle]) -> String {
@@ -556,8 +595,9 @@ impl MessageRuns {
         addresses.refs(&self.0)
     }
 
-    /// `ch_…:m3..m5;ch_…:s3:m2`: the refs, [`MessageAddresses::refs`], that
-    /// read exactly the runs' messages of the conversation at `reference`.
+    /// `ch_…:m3..m5`, `ch_…:s3:m2`: the refs, [`MessageAddresses::refs`],
+    /// that read exactly the runs' messages of the conversation at
+    /// `reference`.
     pub(crate) fn refs(&self, reference: &str, addresses: &MessageAddresses) -> Vec<String> {
         self.named(addresses)
             .into_iter()
@@ -567,19 +607,19 @@ impl MessageRuns {
 }
 
 /// `read ref=ch_…:m7..m9 tools=true tool-results=false thinking=false
-/// subagents=true`, or `read refs=ch_…:m3..m5;ch_…:s3:m2 …` for several
+/// subagents=true`, or `read refs=ch_…:m3..m5,ch_…:s3:m2 …` for several
 /// refs: the read of `refs`, escaped, with `slice_atoms`, such as
 /// ` lines=4..9`, and `flags`.
 pub(crate) fn read_record(refs: &[String], slice_atoms: &str, flags: ContentVisibility) -> String {
     let key = if refs.len() == 1 { "ref" } else { "refs" };
     format!(
         "read {key}={}{slice_atoms}{}\n",
-        refs.join(";"),
+        refs.join(REF_SEPARATOR),
         flags.recipe_atoms()
     )
 }
 
-/// `continue read refs=ch_…:m3..m5;ch_…:m9 tools=true tool-results=false
+/// `continue read refs=ch_…:m3..m5,ch_…:m9 tools=true tool-results=false
 /// thinking=false subagents=false`: the read showing `runs` of the messages
 /// at `reference` that a budget omitted, with `slice_atoms`, such as
 /// ` match=B9 context=3`, and `flags`.
@@ -592,10 +632,14 @@ pub(crate) fn continue_read_record(
 ) -> String {
     format!(
         "continue read refs={}{slice_atoms}{}\n",
-        runs.refs(reference, addresses).join(";"),
+        runs.refs(reference, addresses).join(REF_SEPARATOR),
         flags.recipe_atoms()
     )
 }
+
+/// The text between the refs of `refs=`. `agent read` reads such a list in
+/// one argument, and a shell doesn't end a command at it.
+const REF_SEPARATOR: &str = ",";
 
 pub(crate) fn conversation_record(resolved: &ResolvedConversation) -> String {
     format!(

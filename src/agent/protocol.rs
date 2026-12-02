@@ -7,10 +7,10 @@ use crate::agent::diagnostic::{
 use crate::agent::hidden_parts::HiddenParts;
 use crate::agent::record_writer::{
     CallCopy, CallRecord, CallResultRecord, HiddenRecord, MessageRecord, MessageRuns,
-    OverBudgetRecord, RecordSize, RecordWriter, continue_read_record, conversation_record,
-    handles_field, message_record_start, read_record,
+    OverBudgetRecord, RecordSize, RecordWriter, call_record_start, call_result_record_start,
+    continue_read_record, conversation_record, handles_field, message_record_start, read_record,
 };
-use crate::agent::refs::{MessageRange, ResolvedConversation, ThreadRange};
+use crate::agent::refs::{CallRange, MessageRange, ResolvedConversation, ThreadRange};
 use crate::agent::sanitize::sanitize_agent_text;
 use crate::agent::subagents::{Handle, SubagentHandles, SubagentTag, Subagents};
 use crate::agent::time_span::{
@@ -156,9 +156,9 @@ pub struct ReadRequest<'a> {
     /// and its reports too. With `range` (`REF:s3:m2..m5`), its messages in
     /// that range.
     pub subagent: Option<Handle>,
-    /// The number of the call read alone, in the message `range` names,
-    /// with the messages holding its result.
-    pub call: Option<usize>,
+    /// The calls read alone, in the message `range` names, with the
+    /// messages containing their results.
+    pub call: Option<CallRange>,
     /// The thread's last message, when the ref's range ended past it and
     /// was shortened to it: `last=` in the header.
     pub shortened_to: Option<ThreadRange>,
@@ -226,8 +226,8 @@ impl ReadRequest<'_> {
         }
     }
 
-    /// The number of the call read alone when `message` contains it.
-    fn call_in(&self, message: &AgentMessage) -> Option<usize> {
+    /// The calls read alone when `message` contains them.
+    fn call_in(&self, message: &AgentMessage) -> Option<CallRange> {
         self.call
             .filter(|_| self.called_message() == Some(message.ordinal))
     }
@@ -329,6 +329,9 @@ struct RenderedMessage<'a> {
     /// True when the message prints a record of its own. A message with a
     /// body always does.
     has_own_record: bool,
+    /// True when the message shows the calls of a call's address: it doesn't
+    /// print a record of its own, and its first record carries its slice.
+    shows_addressed_calls: bool,
     /// The read's flags, repeated in the read an `over-budget` record names.
     visibility: ContentVisibility,
     /// The sub-agent the message belongs to, in position 2.
@@ -356,18 +359,20 @@ impl<'a> RenderedMessage<'a> {
         }
     }
 
-    /// Show the message's call `number` alone, with its result when the
-    /// message holds it, for a read of that call. Their lines keep the
+    /// Show the message's `calls` alone, with their results when the
+    /// message contains them, for a read of those calls. Their lines keep the
     /// message's numbers, so an omission names the lines `--lines` reads.
-    fn keep_call_alone(&mut self, number: usize) {
+    fn keep_calls_alone(&mut self, calls: CallRange) {
         let content = &self.content;
         debug_assert!(
             matches!(content.numbering, LineNumbering::Own),
             "a call read alone shows the call's whole text, without a slice"
         );
         let is_kept = |owner| match owner {
-            BlockOwner::Call(call) => content.calls[call].address.number == number,
-            BlockOwner::Result(result) => content.results[result].call.address.number == number,
+            BlockOwner::Call(call) => calls.contains(content.calls[call].address.number),
+            BlockOwner::Result(result) => {
+                calls.contains(content.results[result].call.address.number)
+            }
             BlockOwner::Message => false,
         };
         let line_numbers = content
@@ -377,29 +382,30 @@ impl<'a> RenderedMessage<'a> {
             .flat_map(|block| block.first_line + 1..=block.first_line + block.lines)
             .map(Some)
             .collect();
-        let calls = content
+        let kept_calls = content
             .calls
             .iter()
-            .filter(|call| call.address.number == number)
+            .filter(|call| calls.contains(call.address.number))
             .cloned()
             .collect();
         let results = content
             .results
             .iter()
-            .filter(|result| result.call.address.number == number)
+            .filter(|result| calls.contains(result.call.address.number))
             .cloned()
             .collect();
         self.content = MessageContent::new(
             String::new(),
-            calls,
+            kept_calls,
             results,
             LineNumbering::Part(line_numbers),
         );
         self.answered.clear();
         self.has_own_record = false;
+        self.shows_addressed_calls = true;
     }
 
-    /// Give a message showing calls alone a record of its own, without
+    /// Give a message without a body a record of its own, without
     /// content lines, when the record carries an atom: a source word, a
     /// hidden part, or the anchor of a one-message read.
     fn keep_own_record_with_atoms(&mut self, hidden: &HiddenParts<'_>) {
@@ -453,6 +459,10 @@ impl<'a> RenderedMessage<'a> {
         if self.has_own_record && !content.has_body_block() {
             writer.write_message_record(&self.record(hidden), &[], None);
         }
+        let mut slice_atoms = match (&self.slice, self.has_own_record) {
+            (Some(slice), false) => format!(" slice={slice}"),
+            _ => String::new(),
+        };
         for block in content.printed_blocks(kept_chars) {
             let repeatable = block.first_char + block.chars <= kept_chars && self.slice.is_none();
             let end = (block.first_line + block.lines).min(lines.len());
@@ -474,11 +484,14 @@ impl<'a> RenderedMessage<'a> {
                         &call.record(self.subagent.as_ref()),
                         block_lines,
                         copy,
+                        &std::mem::take(&mut slice_atoms),
                     );
                 }
-                BlockOwner::Result(result) => {
-                    writer.write_call_result_record(&content.results[result].record(), block_lines)
-                }
+                BlockOwner::Result(result) => writer.write_call_result_record(
+                    &content.results[result].record(),
+                    block_lines,
+                    &std::mem::take(&mut slice_atoms),
+                ),
             }
         }
         if let Some(omission) = truncation.and_then(|truncation| truncation.omission.as_ref()) {
@@ -728,6 +741,14 @@ impl<'a> MessageContent<'a> {
         }
     }
 
+    fn block_text(&self, block: &ContentBlock) -> String {
+        self.text
+            .chars()
+            .skip(block.first_char)
+            .take(block.chars)
+            .collect()
+    }
+
     fn has_body_block(&self) -> bool {
         self.blocks
             .first()
@@ -765,7 +786,9 @@ impl<'a> MessageContent<'a> {
                 .iter()
                 .copied()
                 .filter(|line| block_lines.contains(line));
-            let (text, block_numbers) = numbered_lines(&lines, in_block, matches);
+            let (text, block_numbers) = numbered_lines(&lines, in_block, matches, |line| {
+                self.numbering.number_of(line)
+            });
             if !block_numbers.is_empty() {
                 numbers.extend(block_numbers);
                 block_texts.push((block.owner, text));
@@ -850,6 +873,15 @@ enum LineNumbering {
 }
 
 impl LineNumbering {
+    /// The number `--lines` reads for the content's line `line`, counting
+    /// from 1, in content a slice can number: shown whole, or part of it.
+    fn number_of(&self, line: usize) -> usize {
+        match self {
+            Self::Part(numbers) => numbers.get(line - 1).copied().flatten().unwrap_or(line),
+            Self::Own | Self::CallsCollapsed => line,
+        }
+    }
+
     /// The first and last line, in the numbering `--lines` reads, of the
     /// content from its line `first_omitted` on. A call collapsed in the
     /// content is reread whole.
@@ -1462,9 +1494,23 @@ pub fn format_read_with_warnings(
                 .copied()
                 .filter(|message| is_in_window(message, options.window)),
         ));
-        if let ReadPriority::Tail(count) = &priority {
-            selected = tail_messages(request, selected, index, *count, &shape);
-        }
+        let last_calls;
+        let request = match (&priority, request.call) {
+            // A tail counts a call and its results as one.
+            (ReadPriority::Tail(count), Some(calls)) => {
+                last_calls = ReadRequest {
+                    call: Some(calls.last_calls(count.get())),
+                    ..request.clone()
+                };
+                selected = requested_messages(&last_calls, index)?;
+                &last_calls
+            }
+            (ReadPriority::Tail(count), None) => {
+                selected = tail_messages(request, selected, index, *count, &shape);
+                request
+            }
+            _ => request,
+        };
         let mut request_entries = read_entries(request, selected, index, &shape)?;
         match slice {
             Some(ReadSlice::Match { texts, context }) => {
@@ -1695,7 +1741,7 @@ pub fn format_outline_with_warnings(
     };
     let in_window = window_atom(options.window, ThreadCounts::of(requested_in_window()));
     let mut hidden = HiddenParts::default();
-    for message in requested_in_window() {
+    for message in requested_in_window().filter(|message| request.call_in(message).is_none()) {
         hidden.add(&hidden_parts(message, options.visibility()));
     }
     let hidden_atoms = hidden.total_atoms();
@@ -1851,8 +1897,8 @@ fn outline_records_text(records: &[OutlineRecord], offset: FixedOffset) -> Strin
 
 /// The outline at the smallest segment size, from `OUTLINE_MIN_SEGMENT_SIZE`
 /// up, that fits `budget`. `None` when one segment holding every visible
-/// message does not fit, or, in a session of 20 or fewer visible messages,
-/// when one record per message does not fit.
+/// message does not fit, or, when [`OutlineMessages::records`] prints the
+/// same records at every size, when those records do not fit.
 fn fitted_outline(
     messages: &OutlineMessages<'_>,
     budget: usize,
@@ -1955,6 +2001,9 @@ struct OutlineMessages<'a> {
     /// True for an outline of the session's own messages; false for a
     /// sub-agent's.
     of_own_messages: bool,
+    /// True for an outline of a call's address: it prints the record of each
+    /// call and of each result, whatever their count.
+    of_addressed_calls: bool,
     /// The offset the header's `tz=` names: that of the outline's first time
     /// and of its first `day` record, or of the session's first time when
     /// the outline doesn't show a time.
@@ -1992,15 +2041,17 @@ impl<'a> OutlineMessages<'a> {
         let visible: Vec<_> = requested
             .into_iter()
             .filter_map(|message| {
-                let mut rendered = shown_message(
-                    resolved,
-                    message,
-                    index,
-                    options,
-                    CallLines::Collapsed,
-                    zone,
-                )?;
+                let calls = request.call_in(message);
+                let call_lines = match calls {
+                    Some(_) => CallLines::Whole,
+                    None => CallLines::Collapsed,
+                };
+                let mut rendered =
+                    shown_message(resolved, message, index, options, call_lines, zone)?;
                 rendered.name_subagents(&index.subagents);
+                if let Some(calls) = calls {
+                    rendered.keep_calls_alone(calls);
+                }
                 Some(rendered)
             })
             .collect();
@@ -2048,6 +2099,7 @@ impl<'a> OutlineMessages<'a> {
             addresses: &index.addresses,
             segment_starts,
             of_own_messages,
+            of_addressed_calls: request.call.is_some(),
             requested: requested_runs,
             chars_before,
             times: RangeSpans::new(visible.iter().map(|message| message.times).collect()),
@@ -2118,14 +2170,17 @@ impl<'a> OutlineMessages<'a> {
         self.snippets[index].get_or_init(|| snippet(&self.visible[index].content.text))
     }
 
-    /// One record per message in a short session; otherwise one per
-    /// `segment_size` messages. An outline of the session's own messages
-    /// ends each segment at a group's end: a segment holds whole groups, at
-    /// most `segment_size` messages, or one group longer than that.
+    /// One record per message in a short session, or per call and result
+    /// in an outline of a call's address; otherwise one per `segment_size`
+    /// messages. An outline of the session's own messages ends each segment
+    /// at a group's end: a segment contains whole groups, at most
+    /// `segment_size` messages, or one group longer than that.
     fn records(&self, segment_size: usize) -> Vec<OutlineRecord> {
         let count = self.len();
-        if count <= OUTLINE_SHORT_MESSAGE_LIMIT {
-            return (0..count).map(|index| self.message_record(index)).collect();
+        if count <= OUTLINE_SHORT_MESSAGE_LIMIT || self.of_addressed_calls {
+            return (0..count)
+                .flat_map(|index| self.message_records(index))
+                .collect();
         }
         self.segment_records(segment_size)
     }
@@ -2163,8 +2218,58 @@ impl<'a> OutlineMessages<'a> {
         }
     }
 
+    /// The records of the visible message at `index`: its own record, or
+    /// for a message showing the calls of a call's address, the record of
+    /// each call and of each result it contains of them.
+    fn message_records(&self, index: usize) -> Vec<OutlineRecord> {
+        let rendered = &self.visible[index];
+        if !rendered.shows_addressed_calls {
+            return vec![self.message_record(index)];
+        }
+        let content = &rendered.content;
+        content
+            .blocks
+            .iter()
+            .filter_map(|block| {
+                let (start, time) = match block.owner {
+                    BlockOwner::Call(call) => {
+                        let call = &content.calls[call];
+                        let time = call.time.map(|span| RecordTime::of(span, self.zone));
+                        let field = time.map(RecordTime::field).unwrap_or_default();
+                        let record = call.record(rendered.subagent.as_ref());
+                        (call_record_start(&record, self.addresses, &field), time)
+                    }
+                    BlockOwner::Result(result) => {
+                        let result = &content.results[result];
+                        let time = result.time.map(|span| RecordTime::of(span, self.zone));
+                        let field = time.map(RecordTime::field).unwrap_or_default();
+                        let start = call_result_record_start(
+                            &result.record(),
+                            self.addresses,
+                            &field,
+                            false,
+                        );
+                        (start, time)
+                    }
+                    BlockOwner::Message => return None,
+                };
+                Some(OutlineRecord {
+                    line: format!(
+                        "{start} chars={} | {}\n",
+                        block.chars,
+                        snippet(&content.block_text(block))
+                    ),
+                    covers: index..index + 1,
+                    subagents: rendered.subagent.iter().map(|tag| tag.handle).collect(),
+                    day: time.map(RecordTime::day),
+                })
+            })
+            .collect()
+    }
+
     /// `m12 user 14:30:12 chars=340 | snippet`. An outline does not print
-    /// call records: a result names the tool of each call it answers.
+    /// the records of calls a read collapses: a result names the tool of each
+    /// call it answers.
     fn message_record(&self, index: usize) -> OutlineRecord {
         let rendered = &self.visible[index];
         let time = rendered.times.map(|span| RecordTime::of(span, self.zone));
@@ -2351,11 +2456,11 @@ fn requested_messages<'a>(
     request: &ReadRequest<'a>,
     index: &TranscriptIndex<'_>,
 ) -> Result<Vec<&'a AgentMessage>> {
-    if let Some(number) = request.call {
+    if let Some(calls) = request.call {
         let ordinal = request.called_message().ok_or_else(|| {
             AgentError::out_of_range(None, "the call's message is not in the transcript")
         })?;
-        return call_messages(request.transcript, index, ordinal, number);
+        return call_messages(request.transcript, index, ordinal, calls);
     }
     match (request.subagent, request.range) {
         (Some(handle), None) => subagent_messages(request.transcript, &index.subagents, handle),
@@ -2370,20 +2475,98 @@ fn requested_messages<'a>(
 /// The ordinals of the messages `request` names, as a read selects them,
 /// whatever its flags show.
 pub fn requested_ordinals(request: &ReadRequest<'_>) -> Result<BTreeSet<usize>> {
+    ordinals_of(request, &TranscriptIndex::of(request.transcript))
+}
+
+/// [`requested_ordinals`] of `request`, and for a read of calls, the parts of
+/// their message it names.
+pub fn requested_ordinals_and_called_parts(
+    request: &ReadRequest<'_>,
+) -> Result<(BTreeSet<usize>, Option<CalledParts>)> {
     let index = TranscriptIndex::of(request.transcript);
-    Ok(requested_messages(request, &index)?
+    Ok((
+        ordinals_of(request, &index)?,
+        called_parts(request, &index.links),
+    ))
+}
+
+fn ordinals_of(request: &ReadRequest<'_>, index: &TranscriptIndex<'_>) -> Result<BTreeSet<usize>> {
+    Ok(requested_messages(request, index)?
         .into_iter()
         .map(|message| message.ordinal)
         .collect())
 }
 
-/// The message holding call `number` of message `ordinal`, and the messages
-/// holding its result. A call the message does not hold is `out-of-range`.
+/// The parts of message `ordinal` that a call's address names: its calls,
+/// and the results the message contains of them, by their indices in its
+/// parts.
+#[derive(Clone, Debug)]
+pub struct CalledParts {
+    pub ordinal: usize,
+    pub parts: BTreeSet<usize>,
+}
+
+impl CalledParts {
+    /// The parts of `message`, message `ordinal`, at the indices `parts`
+    /// names.
+    pub fn parts_of<'m>(
+        &'m self,
+        message: &'m AgentMessage,
+    ) -> impl Iterator<Item = &'m AgentMessagePart> {
+        message
+            .parts
+            .iter()
+            .enumerate()
+            .filter(|(index, _)| self.parts.contains(index))
+            .map(|(_, part)| part)
+    }
+}
+
+/// The parts of the message containing the calls `request` reads alone:
+/// those calls, and the results the message contains of them. `None` for a
+/// request without calls.
+fn called_parts(request: &ReadRequest<'_>, links: &CallLinks<'_>) -> Option<CalledParts> {
+    let calls = request.call?;
+    let ordinal = request.called_message()?;
+    let message = request
+        .transcript
+        .messages
+        .iter()
+        .find(|message| message.ordinal == ordinal)?;
+    let call_indices = message
+        .parts
+        .iter()
+        .enumerate()
+        .filter(|(_, part)| matches!(part, AgentMessagePart::ToolUse { .. }))
+        .map(|(index, _)| index);
+    let addressed_calls = call_indices
+        .zip(numbered_calls(message))
+        .filter(|(_, (number, _))| calls.contains(*number))
+        .map(|(index, _)| index);
+    let addressed_results = message
+        .parts
+        .iter()
+        .enumerate()
+        .filter(|(_, part)| match part {
+            AgentMessagePart::ToolResult { tool_use_id, .. } => links
+                .call_in_own_message(message, tool_use_id)
+                .is_some_and(|call| calls.contains(call.address.number)),
+            _ => false,
+        })
+        .map(|(index, _)| index);
+    Some(CalledParts {
+        ordinal,
+        parts: addressed_calls.chain(addressed_results).collect(),
+    })
+}
+
+/// Message `ordinal`, containing `calls`, and the messages containing their
+/// results. A call the message doesn't contain is `out-of-range`.
 fn call_messages<'a>(
     transcript: &'a AgentTranscript,
     index: &TranscriptIndex<'_>,
     ordinal: usize,
-    number: usize,
+    calls: CallRange,
 ) -> Result<Vec<&'a AgentMessage>> {
     let addresses = &index.addresses;
     let message = selected_messages(transcript, Some(MessageRange::single(ordinal)))
@@ -2398,21 +2581,24 @@ fn call_messages<'a>(
                 ),
             )
         })?;
-    let calls = numbered_calls(message).collect::<Vec<_>>();
-    let call = number.checked_sub(1).and_then(|index| calls.get(index));
-    let Some((_, AgentMessagePart::ToolUse { id, .. })) = call else {
-        return Err(AgentError::out_of_range(
-            None,
-            format!(
-                "call {} exceeds message {}'s {} calls",
-                addresses.call(CallAddress { ordinal, number }),
-                addresses.message(ordinal),
-                calls.len()
-            ),
-        )
-        .into());
-    };
-    let results = index.links.results_of(message, id);
+    let numbered = numbered_calls(message).collect::<Vec<_>>();
+    let mut results = Vec::new();
+    for number in calls.numbers() {
+        let call = number.checked_sub(1).and_then(|index| numbered.get(index));
+        let Some((_, AgentMessagePart::ToolUse { id, .. })) = call else {
+            return Err(AgentError::out_of_range(
+                None,
+                format!(
+                    "call {} exceeds message {}'s {} calls",
+                    addresses.call(CallAddress { ordinal, number }),
+                    addresses.message(ordinal),
+                    numbered.len()
+                ),
+            )
+            .into());
+        };
+        results.extend(index.links.results_of(message, id));
+    }
     Ok(transcript
         .messages
         .iter()
@@ -2456,8 +2642,7 @@ fn subagent_messages<'a>(
 
 /// `selected` from its `count`th-last shown message of the counted thread
 /// onwards; all of `selected` when fewer than `count` of them show. A read
-/// of a sub-agent counts its messages, any other read the session's own. A
-/// call and its results count as one.
+/// of a sub-agent counts its messages, any other read the session's own.
 fn tail_messages<'a>(
     request: &ReadRequest<'a>,
     mut selected: Vec<&'a AgentMessage>,
@@ -2465,9 +2650,6 @@ fn tail_messages<'a>(
     count: NonZeroUsize,
     shape: &ReadShape<'_>,
 ) -> Vec<&'a AgentMessage> {
-    if request.call.is_some() {
-        return selected;
-    }
     let start = selected
         .iter()
         .enumerate()
@@ -2669,21 +2851,21 @@ fn read_entries<'a>(
             Some(mut rendered) => {
                 entries.extend(hidden_run_entry(run.take()));
                 rendered.conversation = conversation;
-                if shown_alone.is_some() && request.call.is_none() {
+                let calls = request.call_in(message);
+                if shown_alone.is_some() && calls.is_none() {
                     rendered.anchor =
                         Some(request.transcript.message_anchor(request.resolved, message));
                 }
                 rendered.name_subagents(&index.subagents);
+                if let Some(calls) = calls {
+                    rendered.keep_calls_alone(calls);
+                }
                 let mut rendered = apply_read_slice(rendered, shape.slice)?;
-                let hidden = match request.call_in(message) {
-                    Some(number) => {
-                        rendered.keep_call_alone(number);
-                        HiddenParts::default()
-                    }
-                    None => {
-                        rendered.keep_own_record_with_atoms(&hidden);
-                        hidden
-                    }
+                let hidden = if calls.is_some() {
+                    HiddenParts::default()
+                } else {
+                    rendered.keep_own_record_with_atoms(&hidden);
+                    hidden
                 };
                 entries.push(ReadEntry::Message {
                     rendered: Box::new(rendered),
@@ -3023,6 +3205,7 @@ fn render_message<'a>(
             message,
             times: TimeSpan::of_message(message),
             has_own_record: content.has_body_block(),
+            shows_addressed_calls: false,
             content,
             truncation: None,
             slice: None,
@@ -3089,7 +3272,7 @@ fn apply_read_slice<'a>(
         }
     }
     rendered.content = rendered.content.sliced(&selected, &matches);
-    rendered.has_own_record = true;
+    rendered.has_own_record = !rendered.shows_addressed_calls;
     Ok(rendered)
 }
 
@@ -3165,30 +3348,29 @@ fn match_atoms(texts: &[String], context: MatchContext) -> String {
     format!("{}{}", atoms.join(" "), context.atoms())
 }
 
-/// The `selected` lines of `lines`, each numbered from 1 and marked `>` when
-/// it is one of `matches`, with `...` between runs; and the line each output
-/// line shows, `None` for a `...`.
+/// The `selected` lines of `lines`, counting from 1, each numbered as
+/// `number_of` numbers it and marked `>` when it is one of `matches`, with
+/// `...` between runs; and the number each output line shows, `None` for a
+/// `...`.
 fn numbered_lines(
     lines: &[&str],
     selected: impl IntoIterator<Item = usize>,
     matches: &[usize],
+    number_of: impl Fn(usize) -> usize,
 ) -> (String, Vec<Option<usize>>) {
     let mut output = Vec::new();
     let mut numbers = Vec::new();
     let mut previous = None;
-    for line_number in selected {
-        if previous.is_some_and(|previous| line_number > previous + 1) {
+    for line in selected {
+        if previous.is_some_and(|previous| line > previous + 1) {
             output.push("...".to_string());
             numbers.push(None);
         }
-        let marker = if matches.contains(&line_number) {
-            ">"
-        } else {
-            " "
-        };
-        output.push(format!("{marker}{line_number}: {}", lines[line_number - 1]));
-        numbers.push(Some(line_number));
-        previous = Some(line_number);
+        let marker = if matches.contains(&line) { ">" } else { " " };
+        let number = number_of(line);
+        output.push(format!("{marker}{number}: {}", lines[line - 1]));
+        numbers.push(Some(number));
+        previous = Some(line);
     }
     (output.join("\n"), numbers)
 }
@@ -5190,10 +5372,7 @@ mod tests {
     ) -> String {
         let resolved = resolved("session.jsonl");
         let addresses = MessageAddresses::of_transcript(transcript);
-        let read_refs = references
-            .iter()
-            .map(|reference| crate::agent::refs::parse_read_ref(reference).unwrap())
-            .collect::<Vec<_>>();
+        let read_refs = crate::agent::refs::parse_read_refs(references).unwrap();
         let requests = read_refs
             .iter()
             .map(|read_ref| {
@@ -5314,11 +5493,7 @@ mod tests {
                     "{address}: the recipe carries each --match text: {recipe}"
                 );
                 let flag = |name| atom(recipe, name) == Some("true");
-                let refs = atom(recipe, "refs")
-                    .unwrap()
-                    .split(';')
-                    .map(str::to_owned)
-                    .collect::<Vec<_>>();
+                let refs = [atom(recipe, "refs").unwrap().to_owned()];
                 page = budgeted(
                     &refs,
                     ProtocolOptions {
@@ -7044,7 +7219,7 @@ mod tests {
         let reference = resolved.reference.canonical();
         assert!(
             output.ends_with(&format!(
-                "\nread refs={reference}:m2..m3;{reference}:m5 tools=true tool-results=true thinking=false subagents=false\n"
+                "\nread refs={reference}:m2..m3,{reference}:m5 tools=true tool-results=true thinking=false subagents=false\n"
             )),
             "{output}"
         );
@@ -7119,7 +7294,7 @@ mod tests {
         );
         assert!(
             output.ends_with(&format!(
-                "\ncontinue read refs={reference}:s1:m1..m3;{reference}:m4 tools=true tool-results=true thinking=false subagents=true\n"
+                "\ncontinue read refs={reference}:s1:m1..m3,{reference}:m4 tools=true tool-results=true thinking=false subagents=true\n"
             )),
             "{output}"
         );
@@ -10496,7 +10671,7 @@ mod tests {
         assert!(!output.contains("\ns1:m2 "), "{output}");
         assert!(
             output.ends_with(&format!(
-                "\ncontinue read refs={reference}:s1:m2..m3;{reference}:m4 tools=true tool-results=true thinking=true subagents=true\n"
+                "\ncontinue read refs={reference}:s1:m2..m3,{reference}:m4 tools=true tool-results=true thinking=true subagents=true\n"
             )),
             "{output}"
         );
@@ -10552,7 +10727,7 @@ mod tests {
         let resolved = resolved("session.jsonl");
         let request = ReadRequest {
             range: Some(MessageRange::single(ordinal)),
-            call: Some(number),
+            call: Some(CallRange::one(number)),
             shortened_to: None,
             widened_from_call: false,
             ..whole_session_request(&resolved, transcript)
@@ -10604,6 +10779,216 @@ mod tests {
             widened_from_call: false,
         };
         format_read(&[request], None, slice, options).unwrap()
+    }
+
+    /// The outline of `part`, after the conversation ref, as `agent outline`
+    /// resolves it in `transcript`.
+    fn outline_typed_ref(
+        transcript: &AgentTranscript,
+        part: &str,
+        options: ProtocolOptions,
+    ) -> Result<String> {
+        let resolved = resolved("session.jsonl");
+        let outline_ref =
+            crate::agent::refs::parse_outline_ref(&format!("ch_123456789abc:{part}")).unwrap();
+        let range = outline_ref.range.map(|range| {
+            MessageAddresses::of_transcript(transcript)
+                .resolve(range)
+                .unwrap()
+        });
+        let request = ReadRequest {
+            resolved: &resolved,
+            transcript,
+            range: range.map(|range| range.range),
+            subagent: outline_ref
+                .subagent
+                .or(range.and_then(|range| range.subagent)),
+            call: outline_ref.call,
+            shortened_to: range.and_then(|range| range.shortened_to),
+            widened_from_call: false,
+        };
+        format_outline_with_warnings(&request, options, &[], written_at())
+    }
+
+    /// m1 runs `cargo fmt`; m2 contains its result and m3 a hook's on it. m4
+    /// runs `cargo test`, the last message, without a result.
+    fn calls_at_first_and_last_message() -> AgentTranscript {
+        use AgentMessageRole::{Assistant, User};
+        transcript(vec![
+            message(
+                1,
+                Assistant,
+                vec![call_with_id("a", "Bash", "cargo fmt", source(Assistant))],
+            ),
+            message(2, User, vec![result_for("a", "ok", source(User))]),
+            message(
+                3,
+                User,
+                vec![result_for("a", "PostToolUse hook: formatted", source(User))],
+            ),
+            message(
+                4,
+                Assistant,
+                vec![call_with_id("b", "Bash", "cargo test", source(Assistant))],
+            ),
+        ])
+    }
+
+    #[test]
+    fn outline_of_call_prints_record_of_call_and_of_each_result() {
+        let transcript = calls_at_first_and_last_message();
+
+        let first = outline_typed_ref(&transcript, "m1.1", options()).unwrap();
+        let last = outline_typed_ref(&transcript, "m4.1", options()).unwrap();
+
+        assert!(
+            first.ends_with(
+                "\nm1.1 result=m2,m3 chars=15 | Bash: cargo fmt\n\
+                 m2 call=m1.1 tool=Bash chars=2 | ok\n\
+                 m3 call=m1.1 tool=Bash chars=27 | PostToolUse hook: formatted\n"
+            ),
+            "{first}"
+        );
+        assert!(
+            last.ends_with("\nm4.1 chars=16 | Bash: cargo test\n"),
+            "{last}"
+        );
+    }
+
+    #[test]
+    fn match_read_of_call_slices_call_and_each_result() {
+        let transcript = calls_at_first_and_last_message();
+        let slice = ReadSlice::Match {
+            texts: vec!["o".to_owned()],
+            context: MatchContext {
+                before: 0,
+                after: 0,
+            },
+        };
+
+        let output = read_typed_ref(&transcript, "m1.1", Some(&slice), options());
+
+        assert!(
+            output.contains(" matched-messages=3 ")
+                && output.contains(
+                    "\nm1.1 result=m2,m3 slice=match=o context=0 matches=1\n| >1: Bash: cargo fmt\n"
+                )
+                && output.contains("\nm2 call=m1.1 slice=match=o context=0 matches=1 anchor=ma_")
+                && output.contains("\nm3 call=m1.1 slice=match=o context=0 matches=1 anchor=ma_"),
+            "{output}"
+        );
+    }
+
+    /// A read hiding the results of m1's two calls names them `calls=m1.1..2`,
+    /// and that address reads both calls with their results, and outlines
+    /// them.
+    #[test]
+    fn printed_range_of_calls_reads_each_call_with_its_result() {
+        let transcript = two_calls_and_their_results();
+        let hidden = read_typed_ref(&transcript, "m2..m3", None, options());
+        let calls = hidden
+            .lines()
+            .find_map(|line| crate::agent::test_support::atom(line, "calls"))
+            .unwrap_or_else(|| panic!("the read names the calls of its hidden results:\n{hidden}"));
+
+        let read = read_typed_ref(&transcript, calls, None, options());
+        let outline = outline_typed_ref(&transcript, calls, options()).unwrap();
+
+        assert_eq!(calls, "m1.1..2");
+        assert!(
+            read.ends_with(
+                "\nm1.1 result=m2\n| Bash: cd src\n|   cargo test\n\
+                 m1.2 result=m3\n| Bash: cargo clippy\n\
+                 m2 call=m1.1\n| ok\nm3 call=m1.2\n| clean\n"
+            ),
+            "{read}"
+        );
+        assert!(
+            outline.ends_with(
+                "\nm1.1 result=m2 chars=25 | Bash: cd src cargo test\n\
+                 m1.2 result=m3 chars=18 | Bash: cargo clippy\n\
+                 m2 call=m1.1 tool=Bash chars=2 | ok\n\
+                 m3 call=m1.2 tool=Bash chars=5 | clean\n"
+            ),
+            "{outline}"
+        );
+    }
+
+    /// m1 runs `count` calls, and each later message contains one call's
+    /// result, as Claude Code writes them: m2 the result of m1.1.
+    fn calls_with_results_in_messages_of_their_own(count: usize) -> AgentTranscript {
+        use AgentMessageRole::{Assistant, User};
+        let calls = (1..=count)
+            .map(|number| {
+                call_with_id(
+                    &number.to_string(),
+                    "Bash",
+                    &format!("echo {number}"),
+                    source(Assistant),
+                )
+            })
+            .collect();
+        let results = (1..=count).map(|number| {
+            message(
+                number + 1,
+                User,
+                vec![result_for(&number.to_string(), "ok", source(User))],
+            )
+        });
+        transcript(
+            std::iter::once(message(1, Assistant, calls))
+                .chain(results)
+                .collect(),
+        )
+    }
+
+    #[test]
+    fn outline_of_calls_prints_each_call_and_result_past_short_outline_limit() {
+        let count = OUTLINE_SHORT_MESSAGE_LIMIT + 1;
+        let transcript = calls_with_results_in_messages_of_their_own(count);
+
+        let outline = outline_typed_ref(&transcript, &format!("m1.1..{count}"), options()).unwrap();
+
+        let expected = (1..=count)
+            .map(|number| format!("m1.{number}"))
+            .chain((2..=count + 1).map(|number| format!("m{number}")))
+            .collect::<Vec<_>>();
+        assert_eq!(
+            addresses(&outline),
+            expected,
+            "the outline prints the record of each call and of each result:\n{outline}"
+        );
+        assert!(
+            !outline.lines().any(|line| line.starts_with("seg ")),
+            "the outline doesn't print seg records:\n{outline}"
+        );
+    }
+
+    #[test]
+    fn tail_of_call_range_reads_its_last_calls_with_their_results() {
+        let transcript = calls_with_results_in_messages_of_their_own(3);
+        let resolved = resolved("session.jsonl");
+        let read_of = |calls| ReadRequest {
+            range: Some(MessageRange::single(1)),
+            call: Some(calls),
+            shortened_to: None,
+            widened_from_call: false,
+            ..whole_session_request(&resolved, &transcript)
+        };
+
+        let last_two = read_tails(&[read_of(CallRange { first: 1, last: 3 })], 2, options());
+        let one_call = read_tails(&[read_of(CallRange::one(2))], 1, options());
+
+        assert_eq!(
+            addresses(&last_two),
+            ["m1.2", "m1.3", "m3", "m4"],
+            "--tail 2 reads the range's last two calls and their results:\n{last_two}"
+        );
+        assert_eq!(
+            addresses(&one_call),
+            ["m1.2", "m3"],
+            "--tail 1 reads one call and its result:\n{one_call}"
+        );
     }
 
     /// A sub-agent writes s1:m1 before the session's m1, which runs
@@ -10746,7 +11131,7 @@ mod tests {
             .lines()
             .find_map(|line| line.strip_prefix("continue read refs="))
             .unwrap_or_else(|| panic!("the read continues: {output}"));
-        let first_ref = continued.split([';', ' ']).next().unwrap();
+        let first_ref = continued.split([',', ' ']).next().unwrap();
         let reread = read_typed_ref(
             &transcript,
             first_ref.split_once(':').unwrap().1,
@@ -10800,7 +11185,7 @@ mod tests {
         let resolved = resolved("session.jsonl");
         let first_call_of = |ordinal| ReadRequest {
             range: Some(MessageRange::single(ordinal)),
-            call: Some(1),
+            call: Some(CallRange::one(1)),
             shortened_to: None,
             widened_from_call: false,
             ..whole_session_request(&resolved, &transcript)
@@ -10872,7 +11257,7 @@ mod tests {
             };
             let second_call = ReadRequest {
                 range: Some(MessageRange::single(3)),
-                call: Some(1),
+                call: Some(CallRange::one(1)),
                 shortened_to: None,
                 widened_from_call: false,
                 ..whole_session_request(&resolved, &transcript)
@@ -10902,7 +11287,7 @@ mod tests {
             let resolved = resolved("session.jsonl");
             let first_call = ReadRequest {
                 range: Some(MessageRange::single(1)),
-                call: Some(1),
+                call: Some(CallRange::one(1)),
                 shortened_to: None,
                 widened_from_call: false,
                 ..whole_session_request(&resolved, &transcript)
@@ -10993,7 +11378,7 @@ mod tests {
         let edit_alone = format_read(
             &[ReadRequest {
                 range: Some(MessageRange::single(1)),
-                call: Some(1),
+                call: Some(CallRange::one(1)),
                 shortened_to: None,
                 widened_from_call: false,
                 ..whole_session_request(&resolved, &transcript)

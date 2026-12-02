@@ -1426,27 +1426,6 @@ mod agent_command_tests {
     }
 
     #[test]
-    fn read_match_of_call_names_its_message() {
-        let keys = vec![key(
-            "project-a",
-            "12345678-1234-4234-9234-123456789abc.jsonl",
-        )];
-        let conversation = keys[0].conversation_ref().canonical();
-        let mut args = read_args(vec![format!("{conversation}:s2:m7.3")], None);
-        args.match_texts = vec!["needle".to_string()];
-
-        let error =
-            resolve_agent_read_args(&args, &keys, &SystemCanonicaliser::shared()).unwrap_err();
-
-        assert!(
-            error.to_string().ends_with(&format!(
-                "--match searches whole messages; use the call's message, {conversation}:s2:m7"
-            )),
-            "the error names the typed call's message: {error}"
-        );
-    }
-
-    #[test]
     fn budgeted_read_around_ref_or_anchor_keeps_the_ref_as_its_hit() {
         let dir = tempfile::tempdir().unwrap();
         let lines = (1..=9)
@@ -1562,6 +1541,7 @@ mod agent_command_tests {
         let args = AgentOutlineArgs {
             conversation: keys[0].conversation_ref().canonical(),
             unused_read_flags: Default::default(),
+            anchor: None,
             context: None,
             before_context: None,
             after_context: None,
@@ -1700,6 +1680,7 @@ mod agent_command_tests {
         let within_args = cli::AgentWithinArgs {
             conversation: resolved.reference.canonical(),
             query: "cache warming".to_string(),
+            anchor: None,
             top: Some(1),
             budget: Some(6000),
             no_budget: false,
@@ -2301,6 +2282,7 @@ mod agent_command_tests {
             &AgentOutlineArgs {
                 conversation: resolved.reference.canonical(),
                 unused_read_flags: Default::default(),
+                anchor: None,
                 context: None,
                 before_context: None,
                 after_context: None,
@@ -2610,6 +2592,7 @@ mod agent_command_tests {
             let args = AgentOutlineArgs {
                 conversation: self.reference.clone(),
                 unused_read_flags: Default::default(),
+                anchor: None,
                 context: None,
                 before_context: None,
                 after_context: None,
@@ -2971,6 +2954,7 @@ mod agent_command_tests {
             &AgentOutlineArgs {
                 conversation: format!("{conversation}:m1..m9"),
                 unused_read_flags: Default::default(),
+                anchor: None,
                 context: None,
                 before_context: None,
                 after_context: None,

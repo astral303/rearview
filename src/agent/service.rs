@@ -72,7 +72,7 @@ fn hit_priority(
     let range = resolved.range;
     if !hit_requests
         .iter()
-        .any(|request| request.range.is_none_or(|read| read.contains(&range)))
+        .any(|request| reads_every_message(request, range))
     {
         return outside();
     }
@@ -81,6 +81,26 @@ fn hit_priority(
         range,
         subagent: resolved.subagent,
     })
+}
+
+/// True when `request` reads every message of `range`. A read of calls
+/// reads their message and the messages containing their results.
+fn reads_every_message(
+    request: &agent::protocol::ReadRequest<'_>,
+    range: agent::refs::MessageRange,
+) -> bool {
+    if request.call.is_none() {
+        return request.range.is_none_or(|read| read.contains(&range));
+    }
+    let Ok(read) = agent::protocol::requested_ordinals(request) else {
+        return false;
+    };
+    request
+        .transcript
+        .messages
+        .iter()
+        .filter(|message| range.start <= message.ordinal && message.ordinal <= range.end)
+        .all(|message| read.contains(&message.ordinal))
 }
 
 const DEFAULT_OUTPUT_CHARS: usize = 6000;
@@ -2197,6 +2217,7 @@ impl AgentService {
             &transcript,
             &resolved.reference.canonical(),
         ));
+        let within_ref = at_anchored_message(within_ref, &resolved, &transcript)?;
         let address = within_address(&within_ref, &resolved, &transcript)
             .map_err(|error| target_error(error, &resolved))?;
         let request = agent::search::AgentWithinRequest {
@@ -2340,6 +2361,12 @@ impl AgentService {
             _ => request.query.clone(),
         };
         let ordinals = agent::search::within_messages(request, transcript);
+        let searches_text = |ordinal, text: &str| {
+            request
+                .address
+                .as_ref()
+                .is_none_or(|address| address.searches_text(transcript, ordinal, text))
+        };
         let read = self.read_copy_when_unlocked(|| {
             history::sqlite_cache::read_copy_without_waiting(
                 self.environment.cache_base(),
@@ -2349,6 +2376,7 @@ impl AgentService {
                         held,
                         &ordinals,
                         search::lexical::stops::StopQuery::parse(&query),
+                        &searches_text,
                     )
                 },
             )
@@ -2364,20 +2392,20 @@ pub(crate) fn within_address(
     resolved: &agent::refs::ResolvedConversation,
     transcript: &agent::transcript::AgentTranscript,
 ) -> Result<Option<agent::search::WithinAddress>> {
-    let ref_suffix = match (within_ref.range, within_ref.subagent) {
-        (Some(range), _) => range.to_string(),
-        (None, Some(handle)) => format!("s{handle}"),
-        (None, None) => return Ok(None),
+    let Some(ref_suffix) = within_ref.address() else {
+        return Ok(None);
     };
     let range = within_ref
         .range
         .map(|range| agent::address::MessageAddresses::of_transcript(transcript).resolve(range))
         .transpose()?;
     let request = read_request(within_ref, resolved, transcript, range)?;
+    let (messages, called) = agent::protocol::requested_ordinals_and_called_parts(&request)?;
     Ok(Some(agent::search::WithinAddress {
         ref_suffix,
-        messages: agent::protocol::requested_ordinals(&request)?,
+        messages,
         last: request.shortened_to,
+        called,
     }))
 }
 
@@ -2397,11 +2425,15 @@ impl TargetedArgs for CheckedWithin {
         let search_config = config.search.unwrap_or_default();
         let agent_config = config.agent.unwrap_or_default();
         let window = args.time.resolve(clock)?;
+        let mut within_ref = agent::refs::parse_within_ref(&args.conversation)?;
+        if let Some(anchor) = args.anchor.as_deref() {
+            within_ref = within_ref.with_anchor_flag(anchor)?;
+        }
         Ok(Self {
             config_mode: agent_config.mode.or(search_config.mode),
             agent_config,
             window,
-            within_ref: agent::refs::parse_within_ref(&args.conversation)?,
+            within_ref,
         })
     }
 
@@ -4193,7 +4225,7 @@ impl AgentService {
             held: refreshed_targets,
         } = self.open_targets::<CheckedRead>(args, keys)?;
         let reads_part = |read_ref: &agent::refs::ReadRef| {
-            args.anchor.is_none() && read_ref.subagent.is_none() && read_ref.call.is_none()
+            read_ref.anchor.is_none() && read_ref.subagent.is_none() && read_ref.call.is_none()
         };
         let loaded = perf.time(Stage::Transcript, || {
             self.load_transcripts_of_one_copy(
@@ -4227,9 +4259,12 @@ impl AgentService {
         })?;
         let (transcripts, mut ranges): (Vec<_>, Vec<_>) = loaded.into_iter().unzip();
         let mut hit = hit;
-        if let Some(anchor) = args.anchor.as_deref() {
-            let ordinal = transcripts[0].resolve_anchor(&resolved_refs[0].1, anchor)?;
-            ranges[0] = Some(match args.message_context() {
+        for (index, (read_ref, resolved)) in resolved_refs.iter().enumerate() {
+            let Some(anchor) = read_ref.anchor.as_deref() else {
+                continue;
+            };
+            let ordinal = transcripts[index].resolve_anchor(resolved, anchor)?;
+            ranges[index] = Some(match args.message_context() {
                 None => agent::address::ResolvedRange {
                     range: agent::refs::MessageRange::single(ordinal),
                     subagent: None,
@@ -4237,16 +4272,15 @@ impl AgentService {
                 },
                 Some(context) => {
                     let addresses =
-                        agent::address::MessageAddresses::of_transcript(&transcripts[0]);
-                    let anchored = resolved_refs[0]
-                        .0
-                        .clone()
-                        .of_messages(addresses.address(ordinal));
+                        agent::address::MessageAddresses::of_transcript(&transcripts[index]);
+                    let anchored = read_ref.clone().of_messages(addresses.address(ordinal));
                     let (widened, widened_hit) = widened_refs(vec![anchored], None, context);
-                    hit = hit.or(widened_hit.map(|widened_hit| ResolvedHit {
-                        conversation: None,
-                        range: widened_hit.range,
-                    }));
+                    if resolved_refs.len() == 1 {
+                        hit = hit.or(widened_hit.map(|widened_hit| ResolvedHit {
+                            conversation: None,
+                            range: widened_hit.range,
+                        }));
+                    }
                     agent::address::ResolvedRange {
                         shortened_to: None,
                         ..addresses.resolve(
@@ -4316,15 +4350,35 @@ impl AgentService {
                 CheckedOutline {
                     options,
                     outline_ref,
+                    context,
                 },
             resolved,
             operation,
             warnings: discovery_warnings,
             held: targets,
         } = self.open_targets::<CheckedOutline>(args, keys)?;
+        let target = targets.of_target(&resolved.key);
+        let outline_ref = match outline_ref.anchor {
+            Some(_) => {
+                let transcript = perf
+                    .time(Stage::Transcript, || self.load_transcript(target))
+                    .map_err(|error| target_error(error, &resolved))?;
+                at_anchored_message(outline_ref, &resolved, &transcript)?
+            }
+            None => outline_ref,
+        };
+        let outline_ref = match context {
+            Some(context) => outline_ref.widened(context),
+            None => outline_ref,
+        };
         let (transcript, range) = perf
             .time(Stage::Transcript, || {
-                self.load_transcript_for_range(targets.of_target(&resolved.key), outline_ref.range)
+                // A call's results can be in any later message.
+                if outline_ref.call.is_some() {
+                    self.load_transcript_resolving(target, outline_ref.range)
+                } else {
+                    self.load_transcript_for_range(target, outline_ref.range)
+                }
             })
             .map_err(|error| target_error(error, &resolved))?;
         let mut warnings = discovery_warnings;
@@ -4348,6 +4402,22 @@ impl AgentService {
         operation.finish().fail_if_low_space()?;
         Ok(CommandOutput { records, warnings })
     }
+}
+
+/// `reference` naming the address of the message its anchor names in
+/// `transcript`, of the conversation `resolved`; `reference` itself without
+/// an anchor.
+fn at_anchored_message(
+    reference: agent::refs::ReadRef,
+    resolved: &agent::refs::ResolvedConversation,
+    transcript: &agent::transcript::AgentTranscript,
+) -> Result<agent::refs::ReadRef> {
+    let Some(anchor) = reference.anchor.as_deref() else {
+        return Ok(reference);
+    };
+    let ordinal = transcript.resolve_anchor(resolved, anchor)?;
+    let address = agent::address::MessageAddresses::of_transcript(transcript).address(ordinal);
+    Ok(reference.of_messages(address))
 }
 
 /// The read of `read_ref`'s messages, resolved as `range` in `transcript`.
@@ -4459,6 +4529,8 @@ impl TargetedArgs for CheckedRead {
 struct CheckedOutline {
     options: agent::protocol::ProtocolOptions,
     outline_ref: agent::refs::ReadRef,
+    /// The messages `-B`, `-A` and `-C` add around the ref.
+    context: Option<agent::address::HitContext>,
 }
 
 impl TargetedArgs for CheckedOutline {
@@ -4469,12 +4541,13 @@ impl TargetedArgs for CheckedOutline {
         let agent_config = config.agent.unwrap_or_default();
         let options = agent_protocol_options(&args.output, &agent_config, clock)?;
         let mut outline_ref = agent::refs::parse_outline_ref(&args.conversation)?;
-        if let Some(context) = args.message_context() {
-            outline_ref = outline_ref.widened(context);
+        if let Some(anchor) = args.anchor.as_deref() {
+            outline_ref = outline_ref.with_anchor_flag(anchor)?;
         }
         Ok(Self {
             options,
             outline_ref,
+            context: args.message_context(),
         })
     }
 
@@ -4509,33 +4582,21 @@ struct ParsedReadRefs {
 
 impl ParsedReadRefs {
     fn parse(args: &AgentReadArgs) -> Result<Self> {
-        let refs = args
-            .refs
-            .iter()
-            .map(|reference| agent::refs::parse_read_ref(reference))
-            .collect::<Result<Vec<_>>>()?;
-        if args.anchor.is_some()
-            && (refs.len() != 1 || refs[0].range.is_some() || refs[0].subagent.is_some())
-        {
-            return Err(AppError::ConfigError(
-                "--anchor requires exactly one conversation ref without an mN range".to_string(),
-            ));
+        let mut refs = agent::refs::parse_read_refs(&args.refs)?;
+        if let Some(anchor) = args.anchor.as_deref() {
+            refs = match <[_; 1]>::try_from(refs) {
+                Ok([reference]) => vec![reference.with_anchor_flag(anchor)?],
+                Err(_) => return Err(agent::refs::misplaced_anchor_flag()),
+            };
         }
         if args.lines.is_some()
             && (refs.len() != 1
                 || refs[0].call.is_some()
                 || (!refs[0].range.is_some_and(|range| range.names_one_message())
-                    && args.anchor.is_none()))
+                    && refs[0].anchor.is_none()))
         {
             return Err(AppError::ConfigError(
                 "--lines requires exactly one single-message ref such as ch_...:m7".to_string(),
-            ));
-        }
-        if !args.match_texts.is_empty()
-            && let Some(message_ref) = refs.iter().find_map(agent::refs::ReadRef::call_message_ref)
-        {
-            return Err(AppError::ConfigError(
-                agent::refs::whole_message_searcher_rejects_call("--match", &message_ref),
             ));
         }
         let hit = args
@@ -8903,7 +8964,6 @@ mod tests {
                 &["outline", &format!("{CHANGED_SESSION}:x9")],
                 &["within", "ch_12", "x"],
                 &["within", &format!("{CHANGED_SESSION}:x9"), "x"],
-                &["within", &format!("{CHANGED_SESSION}:m1.1"), "x"],
             ],
         );
 
@@ -8959,7 +9019,6 @@ mod tests {
             &[
                 &["read", CHANGED_SESSION, OTHER_SESSION, "--anchor", "ma_1"],
                 &["read", CHANGED_SESSION, "--lines", "1..2"],
-                &["read", &format!("{CHANGED_SESSION}:m1.1"), "--match", "x"],
             ],
         );
 
@@ -9845,6 +9904,7 @@ mod tests {
                     &AgentOutlineArgs {
                         conversation: reference.clone(),
                         unused_read_flags: Default::default(),
+                        anchor: None,
                         context: None,
                         before_context: None,
                         after_context: None,
@@ -10994,6 +11054,7 @@ mode = "hybrid"
         let args = AgentOutlineArgs {
             conversation: reference.clone(),
             unused_read_flags: Default::default(),
+            anchor: None,
             context: None,
             before_context: None,
             after_context: None,
@@ -11023,6 +11084,7 @@ mode = "hybrid"
         let args = AgentOutlineArgs {
             conversation: reference.clone(),
             unused_read_flags: Default::default(),
+            anchor: None,
             context: None,
             before_context: None,
             after_context: None,

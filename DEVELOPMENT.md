@@ -156,6 +156,18 @@ the protocol adds it here, in the same pull request:
   nearest useful answer and reports what it did:
   - Every command that accepts a ref accepts every address a command
     prints, and applies to the messages at that address.
+  - A call's address, `m7.2`, or a range of calls, `m7.2..4`, names the
+    calls and their results on every command: `outline` prints a record for
+    each, `within` searches them and `--match` slices them. The rest of the
+    calls' message is outside it.
+  - An anchor, `ma_…`, is an address after the ref on every command, and
+    names the message `--anchor` names.
+  - `,` separates the items of a list, refs included, because a shell
+    doesn't end a command at it: `refs=` prints `ch_…:m3,ch_…:m5`, and
+    `read` reads the list in one argument. In a list, an address without
+    a conversation ref uses the conversation ref before it: `ch_…:m3,m5`.
+  - An argument that is an address alone uses the conversation ref of the
+    argument before it: `read ch_…:m3 m5` reads m3 and m5.
   - A flag has one meaning on every command. A command accepts a flag that
     changes nothing for it.
   - Where grep or another common tool has a name and a behaviour for a

@@ -5,7 +5,7 @@
 //! (`-04:00`).
 
 use crate::agent::service::AgentService;
-use crate::agent::test_support::{agent_command, percent_decoded};
+use crate::agent::test_support::{agent_command, atom, percent_decoded};
 use crate::cache_file::test_support::TemporaryCacheDirectory;
 use crate::clock::{TestClock, Zone};
 use crate::history;
@@ -59,11 +59,26 @@ impl ClaudeSession {
             .lines()
             .find(|line| line.starts_with("read "))
             .unwrap_or_else(|| panic!("the output ends with a read record:\n{output}"));
+        self.run_recipe(record)
+    }
+
+    /// [`Self::run_read_record`] of the `continue read` record of `output`.
+    fn run_continue_read_record(&self, output: &str) -> String {
+        let record = output
+            .lines()
+            .find_map(|line| line.strip_prefix("continue "))
+            .unwrap_or_else(|| panic!("the output ends with a continue read record:\n{output}"));
+        self.run_recipe(record)
+    }
+
+    /// The output of `record`, a `read` recipe, as an `agent read` command:
+    /// `refs=` as one argument, each `match=` decoded into a `--match`.
+    fn run_recipe(&self, record: &str) -> String {
         let mut words = vec!["read".to_owned()];
         for field in record.split_whitespace().skip(1) {
             let (name, value) = field.split_once('=').unwrap();
             match (name, value) {
-                ("ref" | "refs", refs) => words.extend(refs.split(';').map(str::to_owned)),
+                ("ref" | "refs", refs) => words.push(refs.to_owned()),
                 ("match", text) => words.extend(["--match".to_owned(), percent_decoded(text)]),
                 ("context", lines) => words.extend(["--context".to_owned(), lines.to_owned()]),
                 ("lines", range) => words.extend(["--lines".to_owned(), range.to_owned()]),
@@ -355,6 +370,417 @@ fn context_on_call_and_message_refs_shows_calls_around_call_alone() {
          | plugin.json\n\
          m14..m16 hidden 06:02:03 tools=3 tool-results=2\n",
     )]);
+}
+
+/// A call's address names the call and its result: an outline prints a
+/// record for each, `within` searches the call's lines and its result, and
+/// a `--match` read slices them, numbering the call's lines as its message
+/// numbers them.
+#[test]
+fn call_address_names_call_and_its_result_on_outline_within_and_match() {
+    let session = ClaudeSession::new();
+    session.assert_prints(&[
+        (
+            "outline REF:m2.1",
+            "protocol agent-outline cut=none chars=20000 policy=text+tools+tool-results \
+             messages=49 subagents=3 subagent-messages=5 at=2026-09-01T06:00:00 \
+             to=2026-09-01T06:34:01 tz=-04:00\n\
+             CONVERSATION\n\
+             day 2026-09-01\n\
+             m2.1 06:00:02 result=m3 chars=27 | Bash: ls TOOL_CALL_SENTINEL\n\
+             m3 06:00:03 call=m2.1 tool=Bash chars=32 | TOOL_RESULT_SENTINEL plugin.json\n",
+        ),
+        (
+            "within REF:m2.1 TOOL --mode lexical",
+            "protocol agent-within mode=lexical cut=none chars=6000 policy=per-hit hits=2 \
+             tz=-04:00\n\
+             query text=TOOL hits=2\n\
+             CONVERSATION:m2.1\n\
+             title project=pr_21cafa6a9e25db55 uuid=5c0f1a2b-3d4e-4f60-8172-93a4b5c6d7e8 \
+             ref=REF : USER_TEXT_SENTINEL: check the plugin's files and how it starts ... \
+             ASSISTANT_TEXT_SENTINEL: listing the files first. ... Agent \"Background check\" \
+             finished\n\
+             hit project=pr_21cafa6a9e25db55 uuid=5c0f1a2b-3d4e-4f60-8172-93a4b5c6d7e8 ref=REF \
+             anchors=ma_9118b1c616e424d6 source=tool origin=ran score=4.037037 hit=m2 \
+             at=2026-09-01T06:00:02 | Bash: ls TOOL_CALL_SENTINEL\n\
+             read ref=REF:m1..m3 hit=m2 tools=true tool-results=false thinking=false \
+             subagents=false\n\
+             hit project=pr_21cafa6a9e25db55 uuid=5c0f1a2b-3d4e-4f60-8172-93a4b5c6d7e8 ref=REF \
+             anchors=ma_b64d652b4fc9ffef source=tool origin=output score=4.031250 hit=m3 \
+             at=2026-09-01T06:00:03 | Bash: ls TOOL_CALL_SENTINEL · TOOL_RESULT_SENTINEL\n\
+             read ref=REF:m2..m4 hit=m3 tools=false tool-results=true thinking=false \
+             subagents=false\n",
+        ),
+        (
+            "read REF:m2.1 --match TOOL",
+            "protocol agent-read cut=none chars=20000 policy=text+tools+tool-results \
+             over-budget=none matched-messages=2 tz=-04:00\n\
+             CONVERSATION\n\
+             day 2026-09-01\n\
+             m2.1 06:00:02 result=m3 slice=match=TOOL context=3 matches=1\n\
+             | >2: Bash: ls TOOL_CALL_SENTINEL\n\
+             m3 06:00:03 call=m2.1 slice=match=TOOL context=3 matches=1 \
+             anchor=ma_b64d652b4fc9ffef\n\
+             | >1: TOOL_RESULT_SENTINEL\n\
+             |  2: plugin.json\n",
+        ),
+    ]);
+}
+
+/// Each call address a read prints in `calls=` reads, outlines and searches
+/// the call and its result on `read`, `outline` and `within`.
+#[test]
+fn printed_call_addresses_run_on_every_command() {
+    let session = ClaudeSession::new();
+    let read = session.run("read REF:m2..m8");
+    let calls = read
+        .lines()
+        .filter_map(|record| atom(record, "calls"))
+        .flat_map(|calls| calls.split(','))
+        .map(str::to_owned)
+        .collect::<Vec<_>>();
+    assert!(calls.len() >= 3, "the read names its hidden calls:\n{read}");
+    let mut failing = Vec::new();
+    for call in &calls {
+        let result = format!("call={call}");
+        for command in [
+            format!("read REF:{call}"),
+            format!("outline REF:{call}"),
+            format!("within REF:{call} plugin --mode lexical"),
+        ] {
+            let output = session.run(&command);
+            let names_result = command.starts_with("within") || output.contains(&result);
+            if output.contains("agent-error") || !names_result {
+                failing.push(format!("{command}:\n{output}"));
+            }
+        }
+    }
+    assert!(
+        failing.is_empty(),
+        "each command shows the call's result:\n{}",
+        failing.join("\n")
+    );
+}
+
+/// A call's result in the call's own message, a Claude Code attachment, is
+/// a hit of `within` of the call, with its line and `origin=`.
+#[test]
+fn within_of_call_finds_result_in_calls_own_message() {
+    let session = ClaudeSession::new();
+    session.assert_prints(&[(
+        "within REF:m14.1 DIRECTORY_LISTING_SENTINEL --mode lexical",
+        "protocol agent-within mode=lexical cut=none chars=6000 policy=per-hit hits=1 \
+         tz=-04:00\n\
+         query text=DIRECTORY_LISTING_SENTINEL hits=1\n\
+         CONVERSATION:m14.1\n\
+         title project=pr_21cafa6a9e25db55 uuid=5c0f1a2b-3d4e-4f60-8172-93a4b5c6d7e8 \
+         ref=REF : USER_TEXT_SENTINEL: check the plugin's files and how it starts ... \
+         ASSISTANT_TEXT_SENTINEL: listing the files first. ... Agent \"Background check\" \
+         finished\n\
+         hit project=pr_21cafa6a9e25db55 uuid=5c0f1a2b-3d4e-4f60-8172-93a4b5c6d7e8 ref=REF \
+         anchors=ma_cd3e593aaa38e102 source=tool origin=read score=7.038462 hit=m14 \
+         at=2026-09-01T06:02:03 | List dir: plans · DIRECTORY_LISTING_SENTINEL.md\n\
+         read ref=REF:m13..m15 hit=m14 tools=true tool-results=true thinking=false \
+         subagents=false\n",
+    )]);
+}
+
+/// A match in a call's message outside the call is not a hit of `within`
+/// of the call, and a `--match` read of the call doesn't show it.
+#[test]
+fn call_address_leaves_out_rest_of_its_message() {
+    let session = ClaudeSession::new();
+    let within = session.run("within REF:m2.1 ASSISTANT_TEXT_SENTINEL --mode lexical");
+    assert!(
+        within.starts_with(
+            "protocol agent-within mode=lexical cut=none chars=6000 policy=per-hit hits=0 "
+        ),
+        "within of the call doesn't find its message's text:\n{within}"
+    );
+    let read = session.run("read REF:m2.1 --match ASSISTANT_TEXT_SENTINEL");
+    assert!(
+        read.contains(" matched-messages=0 ") && !read.contains("ASSISTANT_TEXT_SENTINEL: "),
+        "a --match read of the call doesn't show its message's text:\n{read}"
+    );
+}
+
+/// A range of one call reads, outlines and searches what the call's address
+/// does.
+#[test]
+fn range_of_one_call_names_what_the_call_names() {
+    let session = ClaudeSession::new();
+    session.assert_prints(&[(
+        "read REF:m2.1..1",
+        "protocol agent-read cut=none chars=20000 policy=text+tools+tool-results over-budget=none \
+         tz=-04:00\n\
+         CONVERSATION\n\
+         day 2026-09-01\n\
+         m2.1 06:00:02 result=m3\n\
+         | Bash: ls TOOL_CALL_SENTINEL\n\
+         m3 06:00:03 call=m2.1\n\
+         | TOOL_RESULT_SENTINEL\n\
+         | plugin.json\n",
+    )]);
+    let differing = differing_outputs(
+        &session,
+        &[
+            ("outline REF:m2.1..1", "outline REF:m2.1"),
+            (
+                "within REF:s2:m2.1..1 Subagent --mode lexical",
+                "within REF:s2:m2.1 Subagent --mode lexical",
+            ),
+            (
+                "read REF:m2.1..1 --match TOOL",
+                "read REF:m2.1 --match TOOL",
+            ),
+        ],
+    );
+    assert!(differing.is_empty(), "{}", differing.join("\n\n"));
+}
+
+/// `<ref>:ma_…` names the anchored message on `read`, `outline` and
+/// `within`, as `--anchor` does on each.
+#[test]
+fn anchor_after_ref_names_its_message_on_every_command() {
+    let session = ClaudeSession::new();
+    session.assert_prints(&[
+        (
+            "outline REF:ma_cb848a543e3d8e2d",
+            "protocol agent-outline cut=none chars=20000 policy=text+subagents messages=49 \
+             subagents=3 subagent-messages=5 at=2026-09-01T06:00:00 to=2026-09-01T06:34:01 \
+             tz=-04:00 hidden-thinking=1\n\
+             CONVERSATION\n\
+             subagent s2 type=Explore launch=m6 span=s2:m1..m3 report=m7 : Check how the plugin starts\n\
+             day 2026-09-01\n\
+             s2:m1 06:00:12..06:00:15 chars=62 | SPLICED_SUBAGENT_SENTINEL: the plugin starts from \
+             plugin.json.\n",
+        ),
+        (
+            "within REF:ma_cb848a543e3d8e2d plugin --mode lexical",
+            "protocol agent-within mode=lexical cut=none chars=6000 policy=per-hit hits=1 \
+             tz=-04:00\n\
+             query text=plugin hits=1\n\
+             CONVERSATION:s2:m1\n\
+             title project=pr_21cafa6a9e25db55 uuid=5c0f1a2b-3d4e-4f60-8172-93a4b5c6d7e8 \
+             ref=REF : USER_TEXT_SENTINEL: check the plugin's files and how it starts ... \
+             ASSISTANT_TEXT_SENTINEL: listing the files first. ... Agent \"Background check\" \
+             finished\n\
+             hit project=pr_21cafa6a9e25db55 uuid=5c0f1a2b-3d4e-4f60-8172-93a4b5c6d7e8 ref=REF \
+             anchors=ma_cb848a543e3d8e2d source=lexical origin=said score=4.008772 hit=s2:m1 \
+             at=2026-09-01T06:00:12 to=2026-09-01T06:00:15 | SUBAGENT_THINKING_SENTINEL: read \
+             plugin.json first.\n\
+             read ref=REF:s2:m1..m2 hit=s2:m1 tools=false tool-results=false thinking=true \
+             subagents=true\n",
+        ),
+    ]);
+    let differing = differing_outputs(
+        &session,
+        &[
+            (
+                "read REF:ma_cb848a543e3d8e2d",
+                "read REF --anchor ma_cb848a543e3d8e2d",
+            ),
+            (
+                "read REF:ma_cb848a543e3d8e2d -C 1",
+                "read REF --anchor ma_cb848a543e3d8e2d -C 1",
+            ),
+            (
+                "outline REF --anchor ma_cb848a543e3d8e2d",
+                "outline REF:ma_cb848a543e3d8e2d",
+            ),
+            (
+                "outline REF:ma_cb848a543e3d8e2d -C 1",
+                "outline REF:s2:m1 -C 1",
+            ),
+            (
+                "within REF --anchor ma_cb848a543e3d8e2d plugin --mode lexical",
+                "within REF:ma_cb848a543e3d8e2d plugin --mode lexical",
+            ),
+        ],
+    );
+    assert!(differing.is_empty(), "{}", differing.join("\n\n"));
+}
+
+/// Each anchor a `within` hit prints in `anchors=` runs after the ref on
+/// `read`, `outline` and `within`, as `--anchor` does.
+#[test]
+fn printed_anchors_run_after_ref_on_every_command() {
+    let session = ClaudeSession::new();
+    let hits = session.run("within REF plugin --mode lexical");
+    let anchors = hits
+        .lines()
+        .filter_map(|record| atom(record, "anchors"))
+        .flat_map(|anchors| anchors.split(','))
+        .collect::<Vec<_>>();
+    assert!(anchors.len() >= 3, "the hits print anchors:\n{hits}");
+    let pairs = anchors
+        .iter()
+        .flat_map(|anchor| {
+            [
+                (
+                    format!("read REF:{anchor}"),
+                    format!("read REF --anchor {anchor}"),
+                ),
+                (
+                    format!("outline REF:{anchor}"),
+                    format!("outline REF --anchor {anchor}"),
+                ),
+                (
+                    format!("within REF:{anchor} plugin --mode lexical"),
+                    format!("within REF --anchor {anchor} plugin --mode lexical"),
+                ),
+            ]
+        })
+        .collect::<Vec<_>>();
+    let pairs = pairs
+        .iter()
+        .map(|(command, equivalent)| (command.as_str(), equivalent.as_str()))
+        .collect::<Vec<_>>();
+    let differing = differing_outputs(&session, &pairs);
+    assert!(differing.is_empty(), "{}", differing.join("\n\n"));
+}
+
+/// In a read of two refs, an anchor or a call as the first doesn't change
+/// how the second reads.
+#[test]
+fn anchor_or_call_beside_another_ref_doesnt_change_how_it_reads() {
+    let session = ClaudeSession::new();
+    let m9 = |command: &str| {
+        let output = session.run(command);
+        output
+            .split_once("\nm9 ")
+            .map(|(_, rest)| rest.to_owned())
+            .unwrap_or_else(|| panic!("{command} reads m9:\n{output}"))
+    };
+    let beside_a_message = m9("read REF:m8 REF:m9");
+    for command in [
+        "read REF:ma_cb848a543e3d8e2d REF:m9",
+        "read REF:m2.1 REF:m9",
+    ] {
+        assert_eq!(
+            m9(command),
+            beside_a_message,
+            "{command} reads m9 as a read beside m8 does"
+        );
+    }
+}
+
+/// `read` reads a list of refs joined by `,` in one argument, as `refs=`
+/// prints it, and a part without a conversation ref uses the conversation
+/// ref before it. `outline` and `within` cover one ref: a list fails there,
+/// naming `read`.
+#[test]
+fn read_reads_list_of_refs_in_one_argument() {
+    let session = ClaudeSession::new();
+    let m3_and_m5 = "protocol agent-read cut=none chars=20000 policy=text over-budget=none \
+                     tz=-04:00 hidden-tool-results=2\n\
+                     CONVERSATION\n\
+                     day 2026-09-01\n\
+                     m3 hidden 06:00:03 tool-results=1 calls=m2.1\n\
+                     m5 hidden 06:00:07 tool-results=1 calls=m4.1\n\
+                     read refs=REF:m3,REF:m5 tools=false tool-results=true thinking=false \
+                     subagents=false\n";
+    session.assert_prints(&[
+        ("read REF:m3,m5", m3_and_m5),
+        ("read REF:m3 REF:m5", m3_and_m5),
+        ("read REF:m3 m5", m3_and_m5),
+        (
+            "outline REF:m3,m5",
+            "protocol agent-error kind=invalid-ref ref=REF:m3%2Cm5 \
+             detail=outline%20covers%20one%20ref%3B%20read%20a%20list%20of%20refs%20with%20\
+             agent%20read%20REF:m3%2Cm5\n",
+        ),
+        (
+            "within REF:m3,m5 plugin",
+            "protocol agent-error kind=invalid-ref ref=REF:m3%2Cm5 \
+             detail=within%20covers%20one%20ref%3B%20read%20a%20list%20of%20refs%20with%20\
+             agent%20read%20REF:m3%2Cm5\n",
+        ),
+    ]);
+    let recipe = session.run_read_record(&session.run("read REF:m3,m5"));
+    assert!(
+        recipe.contains("\nm3 06:00:03 call=m2.1 tool=Bash\n")
+            && recipe.contains("\nm5 06:00:07 from=s1 call=m4.1 tool=Task\n"),
+        "the printed refs=, as one argument, reads both refs:\n{recipe}"
+    );
+    let budgeted = session.run("read REF:m1..m8 --hit REF:m5 --budget 700");
+    let continued = session.run_continue_read_record(&budgeted);
+    assert!(
+        budgeted.contains(&format!(
+            "\ncontinue read refs={0}:m1..m4,{0}:s2:m1..m3,{0}:m7..m8 ",
+            session.reference
+        )) && ["\nm1 user ", "\ns2:m1 ", "\nm7 "]
+            .iter()
+            .all(|record| continued.contains(record)),
+        "the continue read record's refs=, as one argument, reads each ref:\n{budgeted}\n{continued}"
+    );
+}
+
+/// A message for each of `pairs` that differs, with both outputs. A pair
+/// differs when its first command prints another output than the second, or
+/// an error.
+fn differing_outputs(session: &ClaudeSession, pairs: &[(&str, &str)]) -> Vec<String> {
+    pairs
+        .iter()
+        .filter_map(|(command, equivalent)| {
+            let (output, expected) = (session.run(command), session.run(equivalent));
+            (output != expected || output.contains("agent-error")).then(|| {
+                format!("{command} prints what {equivalent} prints:\n{output}\n{expected}")
+            })
+        })
+        .collect()
+}
+
+/// On a sub-agent's call, an outline prints the call's record and its
+/// result's.
+#[test]
+fn outline_of_sub_agents_call_prints_call_and_its_result() {
+    let session = ClaudeSession::new();
+    session.assert_prints(&[(
+        "outline REF:s2:m2.1",
+        "protocol agent-outline cut=none chars=20000 policy=text+tools+tool-results+subagents \
+         messages=49 subagents=3 subagent-messages=5 at=2026-09-01T06:00:00 \
+         to=2026-09-01T06:34:01 tz=-04:00\n\
+         CONVERSATION\n\
+         subagent s2 type=Explore launch=m6 span=s2:m1..m3 report=m7 : Check how the plugin starts\n\
+         day 2026-09-01\n\
+         s2:m2.1 06:00:16 result=s2:m3 chars=105 | tool SubagentHandback input_keys=message \
+         UNDELIVERED_REPORT_SENTINEL: the plugin\n\
+         s2:m3 06:00:16 call=s2:m2.1 tool=SubagentHandback chars=135 | \
+         {\"success\":false,\"message\":\"Nothing was sent: SubagentHandback is not active for\n",
+    )]);
+}
+
+/// On a call's address, `-C` outlines the messages around the call's
+/// message with the call's flags.
+#[test]
+fn context_on_call_address_outlines_messages_around_its_message() {
+    let session = ClaudeSession::new();
+    let differing = differing_outputs(
+        &session,
+        &[(
+            "outline REF:m2.1 -C 1",
+            "outline REF:m1..m3 --tools --tool-results",
+        )],
+    );
+    assert!(differing.is_empty(), "{}", differing.join("\n\n"));
+}
+
+/// A `--hit` on a call's result is inside a read of the call.
+#[test]
+fn hit_on_calls_result_is_inside_read_of_call() {
+    let session = ClaudeSession::new();
+    let differing = differing_outputs(
+        &session,
+        &[
+            ("read REF:m2.1 --hit m3", "read REF:m2.1"),
+            (
+                "read REF:m2.1 --match TOOL --hit m3",
+                "read REF:m2.1 --match TOOL",
+            ),
+        ],
+    );
+    assert!(differing.is_empty(), "{}", differing.join("\n\n"));
 }
 
 /// An outline of an address whose messages are all hidden prints the

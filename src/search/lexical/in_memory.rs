@@ -124,17 +124,25 @@ impl SessionSearchTexts {
     /// The texts of `held`'s messages numbered `ordinals`, in ascending
     /// order, laid out as [`Self::read`] lays out a session's, and each
     /// text's place in the session by its index in the viewer's order.
+    /// Leaves out each text of message `ordinal` that `keeps_text(ordinal,
+    /// text)` refuses.
     pub(crate) fn read_messages(
         held: &HeldCopy<'_>,
         ordinals: &[usize],
+        keeps_text: &dyn Fn(usize, &str) -> bool,
     ) -> Result<(Self, Vec<ReadOrder>)> {
         let mut read = TextsInReadOrder::default();
         held.visit_message_search_texts(ordinals, |text| {
-            read.push(
-                layout_key(text.field, text.ordinal, text.order),
-                text.origin,
-                text.text,
-            );
+            if text
+                .ordinal
+                .is_none_or(|ordinal| keeps_text(ordinal, text.text))
+            {
+                read.push(
+                    layout_key(text.field, text.ordinal, text.order),
+                    text.origin,
+                    text.text,
+                );
+            }
             ControlFlow::Continue(())
         })?;
         let (texts, group_ends) = in_layout_order(std::slice::from_ref(&read));

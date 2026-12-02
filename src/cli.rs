@@ -325,15 +325,19 @@ pub struct AgentScopeArgs {
 #[derive(Debug, ClapArgs)]
 pub struct AgentWithinArgs {
     /// Conversation to search: a ch_ handle, a session ID, or a transcript
-    /// path, optionally followed by :mN, :mA..mB, :mN.. to the end, :sN for
-    /// one sub-agent, or :sN:mN, :sN:mA..mB or :sN:mN.. for its messages; it
-    /// searches the messages `agent read` of that address shows with every
-    /// visibility flag
+    /// path, optionally followed by :mN, :mA..mB, :mN.. to the end, :mN.K for
+    /// one call, :mN.K..L for several, :ma_<hex> for an anchored message,
+    /// :sN for one sub-agent, or :sN:mN, :sN:mA..mB, :sN:mN.., :sN:mN.K or
+    /// :sN:mN.K..L for its messages; it searches what `agent read` of that
+    /// address shows with every visibility flag
     #[arg(value_parser = non_empty_string)]
     pub conversation: String,
     /// Search query
     #[arg(value_parser = non_empty_string)]
     pub query: String,
+    /// Durable message anchor to search within one conversation
+    #[arg(long, value_parser = non_empty_string)]
+    pub anchor: Option<String>,
     /// Maximum number of results
     #[arg(long, value_parser = non_zero_usize)]
     pub top: Option<usize>,
@@ -384,8 +388,11 @@ pub struct AgentOutputFlags {
 pub struct AgentReadArgs {
     /// Conversations to read, each a ch_ handle, a session ID, or a transcript
     /// path, optionally followed by :mN, :mN..mM, :mN.. to the end, :mN.K for
-    /// one call, :sN for one sub-agent, or :sN:mN, :sN:mN..mM, :sN:mN..,
-    /// :sN:mN.K for its messages
+    /// one call, :mN.K..L for several, :ma_<hex> for an anchored message,
+    /// :sN for one sub-agent, or :sN:mN, :sN:mN..mM, :sN:mN.., :sN:mN.K,
+    /// :sN:mN.K..L for its messages. An argument can list refs joined by `,`,
+    /// as refs= prints them; an address alone uses the conversation ref
+    /// before it
     #[arg(required = true, value_parser = non_empty_string)]
     pub refs: Vec<String>,
     /// Durable message anchor to read within one conversation
@@ -451,10 +458,15 @@ pub struct AgentReadArgs {
 #[derive(Debug, ClapArgs)]
 pub struct AgentOutlineArgs {
     /// Conversation to outline: a ch_ handle, a session ID, or a transcript
-    /// path, optionally followed by :mN, :mN..mM, :mN.. to the end, :sN for
-    /// one sub-agent, or :sN:mN, :sN:mN..mM or :sN:mN.. for its messages
+    /// path, optionally followed by :mN, :mN..mM, :mN.. to the end, :mN.K for
+    /// one call, :mN.K..L for several, :ma_<hex> for an anchored message,
+    /// :sN for one sub-agent, or :sN:mN, :sN:mN..mM, :sN:mN.., :sN:mN.K or
+    /// :sN:mN.K..L for its messages
     #[arg(value_parser = non_empty_string)]
     pub conversation: String,
+    /// Durable message anchor to outline within one conversation
+    #[arg(long, value_parser = non_empty_string)]
+    pub anchor: Option<String>,
     /// Messages of the ref's thread before and after its messages that the
     /// outline covers; -B and -A set one side
     #[arg(short = 'C', long, value_name = "N")]
