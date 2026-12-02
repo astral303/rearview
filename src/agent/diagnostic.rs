@@ -5,6 +5,7 @@ use std::fmt;
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum AgentErrorKind {
     InvalidRef,
+    InvalidFlag,
     AmbiguousRef,
     NotFound,
     OutOfRange,
@@ -18,6 +19,7 @@ impl AgentErrorKind {
     pub fn as_str(self) -> &'static str {
         match self {
             Self::InvalidRef => "invalid-ref",
+            Self::InvalidFlag => "invalid-flag",
             Self::AmbiguousRef => "ambiguous-ref",
             Self::NotFound => "not-found",
             Self::OutOfRange => "out-of-range",
@@ -33,6 +35,9 @@ impl AgentErrorKind {
 pub struct AgentError {
     pub kind: AgentErrorKind,
     pub reference: Option<String>,
+    /// The fields the record prints after `ref=`, by name, such as
+    /// `flag=--top`.
+    pub fields: Vec<(&'static str, String)>,
     pub detail: String,
 }
 
@@ -41,12 +46,26 @@ impl AgentError {
         Self {
             kind,
             reference: reference.map(str::to_string),
+            fields: Vec::new(),
             detail: detail.into(),
         }
     }
 
     pub fn invalid_ref(reference: &str, detail: impl Into<String>) -> Self {
         Self::new(AgentErrorKind::InvalidRef, Some(reference), detail)
+    }
+
+    /// `flag` on `command`, naming `listing`, the commands whose help lists
+    /// it.
+    pub fn invalid_flag(flag: &str, command: &str, listing: &[&str]) -> Self {
+        Self {
+            fields: vec![("flag", flag.to_owned()), ("command", command.to_owned())],
+            ..Self::new(
+                AgentErrorKind::InvalidFlag,
+                None,
+                format!("{flag} is a flag of {}", listed(listing)),
+            )
+        }
     }
 
     pub fn out_of_range(reference: Option<&str>, detail: impl Into<String>) -> Self {
@@ -85,6 +104,15 @@ impl AgentError {
             _ => return None,
         };
         Some(Self::new(kind, Some(reference), warning.detail.clone()))
+    }
+}
+
+/// `names` as an English list: `a`, `a and b`, `a, b and c`.
+fn listed(names: &[&str]) -> String {
+    match names {
+        [] => String::new(),
+        [name] => (*name).to_owned(),
+        [first @ .., last] => format!("{} and {last}", first.join(", ")),
     }
 }
 
@@ -289,6 +317,7 @@ pub fn format_error(error: &AgentError) -> String {
         "agent-error",
         error.kind.as_str(),
         error.reference.as_deref(),
+        &error.fields,
         &error.detail,
     )
 }
@@ -305,6 +334,7 @@ pub fn format_warning(warning: &AgentWarning) -> String {
         "agent-warning",
         warning.kind.as_str(),
         warning.reference.as_deref(),
+        &[],
         &warning.detail,
     )
 }
@@ -391,11 +421,20 @@ pub fn format_warning_records(warnings: &[AgentWarning]) -> (usize, Vec<String>)
     (total, records)
 }
 
-fn format_record(protocol: &str, kind: &str, reference: Option<&str>, detail: &str) -> String {
+fn format_record(
+    protocol: &str,
+    kind: &str,
+    reference: Option<&str>,
+    fields: &[(&str, String)],
+    detail: &str,
+) -> String {
     let mut output = format!("protocol {protocol} kind={kind}");
     if let Some(reference) = reference {
         output.push_str(" ref=");
         output.push_str(&escape_atom(&sanitize_agent_text(reference)));
+    }
+    for (name, value) in fields {
+        output.push_str(&format!(" {name}={}", encode_detail(value)));
     }
     if !detail.is_empty() {
         output.push_str(" detail=");
@@ -432,6 +471,7 @@ mod tests {
     fn every_error_kind_has_stable_atom() {
         let cases = [
             (AgentErrorKind::InvalidRef, "invalid-ref"),
+            (AgentErrorKind::InvalidFlag, "invalid-flag"),
             (AgentErrorKind::AmbiguousRef, "ambiguous-ref"),
             (AgentErrorKind::NotFound, "not-found"),
             (AgentErrorKind::OutOfRange, "out-of-range"),
@@ -446,6 +486,19 @@ mod tests {
                 format!("protocol agent-error kind={atom} detail=detail\n")
             );
         }
+    }
+
+    #[test]
+    fn invalid_flag_error_names_flag_command_and_each_command_listing_flag() {
+        assert_eq!(
+            format_error(&AgentError::invalid_flag(
+                "--anchor",
+                "search",
+                &["within", "read", "outline"]
+            )),
+            "protocol agent-error kind=invalid-flag flag=--anchor command=search \
+             detail=--anchor%20is%20a%20flag%20of%20within%2C%20read%20and%20outline\n"
+        );
     }
 
     #[test]

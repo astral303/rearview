@@ -420,6 +420,11 @@
     visibility flags, `--tools`, `--tool-results`, `--thinking` and
     `--subagents`.
   - `agent outline` accepts `--hit <address>`.
+- Fix `agent` commands printing the parser's usage text, without `kind=`,
+  and exiting with status 2 for a flag of another `agent` command, such as
+  `agent read <ref> --top 3`. They now exit with status 1 and print an
+  `invalid-flag` error naming the commands whose help lists the flag:
+  `detail=--top is a flag of search and within`, percent-encoded.
 - Fix `tz=` naming the current UTC offset, not the session's, in an
   `agent read`, `agent outline` or `agent within` output without a message.
   - In that output, `agent outline` no longer adds the session's offset to
@@ -445,8 +450,9 @@
   - In a list, an address without a conversation ref uses the one before
     it: `agent read <ref>:m3,m5` reads m3 and m5, and so does
     `agent read <ref>:m3 m5`.
-  - `agent outline` and `agent within` of a list now fail with an error
-    naming `agent read`.
+  - `agent outline` and `agent within` of a list, and `agent outline` of
+    several refs such as `<ref>:m3 m5`, now fail with an error naming
+    `agent read`.
 - Fix `agent outline` of hidden messages alone, such as a tool result at
   `<ref>:m3`, printing its header alone. It now prints their `hidden` records
   and a `read` record.

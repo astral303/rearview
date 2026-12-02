@@ -1,11 +1,11 @@
-//! The whole output of `agent read`, `agent outline` and `agent within` for
-//! the commands of the agent command grid, run through [`AgentService`] on the
-//! Claude Code every-record session. The test's current date is in December,
+//! The whole output of the agent commands of the agent command grid, parsed
+//! as the binary parses them and run through [`AgentService`] on the Claude
+//! Code every-record session. The test's current date is in December,
 //! in US Eastern Time (`-05:00`); the session was written in September
 //! (`-04:00`).
 
 use crate::agent::service::AgentService;
-use crate::agent::test_support::{agent_command, atom, percent_decoded};
+use crate::agent::test_support::{atom, percent_decoded};
 use crate::cache_file::test_support::TemporaryCacheDirectory;
 use crate::clock::{TestClock, Zone};
 use crate::history;
@@ -90,13 +90,27 @@ impl ClaudeSession {
         self.run_words(&words.iter().map(String::as_str).collect::<Vec<_>>())
     }
 
-    /// [`Self::run`] of the command's words.
+    /// [`Self::run`] of the command's words. A command that doesn't parse
+    /// prints its `agent-error` record, or the parser's usage text.
     fn run_words(&self, words: &[&str]) -> String {
         let words = words
             .iter()
             .map(|word| word.replace("REF", &self.reference))
             .collect::<Vec<_>>();
-        let words = words.iter().map(String::as_str).collect::<Vec<_>>();
+        let arguments = ["rearview", "agent"]
+            .into_iter()
+            .chain(words.iter().map(String::as_str));
+        let command = match crate::cli::parse_args(arguments) {
+            Ok(crate::cli::Args {
+                command: Some(crate::cli::Commands::Agent { command }),
+                ..
+            }) => *command,
+            Ok(_) => panic!("{words:?} is an agent command"),
+            Err(crate::cli::ArgsFailure::Agent(error)) => {
+                return crate::agent::diagnostic::format_error(&error);
+            }
+            Err(crate::cli::ArgsFailure::Parser(error)) => return error.render().to_string(),
+        };
         let clock = TestClock::in_zone(Zone::UsEastern);
         clock.set_wall(
             chrono::DateTime::parse_from_rfc3339("2026-12-02T12:00:00Z")
@@ -109,7 +123,7 @@ impl ClaudeSession {
             Arc::new(clock),
         );
         AgentService::new(environment)
-            .execute(agent_command(&words))
+            .execute(command)
             .unwrap_or_else(crate::error_report)
     }
 
@@ -713,6 +727,42 @@ fn read_reads_list_of_refs_in_one_argument() {
             .iter()
             .all(|record| continued.contains(record)),
         "the continue read record's refs=, as one argument, reads each ref:\n{budgeted}\n{continued}"
+    );
+}
+
+/// A flag of another agent command fails with an `invalid-flag` error naming
+/// the commands whose help lists it, and several refs on `outline` with the
+/// error of their list. An unknown flag, such as a misspelt one, keeps the
+/// parser's usage text.
+#[test]
+fn flag_of_another_command_and_refs_on_outline_print_typed_errors() {
+    let session = ClaudeSession::new();
+    session.assert_prints(&[
+        (
+            "read REF --top 3",
+            "protocol agent-error kind=invalid-flag flag=--top command=read \
+             detail=--top%20is%20a%20flag%20of%20search%20and%20within\n",
+        ),
+        (
+            "outline REF -n 3",
+            "protocol agent-error kind=invalid-flag flag=-n command=outline \
+             detail=-n%20is%20a%20flag%20of%20sessions\n",
+        ),
+        (
+            "search plugin --anchor ma_cb848a543e3d8e2d",
+            "protocol agent-error kind=invalid-flag flag=--anchor command=search \
+             detail=--anchor%20is%20a%20flag%20of%20within%2C%20read%20and%20outline\n",
+        ),
+    ]);
+    assert_eq!(
+        session.run("outline REF:m3 m5"),
+        session.run("outline REF:m3,m5"),
+        "an outline of two refs prints the error of their list"
+    );
+    let unknown = session.run("read REF --zz");
+    assert!(
+        unknown.starts_with("error: unexpected argument '--zz' found"),
+        "an unknown flag prints the parser's usage text:\n{unknown}"
     );
 }
 

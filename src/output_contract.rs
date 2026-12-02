@@ -498,10 +498,13 @@ impl AgentOutputs {
         outputs.read.push_str(&records_of(&[
             &["agent", "read", UNKNOWN_HANDLE],
             &["agent", "read", "ch_zz"],
+            &["agent", "read", UNKNOWN_HANDLE, "--top", "3"],
+            &["agent", "read", UNKNOWN_HANDLE, "--zz", "3"],
         ]));
-        outputs
-            .outline
-            .push_str(&agent_command(&["agent", "outline", UNKNOWN_HANDLE]).record);
+        outputs.outline.push_str(&records_of(&[
+            &["agent", "outline", UNKNOWN_HANDLE],
+            &["agent", "outline", UNKNOWN_HANDLE, "m3"],
+        ]));
         outputs
     }
 }
@@ -820,10 +823,14 @@ fn agent_command(args: &[&str]) -> AgentCommandRun {
     let mut record = format!("$ rearview {}\n", quoted(args));
     let mut stdout = String::new();
     let argv = std::iter::once("rearview").chain(args.iter().copied());
-    match <crate::cli::Args as clap::Parser>::try_parse_from(argv) {
-        Err(error) => {
+    match crate::cli::parse_args(argv) {
+        Err(crate::cli::ArgsFailure::Parser(error)) => {
             record.push_str("--- error, exit 2\n");
             record.push_str(&error.render().to_string());
+        }
+        Err(crate::cli::ArgsFailure::Agent(error)) => {
+            record.push_str("--- stderr, exit 1\n");
+            record.push_str(&crate::agent::diagnostic::format_error(&error));
         }
         Ok(parsed) => {
             let Some(crate::cli::Commands::Agent { command }) = parsed.command else {

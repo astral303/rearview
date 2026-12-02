@@ -47,7 +47,6 @@ mod update;
 /// cache, and state directory name, and the prefix of release artifacts.
 pub(crate) const APP_NAME: &str = env!("CARGO_PKG_NAME");
 
-use clap::Parser;
 use cli::{Args, Commands, DeleteEmptyArgs};
 use clock::{Clock, SystemClock};
 use error::{AppError, Result};
@@ -345,7 +344,11 @@ fn truncate_delete_empty_preview(preview: &str) -> String {
 fn try_run(clock: Arc<dyn Clock>, reached: &ReachedBase) -> Result<()> {
     // `--help` and `--version` end the process in the parse, before the
     // pool starts.
-    let args = Args::parse();
+    let args = match cli::parse_args(std::env::args_os()) {
+        Ok(args) => args,
+        Err(cli::ArgsFailure::Agent(error)) => return Err(error.into()),
+        Err(cli::ArgsFailure::Parser(error)) => error.exit(),
+    };
     start_rayon_pool();
     run_with(
         args,
@@ -1064,6 +1067,7 @@ mod agent_command_tests {
     };
     use crate::history::provider::walk::SystemCanonicaliser;
     use crate::search::mode::SearchMode;
+    use clap::Parser;
     use cli::{AgentOutlineArgs, AgentOutputFlags, AgentReadArgs};
 
     fn key(project: &str, filename: &str) -> AgentConversationKey {

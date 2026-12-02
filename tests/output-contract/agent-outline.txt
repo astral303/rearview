@@ -469,3 +469,6 @@ protocol agent-warning kind=malformed-transcript ref=ch_74aec3f6df49 detail=skip
 $ rearview agent outline ch_000000000000
 --- stderr, exit 1
 protocol agent-error kind=not-found ref=ch_000000000000 detail=conversation%20ref%20ch_000000000000%20was%20not%20found
+$ rearview agent outline ch_000000000000 m3
+--- stderr, exit 1
+protocol agent-error kind=invalid-ref ref=ch_000000000000%2Cm3 detail=outline%20covers%20one%20ref%3B%20read%20a%20list%20of%20refs%20with%20agent%20read%20ch_000000000000%2Cm3

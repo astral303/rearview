@@ -170,6 +170,10 @@ the protocol adds it here, in the same pull request:
     argument before it: `read ch_…:m3 m5` reads m3 and m5.
   - A flag has one meaning on every command. A command accepts a flag that
     changes nothing for it.
+  - A command rejects a flag of another command when no record or recipe
+    pairs the flag with it. The `invalid-flag` error names the commands
+    whose help lists the flag, read from the parser's definitions, and
+    doesn't suggest an alternative.
   - Where grep or another common tool has a name and a behaviour for a
     feature, use both: a hit, its context, `-A`, `-B` and `-C`, inclusive
     ranges. One spelling has one meaning.
