@@ -11,7 +11,7 @@ use crate::semantic::index::{
     SemanticIndexState,
 };
 use crate::semantic::types::{ChunkHits, SemanticCancellationToken};
-use crate::tui::app::{SemanticProgress, SemanticResultMetadata};
+use crate::tui::app::{SemanticProgress, SemanticResultKind, SemanticResultMetadata};
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -771,6 +771,7 @@ fn semantic_search_response(
             (
                 hit.conversation_index,
                 SemanticResultMetadata {
+                    kind: SemanticResultKind::Embedded,
                     score_breakdown: hit.score_breakdown,
                     explanation,
                 },

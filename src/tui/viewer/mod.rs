@@ -638,10 +638,6 @@ pub struct ViewedConversation {
     pub entry_hashes: crate::history::sqlite_cache::EntryHashes,
     /// The `entry_index` of each entry of the passage the read was given, in
     /// entry order; empty without a passage.
-    #[expect(
-        dead_code,
-        reason = "no open carries a passage yet: the open at a semantic result's passage reads it"
-    )]
     pub passage_entries: Vec<usize>,
     /// `None` when the cache no longer lists the copy.
     pub row: Option<Box<crate::history::Conversation>>,

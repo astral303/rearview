@@ -57,10 +57,11 @@ pub(crate) use session_store::RefreshFailure;
 #[allow(unused_imports)]
 pub use types::{
     Action, AppMode, CopyIdentity, CountHighlight, DialogMode, DirectFile, Focus, HeaderRow,
-    LIST_LINES_PER_ITEM, ListScope, ListSearchMode, LoadingState, OpenSessionStatus, PendingRender,
-    PendingViewSearch, RowsRead, SemanticProgress, SemanticResultMetadata, StopPosition,
-    StopReveal, StopsArrival, TextBlockFocus, TuiSearchOptions, ViewSearchMode, ViewSpot,
-    ViewState, ViewStop, ViewStops, list_lines_per_item,
+    KeptPosition, LIST_LINES_PER_ITEM, ListScope, ListSearchMode, LoadingState, OpenSessionStatus,
+    PassageStart, PendingRender, PendingViewSearch, RowsRead, SemanticProgress, SemanticResultKind,
+    SemanticResultMetadata, StopPosition, StopReveal, StopsArrival, TextBlockFocus,
+    TuiSearchOptions, ViewSearchMode, ViewSpot, ViewState, ViewStop, ViewStops,
+    list_lines_per_item,
 };
 
 /// App state
@@ -1076,30 +1077,45 @@ impl App {
             self.set_status_until_loaded("Open is unavailable while the list loads");
             return false;
         }
-        let Some(row) = self
+        let Some(&index) = self
             .selected
             .and_then(|selected| self.filtered.get(selected))
-            .map(|&index| &self.conversations[index])
         else {
             return false;
         };
+        let row = &self.conversations[index];
         self.pending_open = Some(PendingOpen {
             path: row.path.clone(),
             source: row.source,
             since: self.clock().now(),
-            carried: self.carried_query(),
+            carried: self.carried_query(index),
             stage: OpenStage::Requested,
         });
         true
     }
 
-    /// The query an open carries into the viewer: the query the results on
-    /// screen answer. A session-ID lookup or an empty query carries none.
-    fn carried_query(&self) -> Option<view_state::CarriedQuery> {
+    /// The query an open of the row at `index` carries into the viewer: the
+    /// query the results on screen answer, with the passage of the row's
+    /// semantic result. A session-ID lookup or an empty query carries none.
+    fn carried_query(&self, index: usize) -> Option<view_state::CarriedQuery> {
         let query = self.shown_results_query().trim();
         (self.session_id_query.is_none() && !query.is_empty()).then(|| view_state::CarriedQuery {
             query: query.to_owned(),
+            passage: self.semantic_passage(index),
         })
+    }
+
+    /// The passage of the semantic result of the row at `index`, from its
+    /// first to its last message inside the list's window, as `agent search`
+    /// narrows a semantic hit; `None` for any other row.
+    fn semantic_passage(&self, index: usize) -> Option<crate::agent::refs::MessageRange> {
+        if self.list_search_mode != ListSearchMode::Semantic {
+            return None;
+        }
+        let passage = self.semantic_result_metadata(index)?.passage()?;
+        self.conversations[index]
+            .message_times
+            .narrowed_to(passage, &self.list_window)
     }
 
     /// The action that selects the selected session and exits. While the

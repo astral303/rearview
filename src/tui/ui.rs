@@ -15,7 +15,8 @@ use crate::search::{LexicalEvidence, ListLine, SearchOrigin};
 use crate::tui::actions_menu::{self, ActionAvailability, SessionAction};
 use crate::tui::app::{
     App, AppMode, DialogMode, HeaderRow, ListSearchMode, LoadingState, OpenSessionStatus,
-    RowCounts, RowLine, SemanticResultMetadata, ViewSearchMode, ViewState, list_lines_per_item,
+    RowCounts, RowLine, SemanticResultMetadata, StopPosition, ViewSearchMode, ViewState,
+    list_lines_per_item,
 };
 use crate::tui::theme::{self, Theme};
 use crate::tui::viewer::{
@@ -1302,8 +1303,14 @@ fn view_search_spans(
     let stops = &state.search_stops;
     let count = app.view_search_status_text().or_else(|| {
         stops.rule.map(|_| {
-            let position = stops.current_index().map_or(0, |index| index + 1);
-            format!("{position}/{}", stops.stops.len())
+            let count = stops.stops.len();
+            match stops.position {
+                StopPosition::Before(_) => format!("passage · 0/{count}"),
+                StopPosition::On(_) => {
+                    let position = stops.current_index().map_or(0, |index| index + 1);
+                    format!("{position}/{count}")
+                }
+            }
         })
     });
     let label = [
@@ -2840,7 +2847,8 @@ mod tests {
     };
     use crate::tui::actions_menu::MenuAvailability;
     use crate::tui::app::{
-        CountHighlight, ListScope, SemanticProgress, SemanticResultMetadata, TuiSearchOptions,
+        CountHighlight, ListScope, SemanticProgress, SemanticResultKind, SemanticResultMetadata,
+        TuiSearchOptions,
     };
     use crate::tui::semantic_worker::{SemanticSearchMessage, SemanticSearchResponse};
     use crate::tui::viewer::ToolDisplayMode;
@@ -3604,6 +3612,7 @@ mod tests {
         rationale_kind: SemanticRationaleKind,
     ) -> SemanticResultMetadata {
         SemanticResultMetadata {
+            kind: SemanticResultKind::Embedded,
             score_breakdown,
             explanation: SemanticExplanation {
                 quality: SemanticQuality::Strong,
@@ -4502,6 +4511,42 @@ mod tests {
             .map(|x| cell_fg(terminal, x as u16, 0))
             .collect();
         (plain, total)
+    }
+
+    #[test]
+    fn bar_before_stop_at_80_columns_shows_passage_count_and_keys() {
+        use crate::tui::app::{ViewStop, ViewStops};
+        let dir = tempfile::tempdir().unwrap();
+        let app = viewer_app(&dir);
+        let stop_in_entry = |entry_index| ViewStop {
+            place: crate::tui::viewer::StopPlace::first_of(entry_index),
+            kind: crate::tui::viewer::StopBlockKind::Text,
+            line: 0..1,
+            rank: 0,
+        };
+        let state = ViewState {
+            search_mode: ViewSearchMode::Active,
+            search_query: "granite quarry survey".to_owned(),
+            search_stops: ViewStops {
+                rule: Some(crate::search::lexical::stops::StopRule::EveryTerm),
+                stops: (0..37).map(stop_in_entry).collect(),
+                position: StopPosition::Before(12),
+                first_index: 0,
+            },
+            ..view_state(&app).clone()
+        };
+        let mut terminal = Terminal::new(TestBackend::new(80, 1)).unwrap();
+        terminal
+            .draw(|frame| render_view_status_bar(frame, &app, &state, frame.area()))
+            .unwrap();
+
+        let line = row_text(&terminal, 0);
+
+        assert!(
+            line.trim_end().ends_with("│  passage · 0/37  Esc clear"),
+            "the count and `Esc` show; the query and the keys to the next and previous \
+             matches are dropped: {line:?}"
+        );
     }
 
     #[test]

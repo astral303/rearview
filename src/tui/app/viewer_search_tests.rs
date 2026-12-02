@@ -352,6 +352,40 @@ fn next_stop_key_before_stops_arrive_doesnt_move() {
 }
 
 #[test]
+fn position_before_stop_steps_to_neighbouring_stops_and_wraps() {
+    let stop_in_entry = |entry_index| ViewStop {
+        place: crate::tui::viewer::StopPlace::first_of(entry_index),
+        kind: crate::tui::viewer::StopBlockKind::Text,
+        line: 0..1,
+        rank: 0,
+    };
+    let stops_before = |index| ViewStops {
+        rule: None,
+        stops: vec![stop_in_entry(1), stop_in_entry(4), stop_in_entry(7)],
+        position: StopPosition::Before(index),
+        first_index: 0,
+    };
+
+    let steps: Vec<_> = [0, 1, 3]
+        .map(|index| {
+            let stops = stops_before(index);
+            (stops.next_index(), stops.previous_index())
+        })
+        .into();
+
+    assert_eq!(
+        steps,
+        [(Some(0), Some(2)), (Some(1), Some(0)), (Some(0), Some(2))],
+        "from before stop i, `n` goes to stop i and `N` to stop i - 1; before the \
+         first stop `N` wraps to the last, and after the last `n` wraps to the first"
+    );
+    assert!(
+        stops_before(2).current_stop().is_none(),
+        "a position before a stop isn't on any stop"
+    );
+}
+
+#[test]
 fn view_moved_while_search_runs_stays_where_it_was_moved() {
     let (worker, gate) = gated_worker(true);
     let (_dir, mut app) = viewer_of(&stop_below_first_screen(), worker);

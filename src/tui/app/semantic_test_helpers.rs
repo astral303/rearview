@@ -62,7 +62,21 @@ pub(crate) fn test_semantic_metadata(
     conversation_index: usize,
     evidence_preview: &str,
 ) -> SemanticResultMetadata {
+    test_semantic_metadata_of_passage(
+        conversation_index,
+        evidence_preview,
+        crate::agent::refs::MessageRange::single(1),
+    )
+}
+
+/// The metadata of an embedded passage, the messages in `passage`.
+pub(crate) fn test_semantic_metadata_of_passage(
+    conversation_index: usize,
+    evidence_preview: &str,
+    passage: crate::agent::refs::MessageRange,
+) -> SemanticResultMetadata {
     SemanticResultMetadata {
+        kind: SemanticResultKind::Embedded,
         score_breakdown: SemanticScoreBreakdown::new(1.0, 0.0),
         explanation: SemanticExplanation {
             quality: SemanticQuality::Strong,
@@ -74,7 +88,7 @@ pub(crate) fn test_semantic_metadata(
                 conversation_index,
                 session: "test-session".to_string(),
                 chunk_index: 0,
-                message_range: crate::agent::refs::MessageRange::single(1),
+                message_range: passage,
             },
         },
     }
