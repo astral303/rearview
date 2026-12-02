@@ -262,7 +262,7 @@ impl HitContextArgs {
 #[derive(Debug, ClapArgs)]
 pub struct AgentSessionsArgs {
     /// Maximum sessions to list; 20 by default
-    #[arg(long, short = 'n', value_parser = non_zero_usize)]
+    #[arg(long, short = 'n', visible_alias = "top", value_parser = non_zero_usize)]
     pub limit: Option<usize>,
     /// Output budget in Unicode characters
     #[arg(long, value_parser = non_zero_usize, conflicts_with = "no_budget")]
@@ -285,15 +285,25 @@ pub struct AgentSessionsArgs {
     pub unused_search_flags: UnusedSearchFlags,
 }
 
-// The context flags and visibility flags of `agent search`, which an agent
-// copies into an `agent sessions` command. A list of sessions doesn't have
-// hits or message content to apply them to.
+// An agent copies `agent search`'s context flags, visibility flags, `--mode`
+// and its short forms into an `agent sessions` command; a list of sessions
+// doesn't have hits or message content to apply them to.
 #[derive(Debug, Default, ClapArgs)]
 #[expect(
     dead_code,
     reason = "accepted and changing nothing: nothing reads them"
 )]
 pub struct UnusedSearchFlags {
+    #[arg(long, value_enum, hide = true)]
+    mode: Option<SearchMode>,
+    #[arg(long, hide = true)]
+    lexical: bool,
+    #[arg(long, hide = true)]
+    semantic: bool,
+    #[arg(long, hide = true)]
+    exact: bool,
+    #[arg(long, hide = true)]
+    hybrid: bool,
     #[arg(short = 'B', long, value_name = "N", hide = true)]
     before_context: Option<usize>,
     #[arg(short = 'A', long, value_name = "N", hide = true)]
@@ -1214,13 +1224,30 @@ mod tests {
     }
 
     #[test]
-    fn agent_sessions_accepts_n_as_its_limit() {
-        let args = Args::try_parse_from(["rearview", "agent", "sessions", "-n", "3"]).unwrap();
+    fn agent_sessions_accepts_n_and_top_as_its_limit() {
+        for flag in ["-n", "--top"] {
+            let args = Args::try_parse_from(["rearview", "agent", "sessions", flag, "3"]).unwrap();
 
-        match agent_command(args) {
-            AgentCommand::Sessions(sessions) => assert_eq!(sessions.limit, Some(3)),
-            other => panic!("unexpected command: {other:?}"),
+            match agent_command(args) {
+                AgentCommand::Sessions(sessions) => assert_eq!(sessions.limit, Some(3), "{flag}"),
+                other => panic!("unexpected command: {other:?}"),
+            }
         }
+    }
+
+    /// `--top` beside `--limit` or `-n` fails as `-n` given twice fails.
+    #[test]
+    fn agent_sessions_top_beside_limit_fails_as_limit_given_twice() {
+        let fails = |flags: &[&str]| {
+            Args::try_parse_from([&["rearview", "agent", "sessions"][..], flags].concat())
+                .expect_err("the limit is given twice")
+                .kind()
+        };
+
+        let twice = fails(&["-n", "3", "-n", "4"]);
+        assert_eq!(twice, clap::error::ErrorKind::ArgumentConflict);
+        assert_eq!(fails(&["--top", "3", "-n", "4"]), twice);
+        assert_eq!(fails(&["--limit", "3", "--top", "4"]), twice);
     }
 
     #[test]
@@ -1437,6 +1464,11 @@ mod tests {
             &["--tool-results"],
             &["--thinking"],
             &["--subagents"],
+            &["--mode", "lexical"],
+            &["--lexical"],
+            &["--semantic"],
+            &["--exact"],
+            &["--hybrid"],
         ] {
             let args = [&["rearview", "agent", "sessions"][..], flags].concat();
             assert!(
@@ -1463,6 +1495,11 @@ mod tests {
             "--tool-results",
             "--thinking",
             "--subagents",
+            "--mode",
+            "--lexical",
+            "--semantic",
+            "--exact",
+            "--hybrid",
         ] {
             assert!(
                 !sessions_help.contains(flag),

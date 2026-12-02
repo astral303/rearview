@@ -6,7 +6,7 @@ use super::Args;
 use crate::agent::diagnostic::AgentError;
 use crate::error::AppError;
 use clap::error::{ContextKind, ContextValue, ErrorKind};
-use clap::{ArgAction, Command, CommandFactory};
+use clap::{Arg, ArgAction, Command, CommandFactory};
 use std::ffi::OsString;
 
 /// The agent error for `error`, the parser's failure on `arguments`, the
@@ -103,20 +103,29 @@ fn leaves_required_argument_unfilled(arguments: &[OsString], position: usize) ->
 }
 
 /// True when `command`'s help lists `flag`, a long flag such as `--top` or
-/// a short one such as `-n`. A command also accepts flags that change
-/// nothing for it and that its help doesn't list.
+/// a short one such as `-n`, as a name or a visible alias. A command also
+/// accepts flags that change nothing for it and that its help doesn't list.
 fn lists_flag(command: &Command, flag: &str) -> bool {
     command
         .get_arguments()
         .filter(|argument| !argument.is_hide_set())
-        .any(|argument| {
-            argument
-                .get_long()
-                .is_some_and(|long| flag == format!("--{long}"))
-                || argument
-                    .get_short()
-                    .is_some_and(|short| flag == format!("-{short}"))
-        })
+        .any(|argument| listed_spellings(argument).any(|spelling| spelling == flag))
+}
+
+/// Each spelling of `argument`'s flag its help lists: `--long`, `-s` and
+/// their visible aliases.
+fn listed_spellings(argument: &Arg) -> impl Iterator<Item = String> + '_ {
+    let longs = argument
+        .get_long()
+        .into_iter()
+        .chain(argument.get_visible_aliases().into_iter().flatten())
+        .map(|long| format!("--{long}"));
+    let shorts = argument
+        .get_short()
+        .into_iter()
+        .chain(argument.get_visible_short_aliases().into_iter().flatten())
+        .map(|short| format!("-{short}"));
+    longs.chain(shorts)
 }
 
 /// The error `agent outline` prints for the list of the refs `arguments`
@@ -181,13 +190,23 @@ mod tests {
             .map_or_else(|error| error.kind() != ErrorKind::UnknownArgument, |_| true)
     }
 
-    /// Each spelling of `argument`'s flag: `--long` and `-s`.
+    /// Each spelling of `argument`'s flag a help lists: `--long`, `-s` and
+    /// their visible aliases, such as `--top` of `sessions`'s `--limit`.
     fn spellings(argument: &Arg) -> Vec<String> {
+        let aliases = argument.get_visible_aliases().unwrap_or_default();
+        let short_aliases = argument.get_visible_short_aliases().unwrap_or_default();
         argument
             .get_long()
-            .map(|long| format!("--{long}"))
             .into_iter()
-            .chain(argument.get_short().map(|short| format!("-{short}")))
+            .chain(aliases)
+            .map(|long| format!("--{long}"))
+            .chain(
+                argument
+                    .get_short()
+                    .into_iter()
+                    .chain(short_aliases)
+                    .map(|short| format!("-{short}")),
+            )
             .collect()
     }
 
@@ -272,7 +291,29 @@ mod tests {
         assert_eq!(
             failure_of(&["rearview", "agent", "read", "x", "--top=3"]).unwrap(),
             "protocol agent-error kind=invalid-flag flag=--top command=read \
-             detail=--top%20is%20a%20flag%20of%20search%20and%20within\n"
+             detail=--top%20is%20a%20flag%20of%20sessions%2C%20search%20and%20within\n"
+        );
+    }
+
+    /// The detail names a command whose help lists the flag as an alias,
+    /// such as `--top` of `sessions`, and leaves out a command accepting it
+    /// unlisted, such as `--mode` and `--semantic` on `sessions`.
+    #[test]
+    fn invalid_flag_names_commands_listing_flag_as_alias_and_not_unlisted_ones() {
+        assert_eq!(
+            failure_of(&["rearview", "agent", "outline", "x", "--top", "3"]).unwrap(),
+            "protocol agent-error kind=invalid-flag flag=--top command=outline \
+             detail=--top%20is%20a%20flag%20of%20sessions%2C%20search%20and%20within\n"
+        );
+        assert_eq!(
+            failure_of(&["rearview", "agent", "read", "x", "--mode", "lexical"]).unwrap(),
+            "protocol agent-error kind=invalid-flag flag=--mode command=read \
+             detail=--mode%20is%20a%20flag%20of%20search%20and%20within\n"
+        );
+        assert_eq!(
+            failure_of(&["rearview", "agent", "read", "x", "--semantic"]).unwrap(),
+            "protocol agent-error kind=invalid-flag flag=--semantic command=read \
+             detail=--semantic%20is%20a%20flag%20of%20search%20and%20within\n"
         );
     }
 
@@ -287,7 +328,7 @@ mod tests {
             assert_eq!(
                 failure_of(words).unwrap(),
                 "protocol agent-error kind=invalid-flag flag=--top command=outline \
-                 detail=--top%20is%20a%20flag%20of%20search%20and%20within\n",
+                 detail=--top%20is%20a%20flag%20of%20sessions%2C%20search%20and%20within\n",
                 "{words:?} prints the invalid-flag error of --top"
             );
         }

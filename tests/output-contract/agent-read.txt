@@ -3111,7 +3111,7 @@ $ rearview agent read ch_zz
 protocol agent-error kind=invalid-ref ref=ch_zz detail=conversation%20ref%20is%20too%20short%3B%20use%20at%20least%208%20hex%20characters
 $ rearview agent read ch_000000000000 --top 3
 --- stderr, exit 1
-protocol agent-error kind=invalid-flag flag=--top command=read detail=--top%20is%20a%20flag%20of%20search%20and%20within
+protocol agent-error kind=invalid-flag flag=--top command=read detail=--top%20is%20a%20flag%20of%20sessions%2C%20search%20and%20within
 $ rearview agent read ch_000000000000 --zz 3
 --- error, exit 2
 error: unexpected argument '--zz' found

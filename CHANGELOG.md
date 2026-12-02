@@ -418,17 +418,17 @@
     and the flags that show those messages. `match=` is percent-encoded:
     `match=cargo%20test` is `--match "cargo test"`.
 - Fix `agent sessions` and `agent outline` rejecting flags an agent copies
-  from another command. They now accept them, and the flags change nothing
-  there:
-  - `agent sessions` accepts the context flags, `-B`, `-A` and `-C`, and the
-    visibility flags, `--tools`, `--tool-results`, `--thinking` and
-    `--subagents`.
-  - `agent outline` accepts `--hit <address>`.
+  from another command. They now accept them:
+  - `agent sessions --top N` lists N sessions.
+  - `agent sessions` accepts `--mode`, `--lexical`, `--semantic`, `--exact`,
+    `--hybrid`, `-B`, `-A`, `-C`, `--tools`, `--tool-results`, `--thinking`
+    and `--subagents`, and they change nothing there.
+  - `agent outline` accepts `--hit <address>`, and it changes nothing there.
 - Fix `agent` commands printing the parser's usage text, without `kind=`,
   and exiting with status 2 for a flag of another `agent` command, such as
   `agent read <ref> --top 3`. They now exit with status 1 and print an
   `invalid-flag` error naming the commands whose help lists the flag:
-  `detail=--top is a flag of search and within`, percent-encoded.
+  `detail=--top is a flag of sessions, search and within`, percent-encoded.
 - Fix `tz=` naming the current UTC offset, not the session's, in an
   `agent read`, `agent outline` or `agent within` output without a message.
   - In that output, `agent outline` no longer adds the session's offset to

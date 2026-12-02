@@ -1318,7 +1318,7 @@ fn flag_of_another_agent_command_exits_with_typed_error() {
     assert_eq!(
         String::from_utf8_lossy(&invalid.stderr),
         "protocol agent-error kind=invalid-flag flag=--top command=read \
-         detail=--top%20is%20a%20flag%20of%20search%20and%20within\n"
+         detail=--top%20is%20a%20flag%20of%20sessions%2C%20search%20and%20within\n"
     );
 
     let unknown = run(config.path(), &["agent", "read", "ch_0123456789ab", "--zz"]);

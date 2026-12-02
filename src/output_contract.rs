@@ -360,6 +360,7 @@ const SESSIONS_CASES: &[&[&str]] = &[
     &["agent", "sessions"],
     &["agent", "sessions", "--no-budget"],
     &["agent", "sessions", "--limit", "3"],
+    &["agent", "sessions", "--top", "3", "--mode", "lexical"],
     &["agent", "sessions", "--offset", "3", "--limit", "3"],
     &["agent", "sessions", "--budget", "500"],
     &["agent", "sessions", "--budget", "1200"],

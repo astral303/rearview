@@ -742,7 +742,7 @@ fn flag_of_another_command_and_refs_on_outline_print_typed_errors() {
         (
             "read REF --top 3",
             "protocol agent-error kind=invalid-flag flag=--top command=read \
-             detail=--top%20is%20a%20flag%20of%20search%20and%20within\n",
+             detail=--top%20is%20a%20flag%20of%20sessions%2C%20search%20and%20within\n",
         ),
         (
             "outline REF -n 3",
@@ -1186,6 +1186,34 @@ fn tail_of_sub_agent_covers_its_report() {
              subagents=false\n",
         ),
     ]);
+}
+
+/// `sessions --top N` lists N sessions, as `-n N` does, and `sessions
+/// --mode` and its short forms change nothing.
+#[test]
+fn sessions_top_lists_as_many_sessions_as_limit() {
+    let session = ClaudeSession::new();
+    session.assert_prints(&[(
+        "sessions --all --top 1",
+        "protocol agent-sessions cut=none chars=6000 tz=-04:00\n\
+         sessions matched=1 offset=0 listed=1\n\
+         session project=pr_21cafa6a9e25db55 uuid=5c0f1a2b-3d4e-4f60-8172-93a4b5c6d7e8 ref=REF \
+         agent=claude messages=49 subagents=3 subagent-messages=5 at=2026-09-01T06:00:00 \
+         to=2026-09-01T06:34:01 : USER_TEXT_SENTINEL: check the plugin's files and how it \
+         starts ... ASSISTANT_TEXT_SENTINEL: listing the files first. ...\n",
+    )]);
+    let differing = differing_outputs(
+        &session,
+        &[
+            ("sessions --all --top 1", "sessions --all -n 1"),
+            ("sessions --all --mode semantic", "sessions --all"),
+            ("sessions --all --lexical", "sessions --all"),
+            ("sessions --all --semantic", "sessions --all"),
+            ("sessions --all --exact", "sessions --all"),
+            ("sessions --all --hybrid", "sessions --all"),
+        ],
+    );
+    assert!(differing.is_empty(), "{}", differing.join("\n\n"));
 }
 
 /// A message for each of `pairs` that differs, with both outputs. A pair

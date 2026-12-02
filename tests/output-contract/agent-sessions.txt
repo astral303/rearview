@@ -31,6 +31,15 @@ session project=pr_d1f3a41d6218050d uuid=session_0f000000-0000-4000-8000-0000000
 session project=pr_8e04fd81f1edba6b uuid=019f0000-0000-7000-8000-00000000000a ref=ch_74aec3f6df49 agent=codex messages=70 subagents=2 subagent-messages=5 at=2026-08-01T06:00:02 to=2026-08-01T06:03:51 : active codex question ... codex answer searchable ... follow-up question
 continue sessions offset=3 action=rerun-with-offset
 protocol agent-warning kind=malformed-transcript count=2
+$ rearview agent sessions --top 3 --mode lexical
+--- stdout
+protocol agent-sessions cut=none chars=6000 tz=-04:00 warnings=2 warning-records=1
+sessions matched=7 offset=0 listed=3
+session project=pr_21cafa6a9e25db55 uuid=5c0f1a2b-3d4e-4f60-8172-93a4b5c6d7e8 ref=ch_581699c40efc agent=claude messages=49 subagents=3 subagent-messages=5 at=2026-09-01T06:00:00 to=2026-09-01T06:34:01 : USER_TEXT_SENTINEL: check the plugin's files and how it starts ... ASSISTANT_TEXT_SENTINEL: listing the files first. ...
+session project=pr_d1f3a41d6218050d uuid=session_0f000000-0000-4000-8000-000000000001 ref=ch_0b26e45343df agent=kimi messages=31 subagents=1 subagent-messages=3 at=2026-08-06T06:00:01 to=2026-08-06T06:03:21 : kimi title
+session project=pr_8e04fd81f1edba6b uuid=019f0000-0000-7000-8000-00000000000a ref=ch_74aec3f6df49 agent=codex messages=70 subagents=2 subagent-messages=5 at=2026-08-01T06:00:02 to=2026-08-01T06:03:51 : active codex question ... codex answer searchable ... follow-up question
+continue sessions offset=3 action=rerun-with-offset
+protocol agent-warning kind=malformed-transcript count=2
 $ rearview agent sessions --offset 3 --limit 3
 --- stdout
 protocol agent-sessions cut=none chars=6000 tz=-05:00 warnings=2 warning-records=1
