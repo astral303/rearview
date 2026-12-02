@@ -393,9 +393,14 @@
   - A semantic hit's preview can start before the address.
 - Fix `agent read --match` rejecting a range, a sub-agent, a whole session or
   several refs. It now prints each message with a matching line as a read of
-  that message alone prints it, and leaves out the others.
+  that message alone prints it.
   - The header counts the messages with a matching line, such as
     `matched-messages=2`, on every `--match` read.
+  - Hidden messages that match print as `hidden` records, and the header
+    counts them in `hidden-matched-messages=`.
+  - A read without a shown match ends with a `read` record that has `match=`
+    and the flags that show those messages. `match=` is percent-encoded:
+    `match=cargo%20test` is `--match "cargo test"`.
 - Fix `agent sessions` and `agent outline` rejecting flags an agent copies
   from another command. They now accept them, and the flags change nothing
   there:
@@ -407,6 +412,10 @@
   `agent read`, `agent outline` or `agent within` output without a message.
   - In that output, `agent outline` no longer adds the session's offset to
     `at=` and `to=`.
+- Fix `agent read <ref>:m3 --lines 1..2` of a hidden message printing a
+  `read` record without `lines=`.
+  - A range that starts past the message's last line now fails with
+    `out-of-range`.
 
 #### Claude Code
 

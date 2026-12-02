@@ -128,10 +128,11 @@ first messages.
 
 Copy an emitted `read ref=...` or `refs=...` recipe into the next command.
 Preserve its visibility policy: add the CLI flag for each `=true` and leave
-`=false` categories hidden; `lines=K..N` is `--lines K..N`, and `hit=m8` is
-`--hit m8`, which keeps the hit first when the budget truncates the read. A
-read hiding every message ends with one. Do not treat hit order, scores,
-ranks, or chunks as stable addresses.
+`=false` categories hidden; `lines=K..N` is `--lines K..N`, `match=` is
+percent-encoded (`match=cargo%20test` is `--match "cargo test"`), and
+`hit=m8` is `--hit m8`, which keeps the hit first when the budget truncates
+the read. A read hiding every message ends with one.
+Do not treat hit order, scores, ranks, or chunks as stable addresses.
 
 A hit's recipe reads one message of context before and after the hit, in
 the hit's thread. `-B N` sets the messages before, `-A N` those after and
@@ -176,7 +177,9 @@ Sliced output numbers content lines, each below its message's or call's
 record. A `>` marks a matching line, and `...` marks omitted lines between
 match windows. With `--match`, `-B N` and `-A N` set the lines before and
 after each match. `--lines` requires one single-message ref. `--match`
-accepts any address and prints only the messages with a matching line.
+accepts any address and prints only the messages with a matching line and
+the `hidden` records of hidden messages that match
+(`hidden-matched-messages=`).
 Repeat it to match lines containing any of several texts:
 `--match B9 --match B12`.
 

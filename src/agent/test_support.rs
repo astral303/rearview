@@ -253,6 +253,23 @@ pub fn atom<'a>(line: &'a str, name: &str) -> Option<&'a str> {
         .find_map(|field| field.strip_prefix(name)?.strip_prefix('='))
 }
 
+/// `atom` with each `%XX` replaced by its byte.
+pub fn percent_decoded(atom: &str) -> String {
+    let mut bytes = Vec::new();
+    let mut rest = atom.as_bytes();
+    while let Some((&byte, after)) = rest.split_first() {
+        if byte == b'%' {
+            let hex = std::str::from_utf8(&after[..2]).unwrap();
+            bytes.push(u8::from_str_radix(hex, 16).unwrap());
+            rest = &after[2..];
+        } else {
+            bytes.push(byte);
+            rest = after;
+        }
+    }
+    String::from_utf8(bytes).unwrap()
+}
+
 /// A first and a last time, as instants: output that crosses an offset change
 /// shows a later time at an earlier wall-clock time.
 pub type RecordTimes = (DateTime<FixedOffset>, DateTime<FixedOffset>);

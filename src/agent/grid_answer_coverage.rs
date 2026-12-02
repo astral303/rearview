@@ -5,7 +5,7 @@
 //! (`-04:00`).
 
 use crate::agent::service::AgentService;
-use crate::agent::test_support::agent_command;
+use crate::agent::test_support::{agent_command, percent_decoded};
 use crate::cache_file::test_support::TemporaryCacheDirectory;
 use crate::clock::{TestClock, Zone};
 use crate::history;
@@ -49,8 +49,36 @@ impl ClaudeSession {
     /// in a word replaced by the session's reference; the error record for a
     /// command that fails.
     fn run(&self, command: &str) -> String {
-        let words = command
-            .split(' ')
+        self.run_words(&command.split(' ').collect::<Vec<_>>())
+    }
+
+    /// The output of the `agent read` command the `read` record of `output`
+    /// names, each `match=` decoded into a `--match`.
+    fn run_read_record(&self, output: &str) -> String {
+        let record = output
+            .lines()
+            .find(|line| line.starts_with("read "))
+            .unwrap_or_else(|| panic!("the output ends with a read record:\n{output}"));
+        let mut words = vec!["read".to_owned()];
+        for field in record.split_whitespace().skip(1) {
+            let (name, value) = field.split_once('=').unwrap();
+            match (name, value) {
+                ("ref" | "refs", refs) => words.extend(refs.split(';').map(str::to_owned)),
+                ("match", text) => words.extend(["--match".to_owned(), percent_decoded(text)]),
+                ("context", lines) => words.extend(["--context".to_owned(), lines.to_owned()]),
+                ("lines", range) => words.extend(["--lines".to_owned(), range.to_owned()]),
+                (flag, "true") => words.push(format!("--{flag}")),
+                (_, "false") => {}
+                _ => panic!("the test reads each atom of {record}"),
+            }
+        }
+        self.run_words(&words.iter().map(String::as_str).collect::<Vec<_>>())
+    }
+
+    /// [`Self::run`] of the command's words.
+    fn run_words(&self, words: &[&str]) -> String {
+        let words = words
+            .iter()
             .map(|word| word.replace("REF", &self.reference))
             .collect::<Vec<_>>();
         let words = words.iter().map(String::as_str).collect::<Vec<_>>();
@@ -80,6 +108,176 @@ impl ClaudeSession {
         )
         .replace("REF", &self.reference)
     }
+
+    /// Fails naming each of `cases`, a command and its expected output as
+    /// [`Self::expected`] reads it, whose output differs.
+    fn assert_prints(&self, cases: &[(&str, &str)]) {
+        let differing = cases
+            .iter()
+            .filter_map(|(command, expected)| {
+                let (output, expected) = (self.run(command), self.expected(expected));
+                (output != expected)
+                    .then(|| format!("{command}\n  prints:   {output:?}\n  expected: {expected:?}"))
+            })
+            .collect::<Vec<_>>();
+        assert!(
+            differing.is_empty(),
+            "each command prints its expected output:\n{}",
+            differing.join("\n")
+        );
+    }
+}
+
+/// A `--match` read prints the `hidden` records of the hidden messages that
+/// match, in runs of consecutive ones, counts them in
+/// `hidden-matched-messages=`, and leaves out the other hidden messages.
+/// Without a shown match, it ends with the `read` record of its ref with
+/// the `--match` and the flags that show those messages. A `--lines` read of
+/// a hidden message ends with that record carrying `lines=`.
+#[test]
+fn match_and_lines_reads_name_hidden_messages_they_slice() {
+    let session = ClaudeSession::new();
+    let hidden_plugin_records = "\
+        subagent s1 type=general-purpose launch=m4 span=s1:m1 report=m5 : Read the README\n\
+        subagent s2 type=Explore launch=m6 span=s2:m1..m3 report=m7 : Check how the plugin starts\n\
+        subagent s3 type=fork span=s3:m1 : fork\n\
+        day 2026-09-01\n";
+    let hidden_plugin_runs = "\
+        m3 hidden 06:00:03 tool-results=1 calls=m2.1\n\
+        s1:m1 hidden 06:00:06 subagent-messages=1\n\
+        m5..m6 hidden 06:00:07..06:00:08 launches=s2 tools=1 tool-results=1 calls=m4.1\n\
+        s2:m1..m2 hidden 06:00:12..06:00:16 subagent-messages=2\n\
+        m7 hidden 06:00:20 tool-results=1 calls=m6.1\n\
+        s3:m1 hidden 06:00:30 subagent-messages=1\n";
+    let header_atoms = "tz=-04:00 hidden-tools=3 hidden-tool-results=3 hidden-thinking=1 \
+                        hidden-subagent-messages=5";
+    session.assert_prints(&[
+        (
+            "read REF:m2..m8 --match plugin",
+            &format!(
+                "protocol agent-read cut=none chars=20000 policy=text over-budget=none \
+                 matched-messages=0 hidden-matched-messages=8 {header_atoms}\n\
+                 CONVERSATION\n\
+                 {hidden_plugin_records}{hidden_plugin_runs}\
+                 read ref=REF:m2..m8 match=plugin context=3 tools=true tool-results=true \
+                 thinking=false subagents=true\n"
+            ),
+        ),
+        (
+            "read REF:m1..m8 --match plugin --match listing -C 0",
+            &format!(
+                "protocol agent-read cut=none chars=20000 policy=text over-budget=none \
+                 matched-messages=2 hidden-matched-messages=8 {header_atoms}\n\
+                 CONVERSATION\n\
+                 {hidden_plugin_records}\
+                 m1 user 06:00:00 slice=match=plugin match=listing context=0 matches=1 \
+                 anchor=ma_b70d0050c8cbc1e7\n\
+                 | >1: USER_TEXT_SENTINEL: check the plugin's files and how it starts\n\
+                 m2 06:00:02 hidden-tools=Bash hidden-thinking=1 slice=match=plugin \
+                 match=listing context=0 matches=1 anchor=ma_9118b1c616e424d6\n\
+                 | >1: ASSISTANT_TEXT_SENTINEL: listing the files first.\n\
+                 {hidden_plugin_runs}"
+            ),
+        ),
+        (
+            "read REF:m3 --lines 1..2",
+            "protocol agent-read cut=none chars=20000 policy=text over-budget=none tz=-04:00 \
+             hidden-tool-results=1\n\
+             CONVERSATION\n\
+             day 2026-09-01\n\
+             m3 hidden 06:00:03 tool-results=1 calls=m2.1\n\
+             read ref=REF:m3 lines=1..2 tools=false tool-results=true thinking=false \
+             subagents=false\n",
+        ),
+    ]);
+    let recipe = session.run_read_record(&session.run("read REF:m2..m8 --match plugin"));
+    let header = recipe.lines().next().unwrap();
+    assert!(
+        header.contains(" matched-messages=8 ") && !header.contains("hidden-matched-messages"),
+        "the read the recipe names shows the 8 hidden messages that match:\n{recipe}"
+    );
+}
+
+/// The `read` record of a `--match` read percent-encodes each text, and the
+/// read it names, with each `match=` decoded, shows the hidden messages that
+/// match.
+#[test]
+fn match_read_record_names_encoded_texts_of_read_showing_hidden_matches() {
+    let session = ClaudeSession::new();
+    let read = session.run_words(&[
+        "read",
+        "REF:m2..m8",
+        "--match",
+        "the plugin",
+        "--match",
+        "100% sure",
+    ]);
+    let header = read.lines().next().unwrap();
+    assert!(
+        header.contains(" matched-messages=0 hidden-matched-messages=7 ")
+            && read.contains(" match=the%20plugin match=100%25%20sure "),
+        "the read counts 7 hidden messages that match and encodes each text:\n{read}"
+    );
+    let recipe = session.run_read_record(&read);
+    let header = recipe.lines().next().unwrap();
+    assert!(
+        header.contains(" matched-messages=7 ") && !header.contains("hidden-matched-messages"),
+        "the read the recipe names shows the 7 hidden messages that match:\n{recipe}"
+    );
+}
+
+/// A `--match` read finds a line in a part a hidden message with text
+/// hides, such as a sub-agent message's thinking: it prints the message's
+/// `hidden` record, and its `read` record adds the flag that shows the part.
+#[test]
+fn match_read_finds_line_in_part_of_hidden_message_with_text() {
+    let session = ClaudeSession::new();
+    session.assert_prints(&[(
+        "read REF:m6..m7 --match SUBAGENT_THINKING_SENTINEL",
+        "protocol agent-read cut=none chars=20000 policy=text over-budget=none \
+         matched-messages=0 hidden-matched-messages=1 tz=-04:00 hidden-tools=1 \
+         hidden-tool-results=1 hidden-subagent-messages=4\n\
+         CONVERSATION\n\
+         subagent s2 type=Explore launch=m6 span=s2:m1..m3 report=m7 : Check how the plugin starts\n\
+         day 2026-09-01\n\
+         s2:m1 hidden 06:00:12..06:00:15 subagent-messages=1\n\
+         read ref=REF:m6..m7 match=SUBAGENT_THINKING_SENTINEL context=3 tools=false \
+         tool-results=false thinking=true subagents=true\n",
+    )]);
+    let recipe = session.run(
+        "read REF:m6..m7 --match SUBAGENT_THINKING_SENTINEL --context 3 --thinking --subagents",
+    );
+    assert!(
+        recipe
+            .lines()
+            .next()
+            .unwrap()
+            .contains(" matched-messages=1 "),
+        "the read the recipe names shows the match:\n{recipe}"
+    );
+}
+
+/// A `--match` read whose budget keeps runs of hidden messages that match,
+/// and no message it shows, ends with the `read` record of the runs it
+/// keeps and the `continue read` record of the messages it leaves out.
+#[test]
+fn budgeted_match_read_of_hidden_messages_names_kept_runs_and_continues_with_rest() {
+    let session = ClaudeSession::new();
+    session.assert_prints(&[(
+        "read REF:m2..m8 --match plugin --budget 800",
+        "protocol agent-read cut=tail chars=800 full=940 policy=text over-budget=m5..m8 \
+         matched-messages=0 hidden-matched-messages=8 tz=-04:00 hidden-tools=2 \
+         hidden-tool-results=1 hidden-thinking=1 hidden-subagent-messages=2\n\
+         CONVERSATION\n\
+         subagent s1 type=general-purpose launch=m4 span=s1:m1 report=m5 : Read the README\n\
+         day 2026-09-01\n\
+         m3 hidden 06:00:03 tool-results=1 calls=m2.1\n\
+         s1:m1 hidden 06:00:06 subagent-messages=1\n\
+         read ref=REF:m3..m4 match=plugin context=3 tools=false tool-results=true \
+         thinking=false subagents=true\n\
+         continue read refs=REF:m5..m8 match=plugin context=3 tools=true tool-results=true \
+         thinking=false subagents=true\n",
+    )]);
 }
 
 /// An output without any message names the session's offset, `-04:00`, in
@@ -87,7 +285,7 @@ impl ClaudeSession {
 #[test]
 fn outputs_without_a_message_name_sessions_offset() {
     let session = ClaudeSession::new();
-    for (command, expected) in [
+    session.assert_prints(&[
         (
             "read REF:m3 --match zzqqxx",
             "protocol agent-read cut=none chars=20000 policy=text over-budget=none \
@@ -108,11 +306,5 @@ fn outputs_without_a_message_name_sessions_offset() {
              query text=zzqqxx hits=0\n\
              CONVERSATION:m3\n",
         ),
-    ] {
-        assert_eq!(
-            session.run(command),
-            session.expected(expected),
-            "{command} names the session's offset"
-        );
-    }
+    ]);
 }

@@ -149,6 +149,9 @@ the protocol adds it here, in the same pull request:
 - **Output gives the agent what its next step needs.** Leave content out
   only to fit the budget or the request, and print how to read it: an
   address, a recipe or a flag. Leave out what the agent cannot act on.
+  - A filter reports what it finds in content the flags hide: `--match`
+    prints the `hidden` records of the hidden messages that match, and
+    counts them in `hidden-matched-messages=`.
 - **A command the agent can compose works.** rearview runs it, or gives the
   nearest useful answer and reports what it did:
   - Every command that accepts a ref accepts every address a command
@@ -163,7 +166,9 @@ the protocol adds it here, in the same pull request:
   - Two spellings that read as equal are equal (least surprise): `m7` and
     `m7..m7` read the same messages, and `m7..` reads to the last message.
   - A recipe names a flag's value by the flag's name (nothing to memorise):
-    `hit=m8` is `--hit m8`, and `lines=4..9` is `--lines 4..9`.
+    `hit=m8` is `--hit m8`, `lines=4..9` is `--lines 4..9`, and
+    `match=cargo%20test` is `--match "cargo test"`, percent-encoded. A recipe
+    of a sliced read repeats its slice.
   - A clear request that cannot be met exactly gets what exists and a
     record of the difference: a range that ends past the last message is
     read to the last message.
