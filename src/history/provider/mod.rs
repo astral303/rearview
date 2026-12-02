@@ -780,7 +780,7 @@ mod tests {
             (Source::Claude, "claude", 22),
             (Source::Pi, "pi", 19),
             (Source::Omp, "omp", 21),
-            (Source::Codex, "codex", 35),
+            (Source::Codex, "codex", 36),
             (Source::Kimi, "kimi", 21),
             (Source::Grok, "grok", 13),
             (Source::OpenCode, "opencode", 19),
