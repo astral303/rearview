@@ -287,7 +287,7 @@ hit project=pr_ff736763805b1bd0 uuid=omp_session_custom_id ref=ch_974c3840e189 a
 read ref=ch_974c3840e189:s1:m1..m2 hit=s1:m2 tools=false tool-results=false thinking=false subagents=true
 $ rearview agent within ch_974c3840e189 --mode exact Sentinel
 --- stdout
-protocol agent-within mode=exact cut=none chars=6000 policy=per-hit hits=0 tz=-04:00
+protocol agent-within mode=exact cut=none chars=6000 policy=per-hit hits=0 tz=-05:00
 query text=Sentinel hits=0
 conversation project=pr_ff736763805b1bd0 uuid=omp_session_custom_id ref=ch_974c3840e189
 $ rearview agent within ch_974c3840e189 the --budget 400
@@ -418,7 +418,7 @@ hit project=pr_a9bea395f21dc494 uuid=01912345-6789-7abc-8def-0123456789ab ref=ch
 read ref=ch_f04d3718e406:m3..m5 hit=m4 tools=true tool-results=true thinking=false subagents=false
 $ rearview agent within ch_f04d3718e406 --mode exact Sentinel
 --- stdout
-protocol agent-within mode=exact cut=none chars=6000 policy=per-hit hits=0 tz=-04:00
+protocol agent-within mode=exact cut=none chars=6000 policy=per-hit hits=0 tz=-05:00
 query text=Sentinel hits=0
 conversation project=pr_a9bea395f21dc494 uuid=01912345-6789-7abc-8def-0123456789ab ref=ch_f04d3718e406
 $ rearview agent within ch_f04d3718e406 the --budget 400
@@ -490,7 +490,7 @@ hit project=pr_189d5258b8d193e6 uuid=019a0000-0000-7000-8000-000000000001 ref=ch
 read ref=ch_982349c13ee4:m2..m4 hit=m3 tools=false tool-results=false thinking=false subagents=false
 $ rearview agent within ch_982349c13ee4 --mode exact Sentinel
 --- stdout
-protocol agent-within mode=exact cut=none chars=6000 policy=per-hit hits=0 tz=-04:00
+protocol agent-within mode=exact cut=none chars=6000 policy=per-hit hits=0 tz=-05:00
 query text=Sentinel hits=0
 conversation project=pr_189d5258b8d193e6 uuid=019a0000-0000-7000-8000-000000000001 ref=ch_982349c13ee4
 $ rearview agent within ch_982349c13ee4 the --budget 400

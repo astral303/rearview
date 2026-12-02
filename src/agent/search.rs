@@ -8,7 +8,7 @@ use crate::agent::protocol::{
     budget_atom, cut_short, decimal_digits, flags_showing, full_atom, protocol_snippet,
     smallest_budget_fitting, title_for_conversation,
 };
-use crate::agent::refs::{AgentConversationKey, MessageRange, ResolvedConversation};
+use crate::agent::refs::{AgentConversationKey, MessageRange, ResolvedConversation, ThreadRange};
 use crate::agent::retrieval::{
     AgentHitRenderOptions, AgentHitSource, AgentRetrievalOptions, AgentSearchHit as RetrievalHit,
     AgentTranscriptSearchTarget, LineFacts, format_evidence_preview, preview_after_call,
@@ -121,6 +121,9 @@ pub struct WithinAddress {
     pub ref_suffix: String,
     /// The ordinals of the messages at the address.
     pub messages: BTreeSet<usize>,
+    /// The thread's last message, when the address's range ended past it
+    /// and was shortened to it: `last=` in the header.
+    pub last: Option<ThreadRange>,
 }
 
 impl WithinAddress {
@@ -340,6 +343,11 @@ pub struct AgentConversationMetadata {
     pub project_id: String,
     pub conversation_uuid: String,
     pub conversation_ref: String,
+    /// The session's first time: the header's `tz=` names its offset when
+    /// the output doesn't show a hit's time.
+    pub first_time: Option<TimeSpan>,
+    /// [`WithinAddress::last`] of the address searched.
+    pub last: Option<ThreadRange>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -422,13 +430,6 @@ pub fn attach_transcript_metadata(
     searched: TranscriptPlaces<'_>,
 ) {
     let reference = resolved.reference.canonical();
-    if output.protocol == AgentProtocolKind::Within {
-        output.target = Some(AgentConversationMetadata {
-            project_id: resolved.key.project_id(),
-            conversation_uuid: resolved.reference.uuid(),
-            conversation_ref: reference.clone(),
-        });
-    }
     for hit in output
         .every_hit_mut()
         .filter(|hit| hit.conversation_ref == reference)
@@ -507,8 +508,9 @@ pub fn format_agent_output(output: &AgentSearchOutput) -> String {
 }
 
 /// The records of `output` and `warnings`, their times in `written_at`'s
-/// zone, each hit's `read` recipe covering `context`. `written_at` sets the
-/// `tz=` offset of an output that does not show a time.
+/// zone, each hit's `read` recipe covering `context`. The `tz=` of an
+/// output that does not show a time names the offset of `agent within`'s
+/// session's first time, else of `written_at`.
 pub fn format_agent_output_with_warnings(
     output: &AgentSearchOutput,
     context: HitContext,
@@ -523,8 +525,18 @@ pub fn format_agent_output_with_warnings(
     let hits = output_hits(output);
     let (warning_count, warning_records) = format_warning_records(warnings);
     let warning_suffix = warning_atoms(warning_count, &warning_records);
-    let offset = output_offset(hits.iter().find_map(|hit| hit.times), written_at);
+    let session_time = || output.target.as_ref().and_then(|target| target.first_time);
+    let offset = output_offset(
+        hits.iter().find_map(|hit| hit.times).or_else(session_time),
+        written_at,
+    );
     let tz = tz_atom(offset);
+    let last = output
+        .target
+        .as_ref()
+        .and_then(|target| target.last)
+        .map(|last| format!(" last={last}"))
+        .unwrap_or_default();
     let grouped = output.protocol == AgentProtocolKind::Search && !output.flat;
     let groups = if grouped {
         format!(" groups={}", output.groups.len())
@@ -534,7 +546,7 @@ pub fn format_agent_output_with_warnings(
     let hit_count = hits.len();
     let header = |cut: &str, full: Option<usize>| {
         format!(
-            "protocol {protocol} mode={} cut={cut} chars={}{} policy=per-hit{groups} hits={hit_count}{tz}{warning_suffix}",
+            "protocol {protocol} mode={} cut={cut} chars={}{} policy=per-hit{groups} hits={hit_count}{last}{tz}{warning_suffix}",
             mode_atom(output.mode),
             budget_atom(output.budget),
             full_atom(cut, full),
@@ -881,9 +893,17 @@ pub fn run_within_search_with_lines(
         coverage: None,
     };
     attach_transcript_metadata(&mut output, resolved, searched);
-    if let (Some(target), Some(address)) = (output.target.as_mut(), &request.address) {
-        target.conversation_ref = format!("{}:{}", target.conversation_ref, address.ref_suffix);
-    }
+    let reference = resolved.reference.canonical();
+    output.target = Some(AgentConversationMetadata {
+        project_id: resolved.key.project_id(),
+        conversation_uuid: resolved.reference.uuid(),
+        conversation_ref: match &request.address {
+            Some(address) => format!("{reference}:{}", address.ref_suffix),
+            None => reference,
+        },
+        first_time: TimeSpan::of_messages(&transcript.messages),
+        last: request.address.as_ref().and_then(|address| address.last),
+    });
     output
 }
 
@@ -2748,6 +2768,7 @@ pub(crate) mod tests {
         Some(WithinAddress {
             ref_suffix: ref_suffix.to_owned(),
             messages: ordinals.into_iter().collect(),
+            last: None,
         })
     }
 

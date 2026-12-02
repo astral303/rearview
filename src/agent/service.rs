@@ -34,13 +34,15 @@ pub(crate) struct ResolvedHit {
     range: agent::refs::ThreadRange,
 }
 
-/// The messages `hit` names in the conversation of `requests` it names, the
-/// read's one conversation for a bare hit: the hit a budget keeps first.
-/// A hit outside every request of that conversation is `out-of-range`.
-fn hit_messages(
+/// The priority of a read of `requests` with `hit`: keep first the messages
+/// `hit` names in the conversation of `requests` it names, the read's one
+/// conversation for a bare hit. A hit outside every request of that
+/// conversation, past its thread's last message or of an unknown sub-agent
+/// keeps the read's start, and the header names it.
+fn hit_priority(
     hit: &ResolvedHit,
     requests: &[agent::protocol::ReadRequest<'_>],
-) -> Result<agent::protocol::ProtocolHit> {
+) -> agent::protocol::ReadPriority {
     let conversation_full_ref = hit
         .conversation
         .as_ref()
@@ -53,27 +55,28 @@ fn hit_messages(
                 .is_none_or(|full_ref| request.resolved.reference.full_ref() == *full_ref)
         })
         .collect::<Vec<_>>();
-    let reference = hit
-        .conversation
-        .as_ref()
-        .map(|conversation| conversation.reference.canonical());
     let outside = || {
-        AgentError::out_of_range(
-            reference.as_deref(),
-            format!("hit {} is outside the requested read range", hit.range),
-        )
+        agent::protocol::ReadPriority::OutsideHit(match &hit.conversation {
+            Some(conversation) => format!("{}:{}", conversation.reference.canonical(), hit.range),
+            None => hit.range.to_string(),
+        })
     };
-    let first = hit_requests.first().ok_or_else(outside)?;
-    let resolved =
-        agent::address::MessageAddresses::of_transcript(first.transcript).resolve(hit.range)?;
+    let Some(first) = hit_requests.first() else {
+        return outside();
+    };
+    let Ok(resolved) =
+        agent::address::MessageAddresses::of_transcript(first.transcript).resolve(hit.range)
+    else {
+        return outside();
+    };
     let range = resolved.range;
     if !hit_requests
         .iter()
         .any(|request| request.range.is_none_or(|read| read.contains(&range)))
     {
-        return Err(outside().into());
+        return outside();
     }
-    Ok(agent::protocol::ProtocolHit {
+    agent::protocol::ReadPriority::Hit(agent::protocol::ProtocolHit {
         conversation_full_ref,
         range,
         subagent: resolved.subagent,
@@ -2374,6 +2377,7 @@ pub(crate) fn within_address(
     Ok(Some(agent::search::WithinAddress {
         ref_suffix,
         messages: agent::protocol::requested_ordinals(&request)?,
+        last: request.shortened_to,
     }))
 }
 
@@ -4264,7 +4268,7 @@ impl AgentService {
             .collect::<Result<Vec<_>>>()?;
         let priority = match (args.tail, hit) {
             (Some(tail), _) => agent::protocol::ReadPriority::Tail(tail),
-            (None, Some(hit)) => agent::protocol::ReadPriority::Hit(hit_messages(&hit, &requests)?),
+            (None, Some(hit)) => hit_priority(&hit, &requests),
             (None, None) => agent::protocol::ReadPriority::Start,
         };
         let slice = if let Some(range) = args.lines {
@@ -4360,6 +4364,7 @@ fn read_request<'a>(
         subagent: read_ref.subagent.or(range.and_then(|range| range.subagent)),
         call: read_ref.call,
         shortened_to: shortened_end(read_ref, transcript, range.as_ref())?,
+        widened_from_call: read_ref.widened_from_call,
     })
 }
 
@@ -6710,8 +6715,9 @@ mod tests {
     /// For every agent's every-record session: `read` and `outline` with
     /// `-B`, `-A` or `-C` and without `--match` print what the command
     /// reading their ref widened by those messages of its thread prints, with
-    /// the ref as `--hit` for a read. A whole session, a whole sub-agent
-    /// and a call read as without the flags.
+    /// the ref as `--hit` for a read. A call's ref widens around its message
+    /// with `--tools` and `--tool-results`. A whole session and a whole
+    /// sub-agent read as without the flags.
     #[test]
     fn every_agents_context_flags_read_and_outline_their_widened_ref() {
         let mut wrong = Vec::new();
@@ -6786,7 +6792,11 @@ mod tests {
                 .find(|address| address.starts_with('m') && address.contains('.'))
                 .map(|address| format!(":{address}"));
             if let Some(call) = call.as_deref() {
-                cases.push((vec!["read", call, "-C", "2"], vec!["read", call]));
+                let message = call.split_once('.').unwrap().0;
+                cases.push((
+                    vec!["read", call, "-C", "2"],
+                    vec!["read", message, "-C", "2", "--tools", "--tool-results"],
+                ));
             }
             let every_flag = ["--tools", "--tool-results", "--thinking", "--subagents"];
             let alone = run(&command(&[&["read", ":m3"][..], &every_flag].concat()));

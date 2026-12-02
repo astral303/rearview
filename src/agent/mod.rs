@@ -3,6 +3,8 @@ pub mod call_links;
 #[cfg(test)]
 mod composed_address_coverage;
 pub mod diagnostic;
+#[cfg(test)]
+mod grid_answer_coverage;
 pub mod hidden_parts;
 #[cfg(test)]
 mod hit_line_coverage;

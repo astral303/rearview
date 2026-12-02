@@ -33,6 +33,7 @@ fn header_gaps(session: &AgentSession) -> Vec<String> {
             subagent: None,
             call: None,
             shortened_to: None,
+            widened_from_call: false,
         }],
         None,
         None,
@@ -159,6 +160,7 @@ fn request_of<'a>(
         subagent: read_ref.subagent.or(range.and_then(|range| range.subagent)),
         call: read_ref.call,
         shortened_to: range.and_then(|range| range.shortened_to),
+        widened_from_call: false,
     }
 }
 

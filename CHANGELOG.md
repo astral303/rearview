@@ -176,6 +176,8 @@
     hit and one after it.
   - `agent read <ref>:m8 -C 2` reads as `agent read <ref>:m6..m10 --hit m8`,
     and `--anchor` widens around the anchor's message.
+  - On a call, such as `<ref>:m2.1`, the flags count the messages around the
+    call's message, and the read shows their calls and results.
   - With `--match`, `-C` is the short form of `--context`.
 - Accept the visibility flags on `agent search` and `agent within`: `--tools`,
   `--tool-results`, `--thinking` and `--subagents`. Each sets its value in
@@ -355,6 +357,8 @@
   the last message, such as `<ref>:m300..m900` in a session of 409 messages.
   They now read to the last message, and the header prints it as
   `last=m409`.
+  - `agent within <ref>:m300..m900` searches to the last message and prints
+    `last=m409`.
   - `agent read --lines 4..90` past a message's last line now reads to that
     line.
 - Fix a sub-agent's handle, such as `s3`, changing when it writes its first
@@ -398,9 +402,14 @@
   - A semantic hit's preview can start before the address.
 - Fix `agent read --match` rejecting a range, a sub-agent, a whole session or
   several refs. It now prints each message with a matching line as a read of
-  that message alone prints it, and leaves out the others.
+  that message alone prints it.
   - The header counts the messages with a matching line, such as
     `matched-messages=2`, on every `--match` read.
+  - Hidden messages that match print as `hidden` records, and the header
+    counts them in `hidden-matched-messages=`.
+  - A read without a shown match ends with a `read` record that has `match=`
+    and the flags that show those messages. `match=` is percent-encoded:
+    `match=cargo%20test` is `--match "cargo test"`.
 - Fix `agent sessions` and `agent outline` rejecting flags an agent copies
   from another command. They now accept them, and the flags change nothing
   there:
@@ -408,6 +417,21 @@
     visibility flags, `--tools`, `--tool-results`, `--thinking` and
     `--subagents`.
   - `agent outline` accepts `--hit <address>`.
+- Fix `tz=` naming the current UTC offset, not the session's, in an
+  `agent read`, `agent outline` or `agent within` output without a message.
+  - In that output, `agent outline` no longer adds the session's offset to
+    `at=` and `to=`.
+- Fix `agent read <ref>:m3 --lines 1..2` of a hidden message printing a
+  `read` record without `lines=`.
+  - A range that starts past the message's last line now fails with
+    `out-of-range`.
+- Fix `agent read <ref>:m2.1 --tail 1` printing a call's result without the
+  call. `--tail` now counts a call and its result as one.
+- Fix `agent outline` of hidden messages alone, such as a tool result at
+  `<ref>:m3`, printing its header alone. It now prints their `hidden` records
+  and a `read` record.
+- Fix `agent read <ref>:m2..m3 --hit m9` failing with `out-of-range`. It now
+  reads the range and prints `hit-outside=m9` in the header.
 
 #### Claude Code
 

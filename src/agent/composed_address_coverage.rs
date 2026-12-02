@@ -39,11 +39,12 @@ fn match_texts(session: &AgentSession) -> Vec<String> {
         .collect()
 }
 
-/// Each message's lines in a read, by the message's address: its record,
-/// its calls' records and the content lines below them. The header and the
-/// `conversation`, `subagent`, `day`, `read` and `continue` records are left
-/// out, and so is a record's `tool=`: it names the tool of a call whose
-/// record doesn't print above, which depends on the messages the read shows.
+/// Each shown message's lines in a read, by the message's address: its
+/// record, its calls' records and the content lines below them. The header,
+/// `hidden` records and the `conversation`, `subagent`, `day`, `read` and
+/// `continue` records are left out, and so is a record's `tool=`: it names
+/// the tool of a call whose record doesn't print above, which depends on the
+/// messages the read shows.
 fn message_blocks(read: &str) -> BTreeMap<String, Vec<String>> {
     let mut blocks: BTreeMap<String, Vec<String>> = BTreeMap::new();
     let mut current = None;
@@ -68,6 +69,10 @@ fn message_blocks(read: &str) -> BTreeMap<String, Vec<String>> {
         ]
         .contains(&address)
         {
+            continue;
+        }
+        if line.split(' ').nth(1) == Some("hidden") {
+            current = None;
             continue;
         }
         let message = message_of(address).to_owned();

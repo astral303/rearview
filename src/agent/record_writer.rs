@@ -11,10 +11,10 @@ use crate::agent::call_links::{AnsweredCall, Call, CallAddress};
 use crate::agent::protocol::escape_atom;
 use crate::agent::refs::ResolvedConversation;
 use crate::agent::subagents::{Handle, SubagentTag};
-use crate::agent::time_span::{DayRecords, RecordTime, TimeSpan, output_offset};
+use crate::agent::time_span::{DayRecords, RecordTime, TimeSpan};
 use crate::agent::visibility::ContentVisibility;
 use crate::clock::Zone;
-use chrono::{DateTime, FixedOffset};
+use chrono::FixedOffset;
 use serde_json::Value;
 use std::collections::hash_map::Entry;
 use std::collections::{HashMap, HashSet};
@@ -159,12 +159,9 @@ impl<'e> RecordWriter<'e> {
         }
     }
 
-    /// The offset the header's `tz=` names: the output's first `day`
-    /// record's, or the offset of `written_at` without a `day` record.
-    pub fn header_offset(&self, written_at: DateTime<Zone>) -> FixedOffset {
-        self.days
-            .header_offset()
-            .unwrap_or_else(|| output_offset(None, written_at))
+    /// The offset of the output's first `day` record; `None` without one.
+    pub fn header_offset(&self) -> Option<FixedOffset> {
+        self.days.header_offset()
     }
 
     pub fn into_output(self) -> String {
@@ -303,14 +300,9 @@ impl<'e> RecordWriter<'e> {
         ));
     }
 
-    pub fn write_read_record(
-        &mut self,
-        reference: &str,
-        runs: &MessageRuns,
-        flags: ContentVisibility,
-    ) {
-        let record = read_record(reference, self.addresses(), runs, flags);
-        self.output.push_str(&record);
+    /// Write `record`, a [`read_record`].
+    pub fn write_read_record(&mut self, record: &str) {
+        self.output.push_str(record);
     }
 
     /// Write a hidden run's record. `calls=` names the answered calls without
@@ -566,7 +558,7 @@ impl MessageRuns {
 
     /// `ch_…:m3..m5;ch_…:s3:m2`: the refs, [`MessageAddresses::refs`], that
     /// read exactly the runs' messages of the conversation at `reference`.
-    fn refs(&self, reference: &str, addresses: &MessageAddresses) -> Vec<String> {
+    pub(crate) fn refs(&self, reference: &str, addresses: &MessageAddresses) -> Vec<String> {
         self.named(addresses)
             .into_iter()
             .map(|messages| escape_atom(&format!("{reference}:{messages}")))
@@ -576,32 +568,30 @@ impl MessageRuns {
 
 /// `read ref=ch_…:m7..m9 tools=true tool-results=false thinking=false
 /// subagents=true`, or `read refs=ch_…:m3..m5;ch_…:s3:m2 …` for several
-/// refs: the read showing `runs` of the messages at `reference` with
-/// `flags`.
-pub(crate) fn read_record(
-    reference: &str,
-    addresses: &MessageAddresses,
-    runs: &MessageRuns,
-    flags: ContentVisibility,
-) -> String {
-    let refs = runs.refs(reference, addresses);
+/// refs: the read of `refs`, escaped, with `slice_atoms`, such as
+/// ` lines=4..9`, and `flags`.
+pub(crate) fn read_record(refs: &[String], slice_atoms: &str, flags: ContentVisibility) -> String {
     let key = if refs.len() == 1 { "ref" } else { "refs" };
-    format!("read {key}={}{}\n", refs.join(";"), flags.recipe_atoms())
+    format!(
+        "read {key}={}{slice_atoms}{}\n",
+        refs.join(";"),
+        flags.recipe_atoms()
+    )
 }
 
 /// `continue read refs=ch_…:m3..m5;ch_…:m9 tools=true tool-results=false
 /// thinking=false subagents=false`: the read showing `runs` of the messages
-/// at `reference` that a budget omitted, with `match_atoms`, such as
+/// at `reference` that a budget omitted, with `slice_atoms`, such as
 /// ` match=B9 context=3`, and `flags`.
 pub(crate) fn continue_read_record(
     reference: &str,
     addresses: &MessageAddresses,
     runs: &MessageRuns,
-    match_atoms: &str,
+    slice_atoms: &str,
     flags: ContentVisibility,
 ) -> String {
     format!(
-        "continue read refs={}{match_atoms}{}\n",
+        "continue read refs={}{slice_atoms}{}\n",
         runs.refs(reference, addresses).join(";"),
         flags.recipe_atoms()
     )
