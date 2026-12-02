@@ -2725,14 +2725,14 @@ impl KeyDiscoveryFailure {
     fn warning(&self, provider: &dyn history::provider::SessionProvider) -> AgentWarning {
         match self {
             Self::Listing(error) => listing_failure_warning(provider, error),
-            Self::SessionCache(error) => AgentWarning {
-                kind: AgentWarningKind::Io,
-                reference: None,
-                detail: format!(
+            Self::SessionCache(error) => AgentWarning::new(
+                AgentWarningKind::Io,
+                None,
+                format!(
                     "failed to read or write the session cache for {} sessions: {error}",
                     provider.labels().display
                 ),
-            },
+            ),
         }
     }
 }
@@ -2817,31 +2817,31 @@ fn listing_failure_warning(
     provider: &dyn history::provider::SessionProvider,
     error: &AppError,
 ) -> AgentWarning {
-    AgentWarning {
-        kind: AgentWarningKind::Io,
-        reference: None,
-        detail: format!(
+    AgentWarning::new(
+        AgentWarningKind::Io,
+        None,
+        format!(
             "failed to list {} sessions: {error}",
             provider.labels().display
         ),
-    }
+    )
 }
 
 fn unreadable_directory_warning(
     provider: &dyn history::provider::SessionProvider,
     directory: &history::provider::UnreadableDirectory,
 ) -> AgentWarning {
-    AgentWarning {
-        kind: AgentWarningKind::Io,
-        reference: None,
-        detail: format!(
+    AgentWarning::new(
+        AgentWarningKind::Io,
+        None,
+        format!(
             "failed to list {} {} in {}: {}",
             provider.labels().display,
             directory.listed_for.noun(),
             directory.path.display(),
             directory.error
         ),
-    }
+    )
 }
 
 struct ProviderKeys {
@@ -3323,18 +3323,19 @@ fn warnings_for_skipped_transcripts(
                 &project_directories,
             )
             .ok();
-            warnings.push(AgentWarning {
-                kind: crate::agent::diagnostic::AgentWarningKind::MalformedTranscript,
-                reference: key.as_ref().map(|key| {
-                    agent::refs::resolved_conversation_for_key(keys, key)
-                        .reference
-                        .canonical()
-                }),
-                detail: format!(
+            let reference = key.as_ref().map(|key| {
+                agent::refs::resolved_conversation_for_key(keys, key)
+                    .reference
+                    .canonical()
+            });
+            warnings.push(AgentWarning::new(
+                crate::agent::diagnostic::AgentWarningKind::MalformedTranscript,
+                reference.as_deref(),
+                format!(
                     "transcript contains {} malformed JSONL record(s)",
                     conversation.parse_errors.len()
                 ),
-            });
+            ));
         }
     }
     let mut not_cached = StaleCoverage::new(operation.stale_cause());
@@ -3446,13 +3447,13 @@ fn transcript_warning(
     transcript: &agent::transcript::AgentTranscript,
     reference: &str,
 ) -> Option<AgentWarning> {
-    transcript
-        .malformed_warning_detail()
-        .map(|detail| AgentWarning {
-            kind: AgentWarningKind::MalformedTranscript,
-            reference: Some(reference.to_string()),
+    transcript.malformed_warning_detail().map(|detail| {
+        AgentWarning::new(
+            AgentWarningKind::MalformedTranscript,
+            Some(reference),
             detail,
-        })
+        )
+    })
 }
 
 fn target_error(error: AppError, resolved: &agent::refs::ResolvedConversation) -> AppError {

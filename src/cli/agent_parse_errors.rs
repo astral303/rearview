@@ -2,7 +2,7 @@
 //! command that an agent can branch on: a flag of another `agent` command,
 //! and several refs on `agent outline`.
 
-use super::Args;
+use super::{Args, flag_position};
 use crate::agent::diagnostic::AgentError;
 use crate::error::AppError;
 use clap::error::{ContextKind, ContextValue, ErrorKind};
@@ -73,20 +73,6 @@ fn flag_of_another_command(
         .map(Command::get_name)
         .collect::<Vec<_>>();
     (!listing.is_empty()).then(|| AgentError::invalid_flag(flag, command, &listing))
-}
-
-/// The position of the first word of `arguments` typing `flag`: alone,
-/// with `=value`, or a short flag with its value attached, such as `-n3`.
-/// `None` when the word follows `--`.
-fn flag_position(arguments: &[OsString], flag: &str) -> Option<usize> {
-    let types_flag = |word: &str| {
-        word.strip_prefix(flag)
-            .is_some_and(|rest| rest.is_empty() || rest.starts_with('=') || !flag.starts_with("--"))
-    };
-    arguments
-        .iter()
-        .take_while(|word| word.as_os_str() != "--")
-        .position(|word| word.to_str().is_some_and(types_flag))
 }
 
 /// True when `arguments` without the word at `position` leave a required
