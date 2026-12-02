@@ -463,6 +463,7 @@ impl OpenedRow {
             cache,
             address,
             &self.publication,
+            None,
         ))
     }
 }
@@ -547,7 +548,7 @@ impl ReloadedCopy {
     ) -> Self {
         let reread = match &shown_hashes {
             Some(shown) => reread_conversation_interactively(cache, address, publication, shown),
-            None => parse_conversation_file_interactively(cache, address, publication)
+            None => parse_conversation_file_interactively(cache, address, publication, None)
                 .map(|viewed| RereadConversation::Whole(Box::new(viewed))),
         };
         Self {

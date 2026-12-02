@@ -76,6 +76,7 @@ fn viewed_copy_of(
             .as_ref()
             .expect("the load lists the row at its address"),
         &row.publication,
+        None,
     ))
 }
 

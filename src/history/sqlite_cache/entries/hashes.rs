@@ -48,19 +48,17 @@ impl SequencedHashes {
     pub(crate) fn sequence_at(&self, position: usize) -> Option<i64> {
         self.sequences.get(position).copied()
     }
+
+    /// The position of the entry whose `sequence` is `sequence`; `None` for
+    /// a sequence outside the copy. A position is an entry index of the
+    /// copy's whole read, which returns its entries in this order.
+    pub(crate) fn position_of(&self, sequence: i64) -> Option<usize> {
+        self.sequences.binary_search(&sequence).ok()
+    }
 }
 
 /// The hashes of `session`'s entries, their transcripts at their paths in
-/// `places`.
-pub(in super::super) fn read(
-    connection: &Connection,
-    session: i64,
-    places: &Places,
-) -> Result<EntryHashes> {
-    Ok(read_sequenced(connection, session, places)?.hashes)
-}
-
-/// [`read`] with each entry's `sequence`.
+/// `places`, with each entry's `sequence`.
 pub(in super::super) fn read_sequenced(
     connection: &Connection,
     session: i64,

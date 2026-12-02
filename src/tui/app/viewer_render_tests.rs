@@ -1190,6 +1190,7 @@ fn current_copy_of(app: &App, row: &Conversation) -> crate::tui::viewer::ViewedC
                 .as_ref()
                 .expect("the load lists the row at its address"),
             &row.publication,
+            None,
         ),
     )
 }

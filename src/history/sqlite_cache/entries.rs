@@ -33,8 +33,8 @@ use std::path::Path;
 #[cfg(test)]
 pub(super) use context::CALLS_AND_RESULTS;
 pub(super) use diff::{replace_leading, rewrite_in_place, update, update_tail};
+pub(super) use hashes::read_sequenced as read_sequenced_hashes;
 pub(crate) use hashes::{EntryHashes, SequencedHashes};
-pub(super) use hashes::{read as read_hashes, read_sequenced as read_sequenced_hashes};
 #[cfg(test)]
 pub(super) use parts::PART_ROW_BUILDS;
 pub(super) use parts::SearchOnlyKind;
@@ -430,6 +430,31 @@ pub(super) fn read_messages(
         vec![session.into(), ordinals.into()],
     );
     read_selected(connection, session, places, &selected)
+}
+
+/// The `sequence` of each entry of `session` that contributes to a message
+/// numbered in `messages`, in entry order: the entries [`read_numbered`]
+/// numbers with those messages.
+pub(super) fn read_message_sequences(
+    connection: &Connection,
+    session: i64,
+    messages: RangeInclusive<u64>,
+) -> Result<Vec<i64>> {
+    Ok(connection
+        .prepare_cached(
+            "SELECT e.sequence FROM messages m JOIN entries e ON e.message = m.id \
+             WHERE m.session = ?1 AND m.ordinal BETWEEN ?2 AND ?3 AND e.contributes \
+             ORDER BY e.sequence",
+        )?
+        .query_map(
+            rusqlite::params![
+                session,
+                i64::try_from(*messages.start()).unwrap_or(i64::MAX),
+                i64::try_from(*messages.end()).unwrap_or(i64::MAX),
+            ],
+            |row| row.get(0),
+        )?
+        .collect::<rusqlite::Result<_>>()?)
 }
 
 /// The places of the messages of `session` numbered `ordinals`, for the

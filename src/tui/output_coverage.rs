@@ -63,6 +63,7 @@ fn viewer_text_with_thinking(
         &InteractiveCache::at(test_cache_base()),
         address_of(row),
         &row.publication,
+        None,
     ))
     .conversation;
     let options = RenderOptions {
@@ -283,6 +284,7 @@ fn viewer_and_list_search_texts(row: &Conversation) -> (TextsWithOrigins, TextsW
         &InteractiveCache::at(test_cache_base()),
         address_of(row),
         &row.publication,
+        None,
     ))
     .conversation;
     let mut viewer: Vec<_> = super::viewer::StopTexts::of(&conversation)
@@ -377,6 +379,7 @@ fn each_agents_list_line_is_viewers_first_stop_and_counts_sum_to_its_stops() {
             &InteractiveCache::at(test_cache_base()),
             address_of(&row),
             &row.publication,
+            None,
         ))
         .conversation;
         let viewer = super::viewer::StopTexts::of(&conversation);
@@ -450,6 +453,7 @@ fn viewer_search_stops_at_line_of_codex_command_result_stored_as_json() {
         &InteractiveCache::at(test_cache_base()),
         address_of(&row),
         &row.publication,
+        None,
     ))
     .conversation;
     let viewer = super::viewer::StopTexts::of(&conversation);

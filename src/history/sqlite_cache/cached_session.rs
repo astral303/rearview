@@ -131,12 +131,8 @@ impl HeldCopy<'_> {
         entries::read(self.connection, self.session, self.places, None)
     }
 
-    /// One hash per entry [`Self::entries`] reads, in the same order.
-    pub(crate) fn entry_hashes(&self) -> Result<entries::EntryHashes> {
-        entries::read_hashes(self.connection, self.session, self.places)
-    }
-
-    /// [`Self::entry_hashes`] with each entry's `sequence`.
+    /// One hash per entry [`Self::entries`] reads, in the same order, with
+    /// each entry's `sequence`.
     pub(crate) fn sequenced_entry_hashes(&self) -> Result<entries::SequencedHashes> {
         entries::read_sequenced_hashes(self.connection, self.session, self.places)
     }
@@ -152,6 +148,15 @@ impl HeldCopy<'_> {
         messages: Option<std::ops::RangeInclusive<u64>>,
     ) -> Result<StoredEntries> {
         entries::read_numbered(self.connection, self.session, self.places, messages)
+    }
+
+    /// The `sequence` of each entry [`Self::numbered_entries`] numbers with a
+    /// message in `messages`, in entry order. The entries aren't decoded.
+    pub(crate) fn message_sequences(
+        &self,
+        messages: std::ops::RangeInclusive<u64>,
+    ) -> Result<Vec<i64>> {
+        entries::read_message_sequences(self.connection, self.session, messages)
     }
 
     /// Other message bodies contain only the context needed to render this
