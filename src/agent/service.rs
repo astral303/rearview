@@ -2222,7 +2222,12 @@ impl AgentService {
             &resolved.reference.canonical(),
         ));
         let within_ref = at_anchored_message(within_ref, &resolved, &transcript)?;
-        let address = within_address(&within_ref, &resolved, &transcript)
+        let tail = args.tail.map(|count| agent::protocol::Tail {
+            count,
+            window,
+            zone: self.clock().local_wall().timezone(),
+        });
+        let address = within_address(&within_ref, &resolved, &transcript, tail)
             .map_err(|error| target_error(error, &resolved))?;
         let request = agent::search::AgentWithinRequest {
             query: args.query.clone(),
@@ -2383,21 +2388,24 @@ impl AgentService {
 }
 
 /// The messages `within_ref`'s address names in `transcript`, as `agent read`
-/// of it selects them; `None` for a whole session.
+/// of it with `tail` selects them; `None` for a whole session without
+/// `tail`.
 pub(crate) fn within_address(
     within_ref: &agent::refs::ReadRef,
     resolved: &agent::refs::ResolvedConversation,
     transcript: &agent::transcript::AgentTranscript,
+    tail: Option<agent::protocol::Tail>,
 ) -> Result<Option<agent::search::WithinAddress>> {
-    let Some(ref_suffix) = within_ref.address() else {
+    let ref_suffix = within_ref.address();
+    if ref_suffix.is_none() && tail.is_none() {
         return Ok(None);
-    };
+    }
     let range = within_ref
         .range
         .map(|range| agent::address::MessageAddresses::of_transcript(transcript).resolve(range))
         .transpose()?;
     let request = read_request(within_ref, resolved, transcript, range)?;
-    let (messages, called) = agent::protocol::requested_ordinals_and_called_parts(&request)?;
+    let (messages, called) = agent::protocol::requested_ordinals_and_called_parts(&request, tail)?;
     Ok(Some(agent::search::WithinAddress {
         ref_suffix,
         messages,
@@ -4453,6 +4461,7 @@ impl AgentService {
                 CommandOutput::rendered(options.budget, warnings, |budget, warnings| {
                     agent::protocol::format_outline_with_warnings(
                         &request,
+                        args.tail,
                         agent::protocol::ProtocolOptions { budget, ..options },
                         warnings,
                         self.clock().local_wall(),
@@ -10002,6 +10011,7 @@ mod tests {
                         conversation: reference.clone(),
                         unused_read_flags: Default::default(),
                         anchor: None,
+                        tail: None,
                         context: None,
                         before_context: None,
                         after_context: None,
@@ -11152,6 +11162,7 @@ mode = "hybrid"
             conversation: reference.clone(),
             unused_read_flags: Default::default(),
             anchor: None,
+            tail: None,
             context: None,
             before_context: None,
             after_context: None,
@@ -11182,6 +11193,7 @@ mode = "hybrid"
             conversation: reference.clone(),
             unused_read_flags: Default::default(),
             anchor: None,
+            tail: None,
             context: None,
             before_context: None,
             after_context: None,

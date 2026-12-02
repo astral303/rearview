@@ -38,6 +38,14 @@ seg m46..m49 chars=215 at=2026-09-01T06:33:31 to=2026-09-01T06:34:01 | Write: /t
 $ rearview agent outline ch_581699c40efc --budget 500
 --- stderr, exit 1
 protocol agent-error kind=budget-too-small minimum=508 detail=output%20budget%20cannot%20fit%20a%20complete%20compact%20record%3B%20rerun%20with%20--budget%20508
+$ rearview agent outline ch_581699c40efc --tail 3
+--- stdout
+protocol agent-outline cut=none chars=20000 policy=text messages=49 subagents=3 subagent-messages=5 at=2026-09-01T06:00:00 to=2026-09-01T06:34:01 tz=-04:00 hidden-tools=1 hidden-tool-results=1
+conversation project=pr_21cafa6a9e25db55 uuid=5c0f1a2b-3d4e-4f60-8172-93a4b5c6d7e8 ref=ch_581699c40efc
+day 2026-09-01
+m45 user 06:33:30 chars=23 | Write the release notes
+m48 user 06:34:00 chars=59 | is <command-name>/model</command-name> QUOTED_TAG_SENTINEL?
+m49 user 06:34:01 chars=22 | *Skill: release-notes*
 $ rearview agent outline ch_581699c40efc:m2..m5
 --- stdout
 protocol agent-outline cut=none chars=20000 policy=text messages=49 subagents=3 subagent-messages=5 at=2026-09-01T06:00:00 to=2026-09-01T06:34:01 tz=-04:00 hidden-tools=2 hidden-tool-results=2 hidden-thinking=1 hidden-subagent-messages=1
@@ -106,6 +114,15 @@ $ rearview agent outline ch_0b26e45343df --budget 500
 --- stderr, exit 1
 protocol agent-warning kind=malformed-transcript ref=ch_0b26e45343df detail=skipped%201%20malformed%20JSONL%20record%28s%29%20at%20lines%2014
 protocol agent-error kind=budget-too-small minimum=656 detail=output%20budget%20cannot%20fit%20a%20complete%20compact%20record%3B%20rerun%20with%20--budget%20656
+$ rearview agent outline ch_0b26e45343df --tail 3
+--- stdout
+protocol agent-outline cut=none chars=20000 policy=text messages=31 subagents=1 subagent-messages=3 at=2026-08-06T06:00:01 to=2026-08-06T06:03:21 tz=-04:00 hidden-tools=4 hidden-tool-results=4 warnings=1 warning-records=1
+conversation project=pr_d1f3a41d6218050d uuid=session_0f000000-0000-4000-8000-000000000001 ref=ch_0b26e45343df
+day 2026-08-06
+m21 06:03:21 chars=25 | Dating the release steps.
+m26 user 06:03:20 chars=15 | Show the window
+m29 user 06:03:20 chars=23 | Write the release notes
+protocol agent-warning kind=malformed-transcript ref=ch_0b26e45343df detail=skipped%201%20malformed%20JSONL%20record%28s%29%20at%20lines%2014
 $ rearview agent outline ch_0b26e45343df:m2..m6
 --- stdout
 protocol agent-outline cut=none chars=20000 policy=text messages=31 subagents=1 subagent-messages=3 at=2026-08-06T06:00:01 to=2026-08-06T06:03:21 tz=-04:00 hidden-tools=1 hidden-tool-results=1 hidden-thinking=1 warnings=1 warning-records=1
@@ -179,6 +196,15 @@ $ rearview agent outline ch_74aec3f6df49 --budget 500
 --- stderr, exit 1
 protocol agent-warning kind=malformed-transcript ref=ch_74aec3f6df49 detail=skipped%201%20malformed%20JSONL%20record%28s%29%20at%20lines%2017
 protocol agent-error kind=budget-too-small minimum=650 detail=output%20budget%20cannot%20fit%20a%20complete%20compact%20record%3B%20rerun%20with%20--budget%20650
+$ rearview agent outline ch_74aec3f6df49 --tail 3
+--- stdout
+protocol agent-outline cut=none chars=20000 policy=text messages=70 subagents=2 subagent-messages=5 at=2026-08-01T06:00:02 to=2026-08-01T06:03:51 tz=-04:00 hidden-tools=12 hidden-tool-results=12 warnings=1 warning-records=1
+conversation project=pr_8e04fd81f1edba6b uuid=019f0000-0000-7000-8000-00000000000a ref=ch_74aec3f6df49
+day 2026-08-01
+m44 user 06:03:27 chars=92 | > Keep recording once warm? Yes, until I stop it. TYPED_ANSWER_SENTINEL: then sa
+m45 user 06:03:28 chars=168 | user: <send_user_message_question_reply> [{"answer":"QUOTED_ENVELOPE_SENTINEL","
+m66 user 06:03:47 chars=15 | Show the window
+protocol agent-warning kind=malformed-transcript ref=ch_74aec3f6df49 detail=skipped%201%20malformed%20JSONL%20record%28s%29%20at%20lines%2017
 $ rearview agent outline ch_74aec3f6df49:m2..m5
 --- stdout
 protocol agent-outline cut=none chars=20000 policy=text messages=70 subagents=2 subagent-messages=5 at=2026-08-01T06:00:02 to=2026-08-01T06:03:51 tz=-04:00 hidden-tools=1 hidden-tool-results=1 hidden-thinking=1 warnings=1 warning-records=1
@@ -247,6 +273,14 @@ $ rearview agent outline ch_974c3840e189 --budget 500
 protocol agent-outline cut=tail chars=500 full=999 policy=text messages=26 subagents=1 subagent-messages=2 at=2026-01-01T22:04:06 to=2026-01-01T22:04:35 tz=-05:00 hidden-tools=7 hidden-tool-results=5 hidden-thinking=1 hidden-subagent-messages=2 over-budget-records=13 warnings=0 warning-records=0
 conversation project=pr_ff736763805b1bd0 uuid=omp_session_custom_id ref=ch_974c3840e189
 continue read refs=ch_974c3840e189:m1..m24 tools=false tool-results=false thinking=false subagents=false
+$ rearview agent outline ch_974c3840e189 --tail 3
+--- stdout
+protocol agent-outline cut=none chars=20000 policy=text messages=26 subagents=1 subagent-messages=2 at=2026-01-01T22:04:06 to=2026-01-01T22:04:35 tz=-05:00 hidden-tools=2 hidden-tool-results=2
+conversation project=pr_ff736763805b1bd0 uuid=omp_session_custom_id ref=ch_974c3840e189
+day 2026-01-01
+m20 22:04:29 chars=28 | The release steps are dated.
+m21 user 22:04:30 chars=15 | Show the window
+m24 user 22:04:33 chars=23 | Write the release notes
 $ rearview agent outline ch_974c3840e189:m2..m5
 --- stdout
 protocol agent-outline cut=none chars=20000 policy=text messages=26 subagents=1 subagent-messages=2 at=2026-01-01T22:04:06 to=2026-01-01T22:04:35 tz=-05:00 hidden-thinking=1 hidden-subagent-messages=2
@@ -305,6 +339,14 @@ $ rearview agent outline ch_efbbec792ccc --budget 500
 protocol agent-outline cut=tail chars=500 full=669 policy=text messages=23 subagents=1 subagent-messages=3 at=2025-08-12T08:01:40 to=2025-08-12T08:06:30 tz=-04:00 hidden-tools=9 hidden-tool-results=7 hidden-thinking=1 hidden-subagent-messages=3 over-budget-records=5 warnings=0 warning-records=0
 conversation project=pr_bee3e188a306f039 uuid=ses_standard ref=ch_efbbec792ccc
 continue read refs=ch_efbbec792ccc:m1..m21 tools=false tool-results=false thinking=false subagents=false
+$ rearview agent outline ch_efbbec792ccc --tail 3
+--- stdout
+protocol agent-outline cut=none chars=20000 policy=text messages=23 subagents=1 subagent-messages=3 at=2025-08-12T08:01:40 to=2025-08-12T08:06:30 tz=-04:00 hidden-tools=5 hidden-tool-results=4
+conversation project=pr_bee3e188a306f039 uuid=ses_standard ref=ch_efbbec792ccc
+day 2025-08-12
+m12 08:05:30 chars=53 | NUMBERED_REPLY_SENTINEL: the command printed nothing.
+m15 08:05:50 chars=25 | Dating the release steps.
+m21 08:06:30 chars=26 | Writing the release notes.
 $ rearview agent outline ch_efbbec792ccc:m2..m5
 --- stdout
 protocol agent-outline cut=none chars=20000 policy=text messages=23 subagents=1 subagent-messages=3 at=2025-08-12T08:01:40 to=2025-08-12T08:06:30 tz=-04:00 hidden-tools=2 hidden-tool-results=1 hidden-thinking=1 hidden-subagent-messages=3
@@ -368,6 +410,14 @@ $ rearview agent outline ch_f04d3718e406 --budget 500
 protocol agent-outline cut=tail chars=500 full=856 policy=text messages=22 at=2024-02-29T19:01:00 to=2024-02-29T19:21:03 tz=-05:00 hidden-tools=8 hidden-tool-results=6 hidden-thinking=1 over-budget-records=10 warnings=0 warning-records=0
 conversation project=pr_a9bea395f21dc494 uuid=01912345-6789-7abc-8def-0123456789ab ref=ch_f04d3718e406
 continue read refs=ch_f04d3718e406:m1..m22 tools=false tool-results=false thinking=false subagents=false
+$ rearview agent outline ch_f04d3718e406 --tail 3
+--- stdout
+protocol agent-outline cut=none chars=20000 policy=text messages=22 at=2024-02-29T19:01:00 to=2024-02-29T19:21:03 tz=-05:00 hidden-tools=2 hidden-tool-results=2
+conversation project=pr_a9bea395f21dc494 uuid=01912345-6789-7abc-8def-0123456789ab ref=ch_f04d3718e406
+day 2024-02-29
+m16 user 19:20:00 chars=22 | Date the release steps
+m19 19:20:03 chars=28 | The release steps are dated.
+m22 19:21:03 chars=30 | The release notes are written.
 $ rearview agent outline ch_f04d3718e406:m2..m5
 --- stdout
 protocol agent-outline cut=none chars=20000 policy=text messages=22 at=2024-02-29T19:01:00 to=2024-02-29T19:21:03 tz=-05:00 hidden-tools=2 hidden-tool-results=2 hidden-thinking=1
@@ -418,6 +468,14 @@ seg m19..m23 chars=196 at=1969-12-31T19:00:02 | read_file: /tmp/grok-project/IMA
 $ rearview agent outline ch_982349c13ee4 --budget 500
 --- stderr, exit 1
 protocol agent-error kind=budget-too-small minimum=504 detail=output%20budget%20cannot%20fit%20a%20complete%20compact%20record%3B%20rerun%20with%20--budget%20504
+$ rearview agent outline ch_982349c13ee4 --tail 3
+--- stdout
+protocol agent-outline cut=none chars=20000 policy=text messages=23 subagents=1 subagent-messages=3 at=1969-12-31T19:00:01 to=1969-12-31T19:00:02 tz=-05:00 hidden-tools=4 hidden-tool-results=4
+conversation project=pr_189d5258b8d193e6 uuid=019a0000-0000-7000-8000-000000000001 ref=ch_982349c13ee4
+day 1969-12-31
+m13 19:00:01 chars=25 | Dating the release steps.
+m18 user 19:00:02 chars=15 | Show the window
+m21 user 19:00:02 chars=23 | Write the release notes
 $ rearview agent outline ch_982349c13ee4:m2..m6
 --- stdout
 protocol agent-outline cut=none chars=20000 policy=text messages=23 subagents=1 subagent-messages=3 at=1969-12-31T19:00:01 to=1969-12-31T19:00:02 tz=-05:00 hidden-tools=2 hidden-tool-results=1 hidden-thinking=1

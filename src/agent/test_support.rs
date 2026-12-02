@@ -1202,17 +1202,10 @@ fn instant(local: NaiveDateTime, offset: FixedOffset) -> DateTime<FixedOffset> {
 }
 
 /// Every part shown, without a budget or a time window.
-pub const EVERY_PART: ProtocolOptions = ProtocolOptions {
-    budget: None,
-    tools: true,
-    tool_results: true,
-    thinking: true,
-    subagents: true,
-    window: TimeFilter {
-        after: None,
-        before: None,
-    },
-};
+pub const EVERY_PART: ProtocolOptions = ProtocolOptions::every_part(TimeFilter {
+    after: None,
+    before: None,
+});
 
 /// `row` resolved under the project `project`.
 pub fn resolved_conversation(row: &Conversation) -> ResolvedConversation {

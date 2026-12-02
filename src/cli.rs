@@ -262,7 +262,7 @@ impl HitContextArgs {
 #[derive(Debug, ClapArgs)]
 pub struct AgentSessionsArgs {
     /// Maximum sessions to list; 20 by default
-    #[arg(long, short = 'n', value_parser = non_zero_usize)]
+    #[arg(long, short = 'n', visible_alias = "top", value_parser = non_zero_usize)]
     pub limit: Option<usize>,
     /// Output budget in Unicode characters
     #[arg(long, value_parser = non_zero_usize, conflicts_with = "no_budget")]
@@ -285,15 +285,25 @@ pub struct AgentSessionsArgs {
     pub unused_search_flags: UnusedSearchFlags,
 }
 
-// The context flags and visibility flags of `agent search`, which an agent
-// copies into an `agent sessions` command. A list of sessions doesn't have
-// hits or message content to apply them to.
+// An agent copies `agent search`'s context flags, visibility flags, `--mode`
+// and its short forms into an `agent sessions` command; a list of sessions
+// doesn't have hits or message content to apply them to.
 #[derive(Debug, Default, ClapArgs)]
 #[expect(
     dead_code,
     reason = "accepted and changing nothing: nothing reads them"
 )]
 pub struct UnusedSearchFlags {
+    #[arg(long, value_enum, hide = true)]
+    mode: Option<SearchMode>,
+    #[arg(long, hide = true)]
+    lexical: bool,
+    #[arg(long, hide = true)]
+    semantic: bool,
+    #[arg(long, hide = true)]
+    exact: bool,
+    #[arg(long, hide = true)]
+    hybrid: bool,
     #[arg(short = 'B', long, value_name = "N", hide = true)]
     before_context: Option<usize>,
     #[arg(short = 'A', long, value_name = "N", hide = true)]
@@ -340,6 +350,11 @@ pub struct AgentWithinArgs {
     /// Durable message anchor to search within one conversation
     #[arg(long, value_parser = non_empty_string)]
     pub anchor: Option<String>,
+    /// Search the last N of the ref's or range's own messages (a
+    /// sub-agent's for :sN), as `agent read --tail N` with every visibility
+    /// flag reads them
+    #[arg(long, value_name = "N", value_parser = non_zero_count)]
+    pub tail: Option<NonZeroUsize>,
     /// Maximum number of results
     #[arg(long, value_parser = non_zero_usize)]
     pub top: Option<usize>,
@@ -411,7 +426,6 @@ pub struct AgentReadArgs {
         value_name = "N",
         value_parser = non_zero_count,
         conflicts_with_all = [
-            "anchor",
             "hit",
             "lines",
             "match_texts",
@@ -469,6 +483,15 @@ pub struct AgentOutlineArgs {
     /// Durable message anchor to outline within one conversation
     #[arg(long, value_parser = non_empty_string)]
     pub anchor: Option<String>,
+    /// Outline the last N of the ref's or range's own messages (a
+    /// sub-agent's for :sN), as `agent read --tail N` reads them
+    #[arg(
+        long,
+        value_name = "N",
+        value_parser = non_zero_count,
+        conflicts_with_all = ["hit", "before_context", "after_context", "context"]
+    )]
+    pub tail: Option<NonZeroUsize>,
     /// Messages of the ref's thread before and after its messages that the
     /// outline covers; -B and -A set one side
     #[arg(short = 'C', long, value_name = "N")]
@@ -1201,13 +1224,30 @@ mod tests {
     }
 
     #[test]
-    fn agent_sessions_accepts_n_as_its_limit() {
-        let args = Args::try_parse_from(["rearview", "agent", "sessions", "-n", "3"]).unwrap();
+    fn agent_sessions_accepts_n_and_top_as_its_limit() {
+        for flag in ["-n", "--top"] {
+            let args = Args::try_parse_from(["rearview", "agent", "sessions", flag, "3"]).unwrap();
 
-        match agent_command(args) {
-            AgentCommand::Sessions(sessions) => assert_eq!(sessions.limit, Some(3)),
-            other => panic!("unexpected command: {other:?}"),
+            match agent_command(args) {
+                AgentCommand::Sessions(sessions) => assert_eq!(sessions.limit, Some(3), "{flag}"),
+                other => panic!("unexpected command: {other:?}"),
+            }
         }
+    }
+
+    /// `--top` beside `--limit` or `-n` fails as `-n` given twice fails.
+    #[test]
+    fn agent_sessions_top_beside_limit_fails_as_limit_given_twice() {
+        let fails = |flags: &[&str]| {
+            Args::try_parse_from([&["rearview", "agent", "sessions"][..], flags].concat())
+                .expect_err("the limit is given twice")
+                .kind()
+        };
+
+        let twice = fails(&["-n", "3", "-n", "4"]);
+        assert_eq!(twice, clap::error::ErrorKind::ArgumentConflict);
+        assert_eq!(fails(&["--top", "3", "-n", "4"]), twice);
+        assert_eq!(fails(&["--limit", "3", "--top", "4"]), twice);
     }
 
     #[test]
@@ -1424,6 +1464,11 @@ mod tests {
             &["--tool-results"],
             &["--thinking"],
             &["--subagents"],
+            &["--mode", "lexical"],
+            &["--lexical"],
+            &["--semantic"],
+            &["--exact"],
+            &["--hybrid"],
         ] {
             let args = [&["rearview", "agent", "sessions"][..], flags].concat();
             assert!(
@@ -1450,6 +1495,11 @@ mod tests {
             "--tool-results",
             "--thinking",
             "--subagents",
+            "--mode",
+            "--lexical",
+            "--semantic",
+            "--exact",
+            "--hybrid",
         ] {
             assert!(
                 !sessions_help.contains(flag),
@@ -1768,8 +1818,7 @@ mod tests {
     }
 
     #[test]
-    fn agent_read_tail_accepts_nonzero_count_and_conflicts_with_anchor_hit_lines_match_and_context()
-    {
+    fn agent_read_tail_accepts_nonzero_count_and_conflicts_with_hit_lines_match_and_context() {
         let parse_read = |extra: &[&str]| {
             Args::try_parse_from(
                 ["rearview", "agent", "read", "ch_abc123"]
@@ -1785,18 +1834,62 @@ mod tests {
         }
         assert!(parse_read(&["--tail", "0"]).is_err());
         for other in [
-            &["--anchor", "ma_1234"][..],
-            &["--hit", "m2"],
+            &["--hit", "m2"][..],
             &["--lines", "1..2"],
             &["--match", "needle"],
             &["-B", "1"],
             &["-A", "1"],
             &["-C", "1"],
         ] {
-            let error = parse_read(&[&["--tail", "5"][..], other].concat()).expect_err(
-                "--tail conflicts with --anchor, --hit, --lines, --match, -B, -A and -C",
-            );
+            let error = parse_read(&[&["--tail", "5"][..], other].concat())
+                .expect_err("--tail conflicts with --hit, --lines, --match, -B, -A and -C");
             assert!(error.to_string().contains("cannot be used with"), "{error}");
+        }
+    }
+
+    /// `outline` and `within` reject `--tail` beside the flags `read`
+    /// rejects it beside, of those they accept. `within`'s `-B`, `-A` and
+    /// `-C` set the context of each hit's recipe, not the messages searched.
+    /// `--anchor` names an address, and combines with `--tail` on each.
+    #[test]
+    fn outline_and_within_tail_conflict_with_flags_read_tail_conflicts_with() {
+        let parse = |command: &[&str], extra: &[&str]| {
+            Args::try_parse_from(
+                [&["rearview", "agent"][..], command, &["--tail", "5"], extra].concat(),
+            )
+        };
+        let outline = ["outline", "ch_abc123"];
+        let within = ["within", "ch_abc123", "cache"];
+        match agent_command(parse(&outline, &[]).unwrap()) {
+            AgentCommand::Outline(outline) => {
+                assert_eq!(outline.tail.map(NonZeroUsize::get), Some(5))
+            }
+            other => panic!("unexpected command: {other:?}"),
+        }
+        match agent_command(parse(&within, &["-C", "2"]).unwrap()) {
+            AgentCommand::Within(within) => {
+                assert_eq!(within.tail.map(NonZeroUsize::get), Some(5))
+            }
+            other => panic!("unexpected command: {other:?}"),
+        }
+        for command in [&["read", "ch_abc123"][..], &outline, &within] {
+            assert!(
+                parse(command, &["--anchor", "ma_1234"]).is_ok(),
+                "{command:?} --tail 5 --anchor ma_1234 parses"
+            );
+        }
+        let conflicting = [
+            (&outline[..], &["--hit", "m2"][..]),
+            (&outline, &["-B", "1"]),
+            (&outline, &["-A", "1"]),
+            (&outline, &["-C", "1"]),
+        ];
+        for (command, extra) in conflicting {
+            let error = parse(command, extra).expect_err("--tail conflicts with the flag");
+            assert!(
+                error.to_string().contains("cannot be used with"),
+                "{command:?} --tail 5 {extra:?} fails as read's conflict fails: {error}"
+            );
         }
     }
 

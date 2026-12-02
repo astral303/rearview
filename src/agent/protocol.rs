@@ -128,6 +128,18 @@ pub struct ProtocolOptions {
 }
 
 impl ProtocolOptions {
+    /// Every part shown, inside `window`, without a budget.
+    pub const fn every_part(window: TimeFilter) -> Self {
+        Self {
+            budget: None,
+            tools: true,
+            tool_results: true,
+            thinking: true,
+            subagents: true,
+            window,
+        }
+    }
+
     pub fn visibility(self) -> ContentVisibility {
         ContentVisibility {
             tools: self.tools,
@@ -276,6 +288,16 @@ pub enum ReadPriority {
     OutsideHit(String),
     /// Each request's last N shown messages, and each request's end first.
     Tail(NonZeroUsize),
+}
+
+impl ReadPriority {
+    /// The count of a `--tail` read; `None` for another priority.
+    fn tail(&self) -> Option<NonZeroUsize> {
+        match self {
+            Self::Tail(count) => Some(*count),
+            _ => None,
+        }
+    }
 }
 
 /// A conversation a read or an outline shows, with the addresses its records
@@ -1488,30 +1510,17 @@ pub fn format_read_with_warnings(
             // `--lines` slices the named message alone.
             selected.retain(|message| Some(message.ordinal) == one_message_ordinal);
         }
-        messages_in_window = messages_in_window.add(ThreadCounts::of(
-            selected
-                .iter()
-                .copied()
-                .filter(|message| is_in_window(message, options.window)),
-        ));
-        let last_calls;
-        let request = match (&priority, request.call) {
-            // A tail counts a call and its results as one.
-            (ReadPriority::Tail(count), Some(calls)) => {
-                last_calls = ReadRequest {
-                    call: Some(calls.last_calls(count.get())),
-                    ..request.clone()
-                };
-                selected = requested_messages(&last_calls, index)?;
-                &last_calls
-            }
-            (ReadPriority::Tail(count), None) => {
-                selected = tail_messages(request, selected, index, *count, &shape);
-                request
-            }
-            _ => request,
-        };
-        let mut request_entries = read_entries(request, selected, index, &shape)?;
+        messages_in_window =
+            messages_in_window.add(ThreadCounts::of(in_window(&selected, options.window)));
+        let (request, selected) = tail_of(
+            request,
+            selected,
+            index,
+            priority.tail(),
+            request_options,
+            zone,
+        )?;
+        let mut request_entries = read_entries(&request, selected, index, &shape)?;
         match slice {
             Some(ReadSlice::Match { texts, context }) => {
                 request_entries =
@@ -1671,6 +1680,7 @@ pub fn format_outline(
     };
     format_outline_with_warnings(
         &request,
+        None,
         options,
         &[],
         crate::agent::test_support::written_at(),
@@ -1716,15 +1726,17 @@ pub(crate) fn outline_segments(
 }
 
 /// The outline of the messages `request` names: a range, a sub-agent's
-/// alone, or the whole session, its times in `written_at`'s zone. The `tz=`
-/// of an outline that does not show a time names the offset of the
-/// session's first time, or of `written_at` in a session without times. The
-/// header's `hidden-` atoms count what `options` hide in those
+/// alone, or the whole session, its times in `written_at`'s zone; with
+/// `tail`, the messages a read of them with `--tail` and `options` reads.
+/// The `tz=` of an outline that does not show a time names the offset of
+/// the session's first time, or of `written_at` in a session without times.
+/// The header's `hidden-` atoms count what `options` hide in those
 /// messages, as an unbudgeted read with them counts it. When `options` hide
 /// every message, the outline prints [`HiddenRecords`], cut short past its
 /// budget.
 pub fn format_outline_with_warnings(
     request: &ReadRequest<'_>,
+    tail: Option<NonZeroUsize>,
     options: ProtocolOptions,
     warnings: &[AgentWarning],
     written_at: DateTime<Zone>,
@@ -1733,15 +1745,24 @@ pub fn format_outline_with_warnings(
     let (resolved, transcript) = (request.resolved, request.transcript);
     let index = TranscriptIndex::of(transcript);
     let requested = requested_messages(request, &index)?;
-    let requested_in_window = || {
-        requested
-            .iter()
-            .copied()
-            .filter(|message| is_in_window(message, options.window))
-    };
-    let in_window = window_atom(options.window, ThreadCounts::of(requested_in_window()));
+    // Count `messages-in-window=` before the tail, as a read counts it.
+    let in_window_atom = window_atom(
+        options.window,
+        ThreadCounts::of(in_window(&requested, options.window)),
+    );
+    let (request, requested) = tail_of(
+        request,
+        requested,
+        &index,
+        tail,
+        options,
+        written_at.timezone(),
+    )?;
+    let request = &request;
     let mut hidden = HiddenParts::default();
-    for message in requested_in_window().filter(|message| request.call_in(message).is_none()) {
+    for message in
+        in_window(&requested, options.window).filter(|message| request.call_in(message).is_none())
+    {
         hidden.add(&hidden_parts(message, options.visibility()));
     }
     let hidden_atoms = hidden.total_atoms();
@@ -1756,7 +1777,7 @@ pub fn format_outline_with_warnings(
         .and_then(|records| records.offset)
         .unwrap_or(messages.header_offset);
     let header_fields = format!(
-        "policy={}{}{}{}{}{in_window}{hidden_atoms}",
+        "policy={}{}{}{}{}{in_window_atom}{hidden_atoms}",
         options.visibility().atom(),
         last_atom(std::slice::from_ref(request)),
         session_count_atoms(
@@ -2331,6 +2352,16 @@ fn is_in_window(message: &AgentMessage, window: TimeFilter) -> bool {
     window.contains_message(TimeSpan::of_message(message))
 }
 
+fn in_window<'a, 's>(
+    messages: &'s [&'a AgentMessage],
+    window: TimeFilter,
+) -> impl Iterator<Item = &'a AgentMessage> + 's {
+    messages
+        .iter()
+        .copied()
+        .filter(move |message| is_in_window(message, window))
+}
+
 /// A count of messages: the session's own, and its sub-agents'.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct ThreadCounts {
@@ -2478,15 +2509,41 @@ pub fn requested_ordinals(request: &ReadRequest<'_>) -> Result<BTreeSet<usize>> 
     ordinals_of(request, &TranscriptIndex::of(request.transcript))
 }
 
-/// [`requested_ordinals`] of `request`, and for a read of calls, the parts of
-/// their message it names.
+/// A `--tail` of the messages a read with every part shows inside `window`,
+/// its times in `zone`. The zone doesn't change which messages show.
+#[derive(Clone, Copy, Debug)]
+pub struct Tail {
+    pub count: NonZeroUsize,
+    pub window: TimeFilter,
+    pub zone: Zone,
+}
+
+/// [`requested_ordinals`] of `request`, or of a read of it with `tail`, and
+/// for a read of calls, the parts of their message it names.
 pub fn requested_ordinals_and_called_parts(
     request: &ReadRequest<'_>,
+    tail: Option<Tail>,
 ) -> Result<(BTreeSet<usize>, Option<CalledParts>)> {
     let index = TranscriptIndex::of(request.transcript);
+    let requested = requested_messages(request, &index)?;
+    let (request, requested) = match tail {
+        Some(Tail {
+            count,
+            window,
+            zone,
+        }) => tail_of(
+            request,
+            requested,
+            &index,
+            Some(count),
+            ProtocolOptions::every_part(window),
+            zone,
+        )?,
+        None => (request.clone(), requested),
+    };
     Ok((
-        ordinals_of(request, &index)?,
-        called_parts(request, &index.links),
+        requested.iter().map(|message| message.ordinal).collect(),
+        called_parts(&request, &index.links),
     ))
 }
 
@@ -2705,15 +2762,44 @@ fn subagent_messages<'a>(
         .collect())
 }
 
-/// `selected` from its `count`th-last shown message of the counted thread
-/// onwards; all of `selected` when fewer than `count` of them show. A read
-/// of a sub-agent counts its messages, any other read the session's own.
+/// The request a read of `request` with `options` and `--tail` `tail`
+/// reads, and its messages among `request`'s `selected`; `request` and
+/// `selected` themselves without a tail. A tail counts a call and its
+/// results as one: on a range of calls, it reads the range's last calls.
+fn tail_of<'a>(
+    request: &ReadRequest<'a>,
+    selected: Vec<&'a AgentMessage>,
+    index: &'a TranscriptIndex<'a>,
+    tail: Option<NonZeroUsize>,
+    options: ProtocolOptions,
+    zone: Zone,
+) -> Result<(ReadRequest<'a>, Vec<&'a AgentMessage>)> {
+    let Some(count) = tail else {
+        return Ok((request.clone(), selected));
+    };
+    let Some(calls) = request.call else {
+        let tail = tail_messages(request, selected, index, count, options, zone);
+        return Ok((request.clone(), tail));
+    };
+    let last_calls = ReadRequest {
+        call: Some(calls.last_calls(count.get())),
+        ..request.clone()
+    };
+    let selected = requested_messages(&last_calls, index)?;
+    Ok((last_calls, selected))
+}
+
+/// `selected` from its `count`th-last message `options` show of the counted
+/// thread onwards; all of `selected` when fewer than `count` of them show. A
+/// read of a sub-agent counts its messages, any other read the session's
+/// own.
 fn tail_messages<'a>(
     request: &ReadRequest<'a>,
     mut selected: Vec<&'a AgentMessage>,
     index: &'a TranscriptIndex<'a>,
     count: NonZeroUsize,
-    shape: &ReadShape<'_>,
+    options: ProtocolOptions,
+    zone: Zone,
 ) -> Vec<&'a AgentMessage> {
     let start = selected
         .iter()
@@ -2725,9 +2811,9 @@ fn tail_messages<'a>(
                 request.resolved,
                 message,
                 index,
-                shape.options,
+                options,
                 CallLines::Collapsed,
-                shape.zone,
+                zone,
             )
             .is_some()
         })
@@ -7599,6 +7685,7 @@ mod tests {
     ) -> String {
         format_outline_with_warnings(
             &whole_session_request(resolved, transcript),
+            None,
             options,
             warnings,
             written_at(),
@@ -10509,7 +10596,8 @@ mod tests {
             ..whole_session_request(&resolved, &transcript)
         };
 
-        let output = format_outline_with_warnings(&request, options(), &[], written_at()).unwrap();
+        let output =
+            format_outline_with_warnings(&request, None, options(), &[], written_at()).unwrap();
 
         let lines = output.lines().collect::<Vec<_>>();
         let tz = lines[0]
@@ -10671,7 +10759,7 @@ mod tests {
         };
 
         let output =
-            format_outline_with_warnings(&request, every_flag(), &[], written_at()).unwrap();
+            format_outline_with_warnings(&request, None, every_flag(), &[], written_at()).unwrap();
 
         assert_eq!(
             outline_addresses(&output),
@@ -10689,7 +10777,8 @@ mod tests {
             ..whole_session_request(&resolved, &transcript)
         };
 
-        let output = format_outline_with_warnings(&request, options(), &[], written_at()).unwrap();
+        let output =
+            format_outline_with_warnings(&request, None, options(), &[], written_at()).unwrap();
 
         assert!(output.contains(" policy=text+subagents "), "{output}");
         assert!(output.contains(&format!("\n{SCOUT_LEGEND}\n")), "{output}");
@@ -10724,7 +10813,7 @@ mod tests {
                 budget: Some(budget),
                 ..every_flag()
             };
-            format_outline_with_warnings(&request, options, &[], written_at()).unwrap()
+            format_outline_with_warnings(&request, None, options, &[], written_at()).unwrap()
         };
 
         let output = (100..2_000)
@@ -10752,7 +10841,7 @@ mod tests {
         };
 
         let error =
-            format_outline_with_warnings(&request, options(), &[], written_at()).unwrap_err();
+            format_outline_with_warnings(&request, None, options(), &[], written_at()).unwrap_err();
 
         assert!(
             matches!(
@@ -10872,7 +10961,7 @@ mod tests {
             shortened_to: range.and_then(|range| range.shortened_to),
             widened_from_call: false,
         };
-        format_outline_with_warnings(&request, options, &[], written_at())
+        format_outline_with_warnings(&request, None, options, &[], written_at())
     }
 
     /// m1 runs `cargo fmt`; m2 contains its result and m3 a hook's on it. m4
@@ -11053,6 +11142,46 @@ mod tests {
             addresses(&one_call),
             ["m1.2", "m3"],
             "--tail 1 reads one call and its result:\n{one_call}"
+        );
+    }
+
+    /// `--tail` on the outline and on `within`'s messages of a range of calls
+    /// names the range's last calls.
+    #[test]
+    fn tail_of_call_range_outlines_and_searches_its_last_calls() {
+        let transcript = calls_with_results_in_messages_of_their_own(3);
+        let resolved = resolved("session.jsonl");
+        let calls = |first, last| ReadRequest {
+            range: Some(MessageRange::single(1)),
+            call: Some(CallRange { first, last }),
+            ..whole_session_request(&resolved, &transcript)
+        };
+        let two = NonZeroUsize::new(2).unwrap();
+        let outline = |request, tail| {
+            format_outline_with_warnings(&request, tail, options(), &[], written_at()).unwrap()
+        };
+        let searched = |request, tail| {
+            let (ordinals, called) = requested_ordinals_and_called_parts(&request, tail).unwrap();
+            (
+                ordinals,
+                called.map(|called| (called.ordinal, called.parts)),
+            )
+        };
+        let tail = Tail {
+            count: two,
+            window: TimeFilter::default(),
+            zone: written_at().timezone(),
+        };
+
+        assert_eq!(
+            outline(calls(1, 3), Some(two)),
+            outline(calls(2, 3), None),
+            "outline --tail 2 of m1.1..3 outlines m1.2..3 and their results"
+        );
+        assert_eq!(
+            searched(calls(1, 3), Some(tail)),
+            searched(calls(2, 3), None),
+            "within --tail 2 of m1.1..3 searches m1.2..3 and their results"
         );
     }
 
