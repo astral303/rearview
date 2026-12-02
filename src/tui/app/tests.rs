@@ -550,6 +550,7 @@ fn last_semantic_search(commands: &[SemanticWorkerCommand]) -> Option<(u64, &str
             corpus_version,
             scope_version,
             prewarm,
+            ..
         } => Some((
             *generation,
             query.raw(),

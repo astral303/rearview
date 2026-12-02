@@ -213,6 +213,8 @@
 
 #### All agents
 
+- Fix the list's semantic search with a time window ranking a session by a
+  passage outside the window.
 - Fix confirming a delete (`y`) deleting a session the user didn't choose. The
   actions menu (`Ctrl+X`), the delete prompt and the name box now act on the
   session they were opened for, and close when it is removed from the list.

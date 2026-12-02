@@ -1013,6 +1013,68 @@ fn semantic_passage_is_narrowed_to_list_window() {
 }
 
 #[test]
+fn semantic_search_under_list_window_ranks_shows_and_opens_passage_inside_window() {
+    use crate::tui::semantic_worker::test_support::{
+        NEAREST_PASSAGE_MARK, spawn_marked_passage_worker,
+    };
+    let home = ClaudeHome::new();
+    let passage = |words: &str| format!("{words} {}", "survey notes ".repeat(100));
+    home.write(
+        "windowed",
+        10,
+        &[
+            &passage(&format!("zircon quarry {NEAREST_PASSAGE_MARK} morning")),
+            &passage("zircon quarry afternoon"),
+        ],
+    );
+    let from_second_message = TimeFilter {
+        after: Some(
+            chrono::Utc
+                .with_ymd_and_hms(2026, 10, 1, 12, 10, 1)
+                .unwrap()
+                .with_timezone(&crate::clock::Zone::System),
+        ),
+        before: None,
+    };
+    let (_cache, environment) = caching_environment(&home);
+    let rows = cached_rows(&home, &environment);
+    let mut app = app_reading(rows, environment);
+    receive_until(&mut app, |app| !app.is_reading_search_texts());
+    app.set_list_window(from_second_message);
+    app.list_search_mode = ListSearchMode::Semantic;
+    let (worker_tx, worker_rx, _cancellation) =
+        spawn_marked_passage_worker(Arc::new(crate::clock::TestClock::default()));
+    app.semantic_search.worker_tx = Some(worker_tx);
+    app.semantic_search.worker_rx = Some(worker_rx);
+    type_into(&mut app, "zircon quarry");
+    app.dispatch_search();
+    receive_until(&mut app, |app| !app.has_search_work_in_flight());
+
+    let ranked = app
+        .semantic_result_metadata_for_selection()
+        .expect("the session is a semantic result");
+    assert_eq!(
+        ranked.passage(),
+        Some(MessageRange::single(2)),
+        "the session ranks by m2, inside the window, not by m1, nearer the query and before it"
+    );
+    let lines = drawn_list_rows_at(&app, 120);
+    assert!(
+        lines.iter().any(|line| line.contains("afternoon"))
+            && !lines.iter().any(|line| line.contains(NEAREST_PASSAGE_MARK)),
+        "the result shows m2's passage: {lines:#?}"
+    );
+    press(&mut app, KeyCode::Enter);
+    assert!(finish_pending_open(&mut app, FRAME_WIDTH));
+    finish_view_render(&mut app, VIEWPORT);
+    assert!(
+        current_stop_text(&app).contains("zircon quarry afternoon"),
+        "the session opens at m2's match: {:?}",
+        current_stop_text(&app)
+    );
+}
+
+#[test]
 fn quoted_only_semantic_result_opens_at_first_stop_of_query() {
     let home = ClaudeHome::new();
     home.write(
