@@ -339,6 +339,7 @@ impl App {
             corpus_version,
             scope_version,
             prewarm,
+            window: self.list_window,
         }) {
             self.reset_semantic_worker();
             let Some((corpus_version, scope_version)) = self.send_semantic_state() else {
@@ -352,6 +353,7 @@ impl App {
                 corpus_version,
                 scope_version,
                 prewarm,
+                window: self.list_window,
             }) {
                 self.semantic_search.error = Some("semantic worker unavailable".to_string());
                 self.semantic_search.pending_status = Some(SemanticProgress::Failed);

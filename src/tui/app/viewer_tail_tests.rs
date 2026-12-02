@@ -103,6 +103,7 @@ fn assert_conversation_is_whole_reads(app: &App, case: &str) {
                 .as_ref()
                 .expect("the view has its session's address"),
             &state.publication,
+            None,
         ),
     );
     assert_eq!(

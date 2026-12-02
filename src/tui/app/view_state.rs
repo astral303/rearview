@@ -3,9 +3,10 @@ use super::text_block_focus::list_of_item;
 use super::viewer_render::Rendered;
 use super::viewer_search::{CarriedSearch, SearchedTexts};
 use super::{
-    App, AppMode, CopyIdentity, CountHighlight, DialogMode, Focus, HeaderRow, OpenSessionStatus,
-    PendingRender, PendingViewSearch, RowsRead, StopReveal, StopsArrival, TextBlockFocus,
-    ViewSearchMode, ViewSpot, ViewState, ViewStop, ViewStops,
+    App, AppMode, CopyIdentity, CountHighlight, DialogMode, Focus, HeaderRow, KeptPosition,
+    OpenSessionStatus, PassageStart, PendingRender, PendingViewSearch, RowsRead, StopPosition,
+    StopReveal, StopsArrival, TextBlockFocus, ViewSearchMode, ViewSpot, ViewState, ViewStop,
+    ViewStops,
 };
 use crate::history::provider::{RenamedTitle, SessionRead, SessionTitle, TitleAndSummary};
 use crate::history::sqlite_cache::{AdoptedCopy, EntryHashes, Publication, SessionAddress};
@@ -97,8 +98,8 @@ impl ViewState {
     }
 
     /// Open `opening`, the list's query, as the view's search, on its first
-    /// stop. The first render shows the stop's block; the view goes to the
-    /// stop once the rows show.
+    /// stop or at its passage's start. The first render shows the stop's
+    /// block or the passage's start; the view goes there once the rows show.
     fn open_carried_search(&mut self, opening: OpeningSearch) {
         self.search_mode = ViewSearchMode::Active;
         self.search_query = opening.search.query;
@@ -106,6 +107,7 @@ impl ViewState {
         self.stop_texts = Some(opening.search.texts);
         self.revealed_blocks.extend(opening.revealed_blocks);
         self.expanded_tool_outputs.extend(opening.expanded_run);
+        self.passage_start = opening.passage_start;
         if self.search_stops.current_stop().is_some() {
             self.reveal = Some(StopReveal::default());
         }
@@ -430,14 +432,22 @@ pub(super) struct OpenedRow {
     cache_address: Option<SessionAddress>,
     external_title: Option<SessionTitle>,
     header: HeaderRow,
-    /// The list's query the viewer opens with as its search; `None` opens
-    /// it at its top without a search.
-    carried_query: Option<String>,
+    /// `None` opens the viewer at its top without a search.
+    carried: Option<CarriedQuery>,
+}
+
+/// The list's query an open carries into the viewer as its search.
+#[derive(Clone, Debug)]
+pub(super) struct CarriedQuery {
+    pub(super) query: String,
+    /// The messages of the semantic result's passage, where the open goes;
+    /// `None` opens at the query's first stop.
+    pub(super) passage: Option<crate::agent::refs::MessageRange>,
 }
 
 impl OpenedRow {
-    /// `row`, opened with `carried_query` as its search.
-    pub(super) fn of(row: &Conversation, carried_query: Option<String>) -> Self {
+    /// `row`, opened with `carried` as its search.
+    pub(super) fn of(row: &Conversation, carried: Option<CarriedQuery>) -> Self {
         Self {
             path: row.path.clone(),
             source: row.source,
@@ -446,18 +456,20 @@ impl OpenedRow {
             cache_address: row.cache_address.clone(),
             external_title: row.external_title.clone(),
             header: HeaderRow::of(row),
-            carried_query,
+            carried,
         }
     }
 
-    /// The viewer's read of the row's copy in `cache`; `None` for a row
-    /// without an address in the cache.
+    /// The viewer's read of the row's copy in `cache`, with the entries of
+    /// the carried passage; `None` for a row without an address in the
+    /// cache.
     fn read(&self, cache: &InteractiveCache) -> Option<InteractiveRead<ViewedConversation>> {
         let address = self.cache_address.as_ref()?;
         Some(parse_conversation_file_interactively(
             cache,
             address,
             &self.publication,
+            self.carried.as_ref().and_then(|carried| carried.passage),
         ))
     }
 }
@@ -478,43 +490,182 @@ pub(super) type RowRead = (
 );
 
 /// The list's query an open carries, with its stops and the blocks the
-/// first render shows for its first stop.
+/// first render shows for the target entry.
 pub(super) struct OpeningSearch {
     search: CarriedSearch,
     stops: ViewStops,
-    /// The first stop's blocks that show with thinking alone.
+    /// The target entry's blocks that show with thinking alone.
     revealed_blocks: Vec<StopPlace>,
-    /// The tool run containing the first stop.
+    /// The tool run containing the target entry.
     expanded_run: Option<ToolOutputId>,
+    /// The block shown at the top for a passage without a stop.
+    passage_start: Option<PassageStart>,
+}
+
+/// Where an open with a carried query goes.
+enum OpeningTarget {
+    /// The stop at this index.
+    Stop(usize),
+    /// The first block a passage without a stop shows, and the place to
+    /// reveal while thinking hides every entry of the passage.
+    PassageStart {
+        start: PassageStart,
+        reveal: Option<StopPlace>,
+    },
+}
+
+impl OpeningTarget {
+    /// The first stop by precedence among the stops in `passage_entries`;
+    /// without one, the first block of the passage's first entry a render
+    /// with `show_thinking` draws, or else of its first entry, revealed.
+    fn in_passage(
+        conversation: &ParsedConversation,
+        search: &CarriedSearch,
+        passage_entries: &[usize],
+        show_thinking: bool,
+    ) -> Self {
+        let texts = search.texts.texts();
+        let first_in_passage = search.stops.first_by_precedence_among(|stop| {
+            passage_entries
+                .binary_search(&texts[stop.text].place.entry_index)
+                .is_ok()
+        });
+        if let Some(index) = first_in_passage {
+            return Self::Stop(index);
+        }
+        let first_entry = passage_entries[0];
+        let (entry, reveal) = match first_entry_drawn(conversation, passage_entries, show_thinking)
+        {
+            Some(entry) => (entry, None),
+            None => (first_entry, Some(StopPlace::first_of(first_entry))),
+        };
+        Self::PassageStart {
+            start: first_block_shown(&search.texts, entry, show_thinking),
+            reveal,
+        }
+    }
+
+    /// The entry the open goes to, among `stops`.
+    fn entry_index(&self, stops: &ViewStops) -> usize {
+        match self {
+            Self::Stop(index) => stops.stops[*index].place.entry_index,
+            Self::PassageStart { start, .. } => start.place.entry_index,
+        }
+    }
 }
 
 impl OpeningSearch {
-    /// The stops of `query` in `conversation`, and the blocks that show its
-    /// first stop once `conversation` renders with `options`: found on the
-    /// thread that read it, before its first render.
-    fn find(conversation: &ParsedConversation, query: String, mut options: RenderOptions) -> Self {
+    /// The stops of `query` in `conversation`, and the blocks that show the
+    /// target entry once `conversation` renders with `options`: found on
+    /// the thread that read it, before its first render.
+    ///
+    /// The open goes to the first stop by precedence among the stops in
+    /// `passage_entries`, a semantic result's passage; without one, to the
+    /// passage's first shown block, the search before the next stop.
+    /// Without passage entries, it goes to the query's first stop.
+    fn find(
+        conversation: &ParsedConversation,
+        query: String,
+        passage_entries: &[usize],
+        mut options: RenderOptions,
+    ) -> Self {
         let search = CarriedSearch::find(conversation, query);
-        let stops = ViewStops::of(&search.texts, &search.stops);
-        let (revealed_blocks, expanded_run) = match stops.current_stop() {
-            Some(stop) => {
-                let revealed: Vec<StopPlace> = if options.show_thinking {
-                    Vec::new()
-                } else {
-                    blocks_hidden_with_thinking(conversation, stop)
+        let mut stops = ViewStops::of(&search.texts, &search.stops);
+        let target = match passage_entries.first() {
+            Some(&first_entry) => {
+                let target = OpeningTarget::in_passage(
+                    conversation,
+                    &search,
+                    passage_entries,
+                    options.show_thinking,
+                );
+                stops.position = match target {
+                    OpeningTarget::Stop(index) => StopPosition::On(index),
+                    OpeningTarget::PassageStart { .. } => StopPosition::Before(
+                        stops
+                            .stops
+                            .partition_point(|stop| stop.place.entry_index <= first_entry),
+                    ),
                 };
-                options.revealed_blocks.extend(revealed.iter().copied());
-                let run = tool_run_containing(conversation, &options, stop.place.entry_index);
-                (revealed, run)
+                Some(target)
             }
-            None => (Vec::new(), None),
+            None => stops.current_index().map(OpeningTarget::Stop),
+        };
+        let revealed_blocks = match &target {
+            Some(OpeningTarget::Stop(index)) if !options.show_thinking => {
+                blocks_hidden_with_thinking(conversation, &stops.stops[*index])
+            }
+            Some(OpeningTarget::PassageStart { reveal, .. }) => reveal.iter().copied().collect(),
+            _ => Vec::new(),
+        };
+        options
+            .revealed_blocks
+            .extend(revealed_blocks.iter().copied());
+        let expanded_run = target.as_ref().and_then(|target| {
+            tool_run_containing(conversation, &options, target.entry_index(&stops))
+        });
+        let passage_start = match target {
+            Some(OpeningTarget::PassageStart { start, .. }) => Some(start),
+            _ => None,
         };
         Self {
             search,
             stops,
             revealed_blocks,
             expanded_run,
+            passage_start,
         }
     }
+}
+
+/// The first of `entries` a render with `show_thinking` draws before any
+/// block is revealed; `None` when it draws none of them.
+fn first_entry_drawn(
+    conversation: &ParsedConversation,
+    entries: &[usize],
+    show_thinking: bool,
+) -> Option<usize> {
+    entries.iter().copied().find(|&entry_index| {
+        show_thinking
+            || conversation.entry(entry_index).is_some_and(|entry| {
+                !is_shown_only_with_thinking(entry) && !is_thinking_only_reply(entry)
+            })
+    })
+}
+
+/// The first block of the entry at `entry_index` among `texts`: the first
+/// other than thinking unless `show_thinking`. The entry's first place, as
+/// text, when `texts` doesn't contain any of its blocks.
+fn first_block_shown(texts: &StopTexts, entry_index: usize, show_thinking: bool) -> PassageStart {
+    let texts = texts.texts();
+    let entry_texts = &texts[texts.partition_point(|text| text.place.entry_index < entry_index)..];
+    let mut entry_texts = entry_texts
+        .iter()
+        .take_while(|text| text.place.entry_index == entry_index);
+    let first = entry_texts.clone().next();
+    entry_texts
+        .find(|text| show_thinking || text.kind != StopBlockKind::Thinking)
+        .or(first)
+        .map_or(
+            PassageStart {
+                place: StopPlace::first_of(entry_index),
+                kind: StopBlockKind::Text,
+            },
+            |text| PassageStart {
+                place: text.place,
+                kind: text.kind,
+            },
+        )
+}
+
+/// True for a reply whose blocks are all thinking.
+fn is_thinking_only_reply(entry: &LogEntry) -> bool {
+    matches!(entry, LogEntry::Assistant { message, .. }
+        if !message.content.is_empty()
+            && message
+                .content
+                .iter()
+                .all(|block| matches!(block, crate::log_entry::ContentBlock::Thinking { .. })))
 }
 
 /// The open session's row as its finished refresh read it, with the viewer's
@@ -542,7 +693,7 @@ impl ReloadedCopy {
     ) -> Self {
         let reread = match &shown_hashes {
             Some(shown) => reread_conversation_interactively(cache, address, publication, shown),
-            None => parse_conversation_file_interactively(cache, address, publication)
+            None => parse_conversation_file_interactively(cache, address, publication, None)
                 .map(|viewed| RereadConversation::Whole(Box::new(viewed))),
         };
         Self {
@@ -554,8 +705,8 @@ impl ReloadedCopy {
 
 impl ViewerRead<RowRead> {
     /// The viewer's read of `row`'s copy in `cache`, and the stops of the
-    /// query it carries in that copy, with the blocks that show the first
-    /// one once the copy renders with `options`.
+    /// query it carries in that copy, with the blocks that show where the
+    /// open goes once the copy renders with `options`.
     pub(super) fn of_row(
         mut row: OpenedRow,
         cache: InteractiveCache,
@@ -563,9 +714,14 @@ impl ViewerRead<RowRead> {
     ) -> Self {
         Self::start(move || {
             let read = row.read(&cache);
-            let carried = row.carried_query.take().and_then(|query| {
+            let carried = row.carried.take().and_then(|carried| {
                 let viewed = read.as_ref()?.copy()?;
-                Some(OpeningSearch::find(&viewed.conversation, query, options))
+                Some(OpeningSearch::find(
+                    &viewed.conversation,
+                    carried.query,
+                    &viewed.passage_entries,
+                    options,
+                ))
             });
             (row, read, carried)
         })
@@ -875,7 +1031,7 @@ impl App {
             cache_address,
             external_title,
             header,
-            carried_query: _,
+            carried: _,
         } = row;
         let copy = match read {
             Some(read) => self.take_viewer_read(&path, read, ReadCause::UserAction),
@@ -1470,14 +1626,14 @@ impl App {
         state.current_stop_rows = None;
         match arrival {
             StopsArrival::AtFirstStop { from } => {
-                stops.current = stops.first_index;
+                stops.position = StopPosition::On(stops.first_index);
                 state.search_stops = stops;
                 if from == ViewSpot::of(state) && !state.search_stops.stops.is_empty() {
                     self.show_current_stop(viewport_height);
                 }
             }
-            StopsArrival::KeepsStop { kept } => {
-                stops.current = kept.map_or(stops.first_index, |kept| stops.index_from(&kept));
+            StopsArrival::KeepsPosition { kept } => {
+                stops.position = stops.position_from(kept.as_ref());
                 state.search_stops = stops;
                 self.continue_stop_reveal(viewport_height);
             }
@@ -1485,26 +1641,23 @@ impl App {
     }
 
     pub(super) fn next_search_stop(&mut self, viewport_height: usize) {
-        self.step_search_stop(viewport_height, |current, count| (current + 1) % count);
+        self.step_search_stop(viewport_height, ViewStops::next_index);
     }
 
     pub(super) fn prev_search_stop(&mut self, viewport_height: usize) {
-        self.step_search_stop(viewport_height, |current, count| {
-            current.checked_sub(1).unwrap_or(count - 1)
-        });
+        self.step_search_stop(viewport_height, ViewStops::previous_index);
     }
 
-    /// Move to the stop `step` gives from the current one and the count of
-    /// stops, in reading order, and show it.
-    fn step_search_stop(&mut self, viewport_height: usize, step: fn(usize, usize) -> usize) {
+    /// Move to the stop `step` gives from the search's position, and show
+    /// it.
+    fn step_search_stop(&mut self, viewport_height: usize, step: fn(&ViewStops) -> Option<usize>) {
         let AppMode::View(state) = &mut self.app_mode else {
             return;
         };
-        let count = state.search_stops.stops.len();
-        if count == 0 {
+        let Some(index) = step(&state.search_stops) else {
             return;
-        }
-        state.search_stops.current = step(state.search_stops.current, count);
+        };
+        state.search_stops.position = StopPosition::On(index);
         self.show_current_stop(viewport_height);
     }
 
@@ -1533,6 +1686,9 @@ impl App {
     ///    shown rows contain the stop's line.
     /// 4. The view scrolls to the stop's line and focuses its message, and
     ///    its call when the stop is in one.
+    ///
+    /// On the first rows of an open at a passage without a stop, the
+    /// passage's start scrolls to the top ([`Self::show_passage_start`]).
     pub(crate) fn continue_stop_reveal(&mut self, viewport_height: usize) {
         if self.is_view_render_pending() {
             return;
@@ -1540,6 +1696,9 @@ impl App {
         let AppMode::View(state) = &mut self.app_mode else {
             return;
         };
+        if let Some(start) = state.passage_start.take() {
+            Self::show_passage_start(state, start, viewport_height);
+        }
         let Some(stop) = state.search_stops.current_stop().cloned() else {
             state.reveal = None;
             return;
@@ -1611,6 +1770,33 @@ impl App {
         state.current_stop_rows = Some(current_stop_rows(area.as_ref(), line_rows));
         if let Some(area) = area {
             Self::scroll_to_current_stop(state, &area, viewport_height, &finder);
+        }
+    }
+
+    /// Scroll the first row of `start`'s block to the top, as a stop's
+    /// block shows ([`stop_area`]), and focus its message and its call. A
+    /// metadata row's block is the rows between the messages around it, and
+    /// doesn't focus a message.
+    fn show_passage_start(state: &mut ViewState, start: PassageStart, viewport_height: usize) {
+        let block = ViewStop {
+            place: start.place,
+            kind: start.kind,
+            line: 0..0,
+            rank: 0,
+        };
+        let Some(area) = stop_area(state, &block) else {
+            return;
+        };
+        state.scroll_offset = area
+            .rows
+            .start
+            .min(state.total_lines.saturating_sub(viewport_height));
+        if let Some(message) = area.message {
+            state.message_nav_active = true;
+            state.focus = Some(Focus {
+                call_index: area.call,
+                ..Focus::message(message)
+            });
         }
     }
 
@@ -2143,8 +2329,8 @@ impl App {
 
     /// Mark the search texts of the entries from `first_changed` on as
     /// replaced by a reload whose entries `relocation` moves. An open search
-    /// runs again over the new texts and stays on the current stop, moved
-    /// with its entry, or else goes to the first stop in a later entry.
+    /// runs again over the new texts and keeps its position, moved with its
+    /// entries ([`ViewStops::kept_position`]).
     fn search_reloaded_texts(&mut self, first_changed: usize, relocation: &EntryRelocation) {
         let AppMode::View(state) = &mut self.app_mode else {
             return;
@@ -2157,22 +2343,14 @@ impl App {
         if state.search_mode == ViewSearchMode::Off || state.search_query.is_empty() {
             return;
         }
-        let kept = state.search_stops.current_stop().and_then(|stop| {
-            Some(ViewStop {
-                place: StopPlace {
-                    entry_index: relocation.get_or_previous(stop.place.entry_index)?,
-                    ..stop.place
-                },
-                ..stop.clone()
-            })
-        });
+        let kept = state.search_stops.kept_position(relocation);
         match state.pending_search {
             Some(PendingViewSearch::Paused { .. }) => {}
             Some(PendingViewSearch::Running {
                 arrival: StopsArrival::AtFirstStop { .. },
                 ..
             }) => self.send_query_search(),
-            _ => self.send_view_search(StopsArrival::KeepsStop { kept }),
+            _ => self.send_view_search(StopsArrival::KeepsPosition { kept }),
         }
     }
 
@@ -3266,24 +3444,58 @@ impl ViewStops {
         Self {
             rule: Some(session.rule),
             stops,
-            current: first_index,
+            position: StopPosition::On(first_index),
             first_index,
         }
     }
 
-    /// The index of `kept`, a stop of an earlier search of the same query,
-    /// among these stops; otherwise of the first stop in a later entry, or
-    /// of the first stop.
-    fn index_from(&self, kept: &ViewStop) -> usize {
-        self.stops
-            .iter()
-            .position(|stop| stop.place == kept.place && stop.line == kept.line)
-            .or_else(|| {
+    /// The position among these stops of `kept`, a position among the
+    /// stops of an earlier search of the same query; on the first stop by
+    /// origin without one.
+    fn position_from(&self, kept: Option<&KeptPosition>) -> StopPosition {
+        match kept {
+            None => StopPosition::On(self.first_index),
+            Some(KeptPosition::On(kept)) => StopPosition::On(
                 self.stops
                     .iter()
-                    .position(|stop| stop.place.entry_index > kept.place.entry_index)
-            })
-            .unwrap_or(0)
+                    .position(|stop| stop.place == kept.place && stop.line == kept.line)
+                    .or_else(|| {
+                        self.stops
+                            .iter()
+                            .position(|stop| stop.place.entry_index > kept.place.entry_index)
+                    })
+                    .unwrap_or(0),
+            ),
+            Some(KeptPosition::Before {
+                previous_stop_entry,
+            }) => StopPosition::Before(self.stops.partition_point(|stop| {
+                previous_stop_entry.is_some_and(|entry| stop.place.entry_index <= entry)
+            })),
+        }
+    }
+
+    /// The position for a search of a reload's texts to keep, its entries
+    /// moved by `relocation`; `None` on a stop without stops, and when the
+    /// current stop's entry and every entry before it are gone.
+    fn kept_position(&self, relocation: &EntryRelocation) -> Option<KeptPosition> {
+        match self.position {
+            StopPosition::On(_) => {
+                let stop = self.current_stop()?;
+                Some(KeptPosition::On(ViewStop {
+                    place: StopPlace {
+                        entry_index: relocation.get_or_previous(stop.place.entry_index)?,
+                        ..stop.place
+                    },
+                    ..stop.clone()
+                }))
+            }
+            StopPosition::Before(next) => Some(KeptPosition::Before {
+                previous_stop_entry: next
+                    .checked_sub(1)
+                    .and_then(|previous| self.stops.get(previous))
+                    .and_then(|stop| relocation.get_or_previous(stop.place.entry_index)),
+            }),
+        }
     }
 }
 
@@ -3298,17 +3510,7 @@ fn blocks_hidden_with_thinking(
     let Some(entry) = conversation.entry(stop.place.entry_index) else {
         return Vec::new();
     };
-    let is_hidden = stop.kind == StopBlockKind::Thinking
-        || match entry {
-            LogEntry::User {
-                parent_tool_use_id, ..
-            }
-            | LogEntry::Assistant {
-                parent_tool_use_id, ..
-            } => parent_tool_use_id.is_some(),
-            LogEntry::PiMetadata { label, .. } => label == RECAP_LABEL,
-            _ => false,
-        };
+    let is_hidden = stop.kind == StopBlockKind::Thinking || is_shown_only_with_thinking(entry);
     if !is_hidden {
         return Vec::new();
     }
@@ -3316,6 +3518,21 @@ fn blocks_hidden_with_thinking(
         .then(|| conversation.subagent_call_answered_at(stop.place))
         .flatten();
     std::iter::once(stop.place).chain(call).collect()
+}
+
+/// True for an entry that shows whole with thinking alone: a sub-agent
+/// message or a recap.
+fn is_shown_only_with_thinking(entry: &LogEntry) -> bool {
+    match entry {
+        LogEntry::User {
+            parent_tool_use_id, ..
+        }
+        | LogEntry::Assistant {
+            parent_tool_use_id, ..
+        } => parent_tool_use_id.is_some(),
+        LogEntry::PiMetadata { label, .. } => label == RECAP_LABEL,
+        _ => false,
+    }
 }
 
 /// Reveal the blocks of `stop` that show with thinking alone. True when any
@@ -3475,13 +3692,14 @@ fn stop_line_in(
 /// counts the earlier stops in its entry's revealed thinking blocks alone.
 fn shown_rank_of_current_stop(state: &ViewState) -> usize {
     let stops = &state.search_stops;
-    let Some(stop) = stops.current_stop() else {
+    let Some(current) = stops.current_index() else {
         return 0;
     };
+    let stop = &stops.stops[current];
     if stop.kind != StopBlockKind::Thinking || state.show_thinking {
         return stop.rank;
     }
-    stops.stops[..stops.current]
+    stops.stops[..current]
         .iter()
         .rev()
         .take_while(|earlier| earlier.place.entry_index == stop.place.entry_index)

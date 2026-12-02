@@ -7,9 +7,12 @@ use super::search_texts_tests::{cached_rows, caching_environment, receive_until}
 use super::test_waits::{finish_pending_open, finish_view_render, finish_view_search};
 use super::viewer_search_tests::status_bar;
 use super::*;
+use crate::agent::refs::MessageRange;
 use crate::cache_file::test_support::TemporaryCacheDirectory;
 use crate::search::lexical::stops::StopRule;
+use crate::time_filter::TimeFilter;
 use crate::tui::viewer::StopBlockKind;
+use chrono::TimeZone;
 use serde_json::{Value, json};
 
 const VIEWPORT: usize = 20;
@@ -184,7 +187,11 @@ fn enter_on_result_opens_at_stop_inside_collapsed_run_with_run_expanded() {
         state.tool_display.is_summary() && !state.show_thinking,
         "the tools mode and the thinking mode stay"
     );
-    assert_eq!(state.search_stops.current, 0, "the edit is the first stop");
+    assert_eq!(
+        state.search_stops.position,
+        StopPosition::On(0),
+        "the edit is the first stop"
+    );
     assert_eq!(
         state.search_stops.current_stop().map(|stop| stop.kind),
         Some(StopBlockKind::Call)
@@ -588,14 +595,490 @@ fn header_only_match_opens_at_top_with_zero_of_zero() {
     );
 }
 
-#[test]
-fn semantic_result_opens_at_first_stop_of_its_query() {
+/// `home`'s one session listed over a session cache in semantic mode,
+/// `query` typed, the semantic search answering with the session and
+/// `metadata`, and Enter on it, with the viewer shown.
+fn opened_from_semantic_result(
+    home: &ClaudeHome,
+    query: &str,
+    metadata: SemanticResultMetadata,
+) -> (TemporaryCacheDirectory, App) {
+    opened_from_semantic_result_in_window(home, query, metadata, TimeFilter::default())
+}
+
+/// [`opened_from_semantic_result`] with the list's window `window`.
+fn opened_from_semantic_result_in_window(
+    home: &ClaudeHome,
+    query: &str,
+    metadata: SemanticResultMetadata,
+    window: TimeFilter,
+) -> (TemporaryCacheDirectory, App) {
     use super::semantic_test_helpers::{
-        connect_semantic_search_channels, send_semantic_complete_response, test_semantic_metadata,
+        connect_semantic_search_channels, send_semantic_complete_response,
     };
+    let (cache, environment) = caching_environment(home);
+    let rows = cached_rows(home, &environment);
+    let mut app = app_reading(rows, environment);
+    receive_until(&mut app, |app| !app.is_reading_search_texts());
+    app.set_list_window(window);
+    app.list_search_mode = ListSearchMode::Semantic;
+    let (_request_tx, _request_rx, response_tx) = connect_semantic_search_channels(&mut app);
+    type_into(&mut app, query);
+    app.dispatch_search();
+    send_semantic_complete_response(
+        &response_tx,
+        app.search_generation(),
+        vec![0],
+        std::collections::HashMap::from([(0, metadata)]),
+        SemanticProgress::Complete,
+    );
+    receive_until(&mut app, |app| !app.has_search_work_in_flight());
+
+    press(&mut app, KeyCode::Enter);
+    assert!(finish_pending_open(&mut app, FRAME_WIDTH));
+    finish_view_render(&mut app, VIEWPORT);
+    (cache, app)
+}
+
+/// The metadata of a semantic result whose passage is the messages in
+/// `passage`.
+fn passage_result(passage: MessageRange) -> SemanticResultMetadata {
+    super::semantic_test_helpers::test_semantic_metadata_of_passage(0, "passage", passage)
+}
+
+/// Messages `first..=last`.
+fn messages(first: usize, last: usize) -> MessageRange {
+    MessageRange {
+        start: first,
+        end: last,
+    }
+}
+
+/// Four prompts; the first and the third contain every word of
+/// `granite quarry`.
+const TWO_GRANITE_QUARRIES: [&str; 4] = [
+    "map the granite quarry",
+    "plan the trip",
+    "survey the granite quarry",
+    "pack the bags",
+];
+
+#[test]
+fn semantic_result_opens_at_first_stop_inside_its_passage() {
+    let home = ClaudeHome::new();
+    home.write("semantic", 10, &TWO_GRANITE_QUARRIES);
+
+    let (_cache, app) =
+        opened_from_semantic_result(&home, "granite quarry", passage_result(messages(3, 3)));
+
+    let state = view(&app);
+    assert_eq!(state.search_query, "granite quarry");
+    assert_eq!(
+        (state.search_stops.first_index, state.search_stops.position),
+        (0, StopPosition::On(1)),
+        "the session's first stop is m1's, outside the passage; the open is on m3's"
+    );
+    assert!(
+        current_stop_text(&app).contains("survey the granite quarry"),
+        "the session opens at the passage's line with every word: {:?}",
+        current_stop_text(&app)
+    );
+    assert!(
+        status_bar(&app).contains("/ words: granite quarry  2/2"),
+        "the bar shows the passage's stop's position: {:?}",
+        status_bar(&app)
+    );
+}
+
+/// Forty prompts: `granite quarry` in m1 and m30, and the passage's text in
+/// m20 and m21, below the first screen.
+fn long_session_with_passage_between_stops() -> Vec<String> {
+    (1..=40)
+        .map(|message| match message {
+            1 => "survey the granite quarry".to_owned(),
+            20 => "the passage begins here".to_owned(),
+            21 => "the passage ends here".to_owned(),
+            30 => "map the granite quarry".to_owned(),
+            message => format!("filler note {message}"),
+        })
+        .collect()
+}
+
+/// The text of the focused message's rows.
+fn focused_message_text(app: &App) -> String {
+    let state = view(app);
+    let message = &state.message_ranges[state.focused_message().expect("a message is focused")];
+    state.rendered_lines[message.rows()]
+        .iter()
+        .map(crate::tui::viewer::RenderedLine::text)
+        .collect()
+}
+
+/// [`long_session_with_passage_between_stops`] opened at its semantic
+/// result for `granite quarry`, the passage m20..m21.
+fn opened_at_passage_between_stops(home: &ClaudeHome) -> (TemporaryCacheDirectory, App) {
+    let texts = long_session_with_passage_between_stops();
+    home.write(
+        "long",
+        10,
+        &texts.iter().map(String::as_str).collect::<Vec<_>>(),
+    );
+    opened_from_semantic_result(home, "granite quarry", passage_result(messages(20, 21)))
+}
+
+#[test]
+fn semantic_result_without_stop_in_passage_opens_at_its_first_row() {
+    let home = ClaudeHome::new();
+
+    let (_cache, app) = opened_at_passage_between_stops(&home);
+
+    let state = view(&app);
+    let focused = &state.message_ranges[state.focused_message().expect("a message is focused")];
+    assert!(
+        focused_message_text(&app).contains("the passage begins here")
+            && focused.start_line == state.scroll_offset
+            && state.scroll_offset > 0,
+        "the passage's first message is focused, its first row at the top: {:?} at row {}",
+        focused_message_text(&app),
+        state.scroll_offset
+    );
+    assert_eq!(state.search_stops.position, StopPosition::Before(1));
+    assert!(
+        status_bar(&app).contains("/ words: granite quarry  passage · 0/2"),
+        "the bar shows the search before a stop: {:?}",
+        status_bar(&app)
+    );
+}
+
+#[test]
+fn next_match_from_passage_without_stop_goes_to_first_stop_after_it() {
+    let home = ClaudeHome::new();
+    let (_cache, mut app) = opened_at_passage_between_stops(&home);
+
+    press(&mut app, KeyCode::Char('n'));
+    finish_view_render(&mut app, VIEWPORT);
+
+    assert!(
+        current_stop_text(&app).contains("map the granite quarry")
+            && current_stop_is_on_screen(&app),
+        "`n` goes to m30's stop, the first after the passage: {:?}",
+        current_stop_text(&app)
+    );
+    assert!(
+        status_bar(&app).contains("/ words: granite quarry  2/2"),
+        "the bar shows the stop's position: {:?}",
+        status_bar(&app)
+    );
+}
+
+#[test]
+fn previous_match_from_passage_without_stop_goes_to_last_stop_before_it() {
+    let home = ClaudeHome::new();
+    let (_cache, mut app) = opened_at_passage_between_stops(&home);
+
+    press(&mut app, KeyCode::Char('N'));
+    finish_view_render(&mut app, VIEWPORT);
+
+    assert!(
+        current_stop_text(&app).contains("survey the granite quarry")
+            && current_stop_is_on_screen(&app),
+        "`N` goes to m1's stop, the last before the passage: {:?}",
+        current_stop_text(&app)
+    );
+    assert!(
+        status_bar(&app).contains("/ words: granite quarry  1/2"),
+        "the bar shows the stop's position: {:?}",
+        status_bar(&app)
+    );
+}
+
+#[test]
+fn semantic_result_without_any_match_opens_at_passage() {
+    let home = ClaudeHome::new();
+    home.write("unmatched", 10, &["plan the trip", "pack the bags"]);
+
+    let (_cache, app) =
+        opened_from_semantic_result(&home, "granite quarry", passage_result(messages(2, 2)));
+
+    assert_eq!(view(&app).search_stops.position, StopPosition::Before(0));
+    assert!(
+        focused_message_text(&app).contains("pack the bags"),
+        "the passage's message is focused: {:?}",
+        focused_message_text(&app)
+    );
+    assert!(
+        status_bar(&app).contains("/ words: granite quarry  passage · 0/0"),
+        "the bar shows the passage without any stop: {:?}",
+        status_bar(&app)
+    );
+}
+
+#[test]
+fn semantic_passage_with_stops_of_two_origins_opens_at_first_by_precedence() {
+    let home = ClaudeHome::new();
+    home.write_records(
+        "origins",
+        &[
+            prompt(0, "Start the survey."),
+            reply(
+                1,
+                json!([{"type": "text", "text": "The granite quarry needs a new plan."}]),
+            ),
+            call(
+                2,
+                "toolu_edit",
+                "Edit",
+                json!({
+                    "file_path": "plan.md",
+                    "old_string": "draft",
+                    "new_string": "granite quarry survey",
+                }),
+            ),
+            result(3, "toolu_edit", "The file plan.md has been updated."),
+            prompt(4, "Carry on."),
+        ],
+    );
+
+    let (_cache, app) =
+        opened_from_semantic_result(&home, "granite quarry", passage_result(messages(2, 3)));
+
+    assert_eq!(
+        view(&app).search_stops.current_stop().map(|stop| stop.kind),
+        Some(StopBlockKind::Call),
+        "the edit precedes the reply, which comes first in reading order"
+    );
+    assert!(
+        current_stop_text(&app).contains("granite quarry survey"),
+        "the current stop is the edit's line: {:?}",
+        current_stop_text(&app)
+    );
+}
+
+#[test]
+fn semantic_passage_starting_inside_collapsed_run_opens_at_its_call() {
+    let home = ClaudeHome::new();
+    let mut records: Vec<Value> = (0..30)
+        .map(|second| match second {
+            0 => prompt(0, "Survey the granite quarry."),
+            second => prompt(second, &format!("filler note {second}")),
+        })
+        .collect();
+    records.extend([
+        call(
+            30,
+            "toolu_cat",
+            "Bash",
+            json!({"command": "cat survey.txt"}),
+        ),
+        result(31, "toolu_cat", "two seams"),
+        reply(
+            32,
+            json!([{"type": "text", "text": "The survey is filed."}]),
+        ),
+    ]);
+    records.extend((33..43).map(|second| prompt(second, &format!("filler note {second}"))));
+    home.write_records("run", &records);
+
+    let (_cache, app) =
+        opened_from_semantic_result(&home, "granite quarry", passage_result(messages(31, 31)));
+
+    let state = view(&app);
+    let call = state
+        .focused_call()
+        .map(|call| &state.call_ranges[call])
+        .expect("the passage's call is focused");
+    assert!(
+        viewer_text(&app).contains("cat survey.txt"),
+        "the run shows expanded: {}",
+        viewer_text(&app)
+    );
+    assert_eq!(
+        (call.input.start_line, state.search_stops.position),
+        (state.scroll_offset, StopPosition::Before(1)),
+        "the call's first row is at the top, the search before the next stop"
+    );
+}
+
+#[test]
+fn semantic_passage_starting_at_recap_with_thinking_off_shows_recap() {
+    let home = ClaudeHome::new();
+    let mut records: Vec<Value> = (0..30)
+        .map(|second| match second {
+            0 => prompt(0, "Survey the granite quarry."),
+            second => prompt(second, &format!("filler note {second}")),
+        })
+        .collect();
+    records.push(json!({
+        "type": "system",
+        "subtype": "away_summary",
+        "timestamp": "2026-10-01T12:00:30Z",
+        "content": "Goal: finish the survey.\nThe seams run north.",
+    }));
+    records.extend((31..41).map(|second| prompt(second, &format!("filler note {second}"))));
+    home.write_records("recap", &records);
+
+    let (_cache, app) =
+        opened_from_semantic_result(&home, "granite quarry", passage_result(messages(31, 31)));
+
+    let state = view(&app);
+    let recap_row = state
+        .rendered_lines
+        .iter()
+        .position(|line| line.text().contains("Goal: finish the survey."))
+        .unwrap_or_else(|| panic!("the recap shows: {}", viewer_text(&app)));
+    assert!(
+        state.scroll_offset > 0
+            && (state.scroll_offset..=state.scroll_offset + 2).contains(&recap_row),
+        "the recap's rows are at the top: row {recap_row}, top {}",
+        state.scroll_offset
+    );
+    assert!(!state.show_thinking, "the thinking mode stays off");
+    assert!(
+        status_bar(&app).contains("passage · 0/1"),
+        "the bar shows the search before the stop after the recap: {:?}",
+        status_bar(&app)
+    );
+}
+
+#[test]
+fn semantic_passage_starting_at_thinking_with_thinking_off_opens_at_reply_text() {
+    let home = ClaudeHome::new();
+    home.write_records(
+        "thinking",
+        &[
+            prompt(0, "Survey the granite quarry."),
+            reply(
+                1,
+                json!([{"type": "thinking", "thinking": "Plan the cut.", "signature": "a"}]),
+            ),
+            reply(2, json!([{"type": "text", "text": "The seams run north."}])),
+            prompt(3, "Carry on."),
+        ],
+    );
+
+    let (_cache, app) =
+        opened_from_semantic_result(&home, "granite quarry", passage_result(messages(2, 3)));
+
+    assert!(
+        focused_message_text(&app).contains("The seams run north."),
+        "the reply's text, the passage's first shown record, is focused: {:?}",
+        focused_message_text(&app)
+    );
+    assert!(
+        !viewer_text(&app).contains("Plan the cut."),
+        "the thinking stays hidden: {}",
+        viewer_text(&app)
+    );
+    assert!(
+        status_bar(&app).contains("passage · 0/1"),
+        "the bar shows the search before the stop after the passage: {:?}",
+        status_bar(&app)
+    );
+}
+
+#[test]
+fn semantic_passage_is_narrowed_to_list_window() {
     let home = ClaudeHome::new();
     home.write(
-        "semantic",
+        "window",
+        10,
+        &[
+            "map the granite quarry",
+            "plan the trip",
+            "survey the granite quarry",
+        ],
+    );
+    let from_third_message = TimeFilter {
+        after: Some(
+            chrono::Utc
+                .with_ymd_and_hms(2026, 10, 1, 12, 10, 2)
+                .unwrap()
+                .with_timezone(&crate::clock::Zone::System),
+        ),
+        before: None,
+    };
+
+    let (_cache, app) = opened_from_semantic_result_in_window(
+        &home,
+        "granite quarry",
+        passage_result(messages(1, 3)),
+        from_third_message,
+    );
+
+    assert!(
+        current_stop_text(&app).contains("survey the granite quarry"),
+        "m1..m3 narrowed to the window is m3, which opens at its stop: {:?}",
+        current_stop_text(&app)
+    );
+}
+
+#[test]
+fn semantic_search_under_list_window_ranks_shows_and_opens_passage_inside_window() {
+    use crate::tui::semantic_worker::test_support::{
+        NEAREST_PASSAGE_MARK, spawn_marked_passage_worker,
+    };
+    let home = ClaudeHome::new();
+    let passage = |words: &str| format!("{words} {}", "survey notes ".repeat(100));
+    home.write(
+        "windowed",
+        10,
+        &[
+            &passage(&format!("zircon quarry {NEAREST_PASSAGE_MARK} morning")),
+            &passage("zircon quarry afternoon"),
+        ],
+    );
+    let from_second_message = TimeFilter {
+        after: Some(
+            chrono::Utc
+                .with_ymd_and_hms(2026, 10, 1, 12, 10, 1)
+                .unwrap()
+                .with_timezone(&crate::clock::Zone::System),
+        ),
+        before: None,
+    };
+    let (_cache, environment) = caching_environment(&home);
+    let rows = cached_rows(&home, &environment);
+    let mut app = app_reading(rows, environment);
+    receive_until(&mut app, |app| !app.is_reading_search_texts());
+    app.set_list_window(from_second_message);
+    app.list_search_mode = ListSearchMode::Semantic;
+    let (worker_tx, worker_rx, _cancellation) =
+        spawn_marked_passage_worker(Arc::new(crate::clock::TestClock::default()));
+    app.semantic_search.worker_tx = Some(worker_tx);
+    app.semantic_search.worker_rx = Some(worker_rx);
+    type_into(&mut app, "zircon quarry");
+    app.dispatch_search();
+    receive_until(&mut app, |app| !app.has_search_work_in_flight());
+
+    let ranked = app
+        .semantic_result_metadata_for_selection()
+        .expect("the session is a semantic result");
+    assert_eq!(
+        ranked.passage(),
+        Some(MessageRange::single(2)),
+        "the session ranks by m2, inside the window, not by m1, nearer the query and before it"
+    );
+    let lines = drawn_list_rows_at(&app, 120);
+    assert!(
+        lines.iter().any(|line| line.contains("afternoon"))
+            && !lines.iter().any(|line| line.contains(NEAREST_PASSAGE_MARK)),
+        "the result shows m2's passage: {lines:#?}"
+    );
+    press(&mut app, KeyCode::Enter);
+    assert!(finish_pending_open(&mut app, FRAME_WIDTH));
+    finish_view_render(&mut app, VIEWPORT);
+    assert!(
+        current_stop_text(&app).contains("zircon quarry afternoon"),
+        "the session opens at m2's match: {:?}",
+        current_stop_text(&app)
+    );
+}
+
+#[test]
+fn quoted_only_semantic_result_opens_at_first_stop_of_query() {
+    let home = ClaudeHome::new();
+    home.write(
+        "quoted",
         10,
         &[
             "plan the trip",
@@ -608,27 +1091,114 @@ fn semantic_result_opens_at_first_stop_of_its_query() {
     let mut app = app_reading(rows, environment);
     receive_until(&mut app, |app| !app.is_reading_search_texts());
     app.list_search_mode = ListSearchMode::Semantic;
-    let (_request_tx, _request_rx, response_tx) = connect_semantic_search_channels(&mut app);
-    type_into(&mut app, "granite quarry");
+    type_into(&mut app, "\"granite quarry\"");
     app.dispatch_search();
-    send_semantic_complete_response(
-        &response_tx,
-        app.search_generation(),
-        vec![0],
-        std::collections::HashMap::from([(0, test_semantic_metadata(0, "survey the granite"))]),
-        SemanticProgress::Complete,
-    );
     receive_until(&mut app, |app| !app.has_search_work_in_flight());
+    assert_eq!(
+        app.semantic_result_metadata_for_selection()
+            .map(|metadata| metadata.kind),
+        Some(SemanticResultKind::ExactText),
+        "the row is an exact match of the quoted-only query"
+    );
 
     press(&mut app, KeyCode::Enter);
     assert!(finish_pending_open(&mut app, FRAME_WIDTH));
     finish_view_render(&mut app, VIEWPORT);
 
-    assert_eq!(view(&app).search_query, "granite quarry");
     assert!(
         current_stop_text(&app).contains("survey the granite quarry"),
-        "the session opens at the line with every word: {:?}",
+        "the placeholder m1 doesn't move the open from the query's first stop: {:?}",
         current_stop_text(&app)
+    );
+}
+
+#[test]
+fn row_shown_before_semantic_results_opens_at_first_stop_of_query() {
+    use super::semantic_test_helpers::connect_semantic_search_channels;
+    let home = ClaudeHome::new();
+    home.write(
+        "lexical",
+        10,
+        &[
+            "plan the trip",
+            "survey the granite quarry",
+            "pack the bags",
+        ],
+    );
+    let (_cache, environment) = caching_environment(&home);
+    let rows = cached_rows(&home, &environment);
+    let mut app = app_reading(rows, environment);
+    receive_until(&mut app, |app| !app.is_reading_search_texts());
+    app.list_search_mode = ListSearchMode::Semantic;
+    let (_request_tx, _request_rx, _response_tx) = connect_semantic_search_channels(&mut app);
+    app.semantic_search.results =
+        std::collections::HashMap::from([(0, passage_result(messages(1, 1)))]);
+    type_into(&mut app, "granite quarry");
+    app.dispatch_search();
+    receive_until(&mut app, |app| {
+        app.shown_results_query.as_deref() == Some("granite quarry")
+    });
+
+    press(&mut app, KeyCode::Enter);
+    assert!(finish_pending_open(&mut app, FRAME_WIDTH));
+    finish_view_render(&mut app, VIEWPORT);
+
+    assert!(
+        current_stop_text(&app).contains("survey the granite quarry"),
+        "the lexical row opens at the query's first stop, not at an earlier \
+         search's passage m1: {:?}",
+        current_stop_text(&app)
+    );
+}
+
+#[test]
+fn semantic_passage_outside_copy_opens_at_first_stop_of_query() {
+    let home = ClaudeHome::new();
+    home.write("semantic", 10, &TWO_GRANITE_QUARRIES);
+
+    let (_cache, app) =
+        opened_from_semantic_result(&home, "granite quarry", passage_result(messages(9, 9)));
+
+    assert_eq!(view(&app).search_stops.position, StopPosition::On(0));
+    assert!(
+        current_stop_text(&app).contains("map the granite quarry"),
+        "a passage without any message in the copy opens at the query's first stop: {:?}",
+        current_stop_text(&app)
+    );
+}
+
+#[test]
+fn reload_keeps_position_before_stop() {
+    let home = ClaudeHome::new();
+    let texts = long_session_with_passage_between_stops();
+    let path = home.write(
+        "long",
+        10,
+        &texts.iter().map(String::as_str).collect::<Vec<_>>(),
+    );
+    let (_cache, mut app) =
+        opened_from_semantic_result(&home, "granite quarry", passage_result(messages(20, 21)));
+    let scroll_offset = view(&app).scroll_offset;
+
+    home.append(&path, 11, "cache the granite quarry");
+    super::viewer_refresh_tests::press_refresh(&mut app);
+    finish_view_search(&mut app);
+
+    let state = view(&app);
+    assert_eq!(
+        state.search_stops.stops.len(),
+        3,
+        "the new message is a stop"
+    );
+    assert_eq!(
+        (state.search_stops.position, state.scroll_offset),
+        (StopPosition::Before(1), scroll_offset),
+        "the search stays before the stop after the passage, and the view stays"
+    );
+    assert!(
+        status_bar(&app).contains("passage · 0/3"),
+        "the bar counts the new stop and stays before a stop: {:?}",
+        status_bar(&app)
     );
 }
 

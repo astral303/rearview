@@ -8,6 +8,7 @@ use super::sqlite_cache::{
     SequencedHashes, SessionAddress,
 };
 use super::{MalformedLine, Source, TranscriptEntries, sniffed_session};
+use crate::agent::refs::MessageRange;
 use crate::error::Result;
 use crate::log_entry::{
     LogEntry, SubagentIdentity, agent_progress_identity, convert_agent_progress,
@@ -270,23 +271,35 @@ pub struct ViewedCopy {
     pub entries: DisplayEntries,
     /// One hash per entry of `entries`, read in the same snapshot.
     pub entry_hashes: EntryHashes,
+    /// The index in `entries` of each entry of the passage the read was
+    /// given, in entry order; empty without a passage.
+    pub passage_entries: Vec<usize>,
     /// The copy's catalogue row, the header's source; `None` when the cache
     /// no longer lists the copy.
     pub row: Option<Box<super::Conversation>>,
 }
 
 /// [`display_log_entries_interactively`] with the copy's entry hashes and
-/// catalogue row, as the viewer reads the session at `address`.
+/// catalogue row, as the viewer reads the session at `address`, and the
+/// entries of the messages in `passage`. Messages missing from the copy are
+/// left out.
 pub fn viewed_copy_interactively(
     cache: &InteractiveCache,
     address: &SessionAddress,
     publication: &Publication,
+    passage: Option<MessageRange>,
 ) -> InteractiveRead<ViewedCopy> {
     cache.read(|reader| {
-        let hashes_and_row =
-            |held: &HeldCopy<'_>| Ok((held.entry_hashes()?, viewed_row(reader, held)?));
-        let Some((entries, currency, (entry_hashes, row))) =
-            newest_copy(reader, address, publication, hashes_and_row)?
+        let hashes_passage_and_row = |held: &HeldCopy<'_>| {
+            let hashes = held.sequenced_entry_hashes()?;
+            let passage_entries = match passage {
+                Some(passage) => entries_of_passage(held, &hashes, passage)?,
+                None => Vec::new(),
+            };
+            Ok((hashes.hashes, passage_entries, viewed_row(reader, held)?))
+        };
+        let Some((entries, currency, (entry_hashes, passage_entries, row))) =
+            newest_copy(reader, address, publication, hashes_passage_and_row)?
         else {
             return Ok(None);
         };
@@ -294,11 +307,32 @@ pub fn viewed_copy_interactively(
             value: ViewedCopy {
                 entries: DisplayEntries::from(entries),
                 entry_hashes,
+                passage_entries,
                 row,
             },
             currency,
         }))
     })
+}
+
+/// The index of each entry of the messages in `passage` among the entries
+/// of the copy `held`, in entry order. `hashes` contains the copy's entry
+/// sequences.
+fn entries_of_passage(
+    held: &HeldCopy<'_>,
+    hashes: &SequencedHashes,
+    passage: MessageRange,
+) -> Result<Vec<usize>> {
+    let messages = passage.start as u64..=passage.end as u64;
+    Ok(held
+        .message_sequences(messages)?
+        .into_iter()
+        .map(|sequence| {
+            hashes
+                .position_of(sequence)
+                .expect("a passage entry is an entry of the copy read in the same snapshot")
+        })
+        .collect())
 }
 
 /// The catalogue row `reader` lists for the copy `held`; `None` when the
@@ -370,6 +404,7 @@ pub fn reread_copy_interactively(
                 None => RereadCopy::Whole(ViewedCopy {
                     entries: held.entries()?.into(),
                     entry_hashes: hashes.hashes,
+                    passage_entries: Vec::new(),
                     row,
                 }),
             };
@@ -495,10 +530,19 @@ mod tests {
 
     /// The whole copy of `row`'s session, as the viewer's open reads it.
     fn whole_copy(row: &crate::history::Conversation) -> ViewedCopy {
+        copy_with_passage(row, None)
+    }
+
+    /// [`whole_copy`], with the entries of `passage` resolved.
+    fn copy_with_passage(
+        row: &crate::history::Conversation,
+        passage: Option<MessageRange>,
+    ) -> ViewedCopy {
         crate::history::environment::test_support::current_copy(viewed_copy_interactively(
             &test_cache(),
             row.cache_address.as_ref().unwrap(),
             &row.publication,
+            passage,
         ))
     }
 
@@ -611,6 +655,51 @@ mod tests {
             (copy.entries.entries.len(), copy.entry_hashes.len()),
             (3, 3),
             "the whole read decodes every entry and returns one hash per entry"
+        );
+    }
+
+    #[test]
+    fn passage_resolves_to_entries_of_its_messages() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("session.jsonl");
+        let reply_record = |id: &str, block: serde_json::Value| {
+            serde_json::json!({"type": "assistant",
+                "message": {"id": id, "role": "assistant", "content": [block]}})
+            .to_string()
+        };
+        let lines = [
+            user_line("question", 0),
+            serde_json::json!({"type": "file-history-snapshot", "messageId": "snapshot",
+                "snapshot": {}, "isSnapshotUpdate": false})
+            .to_string(),
+            reply_record(
+                "reply",
+                serde_json::json!({"type": "thinking", "thinking": "plan", "signature": ""}),
+            ),
+            reply_record(
+                "reply",
+                serde_json::json!({"type": "text", "text": "answer"}),
+            ),
+            reply_record("reply", serde_json::json!({"type": "text", "text": ""})),
+            user_line("follow-up", 1),
+            reply_record("last", serde_json::json!({"type": "text", "text": "done"})),
+        ];
+        std::fs::write(&path, lines.join("\n") + "\n").unwrap();
+        let row =
+            crate::history::environment::test_support::cache_session(Source::Claude, &path, &[]);
+
+        let copy = copy_with_passage(&row, Some(MessageRange { start: 2, end: 3 }));
+
+        assert_eq!(
+            copy.passage_entries,
+            [2, 3, 5],
+            "m2..m3 resolves to the reply's thinking and text records and the follow-up \
+             prompt, counted among every entry, the snapshot included; the reply's record \
+             without text doesn't contribute to it"
+        );
+        assert!(
+            whole_copy(&row).passage_entries.is_empty(),
+            "a read without a passage doesn't resolve any entry"
         );
     }
 

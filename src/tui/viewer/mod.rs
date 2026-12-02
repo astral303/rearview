@@ -636,19 +636,23 @@ pub struct ViewedConversation {
     pub conversation: ParsedConversation,
     /// By `entry_index`: two reads' hashes show the first changed entry.
     pub entry_hashes: crate::history::sqlite_cache::EntryHashes,
+    /// The `entry_index` of each entry of the passage the read was given, in
+    /// entry order; empty without a passage.
+    pub passage_entries: Vec<usize>,
     /// `None` when the cache no longer lists the copy.
     pub row: Option<Box<crate::history::Conversation>>,
 }
 
 /// The conversation the cache keeps at `address`, its newest copy read
 /// through `cache`'s interactive read, for a row whose publication is
-/// `publication`.
+/// `publication`, with the entries of the messages in `passage`.
 pub fn parse_conversation_file_interactively(
     cache: &crate::history::InteractiveCache,
     address: &crate::history::sqlite_cache::SessionAddress,
     publication: &crate::history::sqlite_cache::Publication,
+    passage: Option<crate::agent::refs::MessageRange>,
 ) -> crate::history::InteractiveRead<ViewedConversation> {
-    crate::history::viewed_copy_interactively(cache, address, publication)
+    crate::history::viewed_copy_interactively(cache, address, publication, passage)
         .map(ViewedConversation::from)
 }
 
@@ -657,6 +661,7 @@ impl From<crate::history::ViewedCopy> for ViewedConversation {
         Self {
             conversation: parsed_conversation(viewed.entries),
             entry_hashes: viewed.entry_hashes,
+            passage_entries: viewed.passage_entries,
             row: viewed.row,
         }
     }

@@ -17,6 +17,9 @@
     lines containing the most of them.
   - A session found by its title, summary or project alone opens at its top,
     and the status bar shows `0/0`.
+  - A semantic result opens at the first match in the passage it was ranked
+    for. Without one it opens at the passage's first message, and the status
+    bar shows `passage · 0/N`.
   - Opening a session from a result takes about 1.8x as long (on one
     example session).
 - Show under each result of the list's search the line the viewer opens it
@@ -210,6 +213,8 @@
 
 #### All agents
 
+- Fix the list's semantic search with a time window ranking a session by a
+  passage outside the window.
 - Fix confirming a delete (`y`) deleting a session the user didn't choose. The
   actions menu (`Ctrl+X`), the delete prompt and the name box now act on the
   session they were opened for, and close when it is removed from the list.

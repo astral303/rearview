@@ -11,7 +11,8 @@ use crate::semantic::index::{
     SemanticIndexState,
 };
 use crate::semantic::types::{ChunkHits, SemanticCancellationToken};
-use crate::tui::app::{SemanticProgress, SemanticResultMetadata};
+use crate::time_filter::TimeFilter;
+use crate::tui::app::{SemanticProgress, SemanticResultKind, SemanticResultMetadata};
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -35,6 +36,9 @@ pub enum SemanticWorkerCommand {
         corpus_version: u64,
         scope_version: u64,
         prewarm: bool,
+        /// The list's time window: the search ranks only passages with a
+        /// message inside it, as `agent search` does.
+        window: TimeFilter,
     },
 }
 
@@ -45,6 +49,7 @@ struct SemanticSearchRequest {
     corpus_version: u64,
     scope_version: u64,
     prewarm: bool,
+    window: TimeFilter,
 }
 
 pub enum SemanticSearchMessage {
@@ -233,7 +238,7 @@ impl SemanticWorker {
             scope: &scope,
             prewarm: request.prewarm,
             chunk_hits: ChunkHits::None,
-            window: crate::time_filter::TimeFilter::default(),
+            window: request.window,
         };
         let generation = request.generation;
         let fail = |error: String| failed_semantic_response(generation, request.prewarm, error);
@@ -592,6 +597,7 @@ impl WorkerCorpus {
                 corpus_version,
                 scope_version,
                 prewarm,
+                window,
             } => {
                 cancellation.cancel();
                 Some(SemanticSearchRequest {
@@ -600,6 +606,7 @@ impl WorkerCorpus {
                     corpus_version,
                     scope_version,
                     prewarm,
+                    window,
                 })
             }
         }
@@ -771,6 +778,7 @@ fn semantic_search_response(
             (
                 hit.conversation_index,
                 SemanticResultMetadata {
+                    kind: SemanticResultKind::Embedded,
                     score_breakdown: hit.score_breakdown,
                     explanation,
                 },
@@ -830,6 +838,53 @@ fn semantic_progress(progress: SemanticIndexProgress) -> SemanticProgress {
 }
 
 #[cfg(test)]
+pub(crate) mod test_support {
+    use super::*;
+
+    /// The word that makes a passage the nearest to every query for
+    /// [`MarkedPassageEmbedder`].
+    pub(crate) const NEAREST_PASSAGE_MARK: &str = "lodestar";
+
+    /// A stand-in model: a passage containing [`NEAREST_PASSAGE_MARK`] embeds
+    /// as every query does, and every other passage at an angle from them.
+    pub(crate) struct MarkedPassageEmbedder;
+
+    impl SemanticEmbedder for MarkedPassageEmbedder {
+        fn dimensions(&self) -> usize {
+            2
+        }
+
+        fn embed_passages(&mut self, passages: &[String]) -> Result<Vec<Vec<f32>>> {
+            Ok(passages
+                .iter()
+                .map(|passage| {
+                    if passage.contains(NEAREST_PASSAGE_MARK) {
+                        vec![1.0, 0.0]
+                    } else {
+                        vec![0.6, 0.8]
+                    }
+                })
+                .collect())
+        }
+
+        fn embed_query(&mut self, _query: &str) -> Result<Option<Vec<f32>>> {
+            Ok(Some(vec![1.0, 0.0]))
+        }
+    }
+
+    /// A semantic worker whose model is [`MarkedPassageEmbedder`].
+    pub(crate) fn spawn_marked_passage_worker(
+        clock: Arc<dyn Clock>,
+    ) -> (
+        mpsc::Sender<SemanticWorkerCommand>,
+        mpsc::Receiver<SemanticSearchMessage>,
+        SemanticCancellationToken,
+    ) {
+        spawn_semantic_worker_with(clock, Arc::new(|| Ok(Box::new(MarkedPassageEmbedder))))
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::history::Conversation;
@@ -877,6 +932,7 @@ mod tests {
             corpus_version: 1,
             scope_version: 1,
             prewarm,
+            window: TimeFilter::default(),
         })
         .expect("send semantic request");
     }
@@ -1277,6 +1333,7 @@ mod tests {
             corpus_version: 1,
             scope_version: 1,
             prewarm: false,
+            window: TimeFilter::default(),
         };
 
         assert!(matches!(
@@ -1390,6 +1447,26 @@ mod tests {
         query: &str,
         generation: u64,
     ) {
+        let search = SemanticWorkerCommand::Search {
+            generation,
+            query: ParsedQuery::parse(query),
+            corpus_version,
+            scope_version: corpus_version,
+            prewarm: false,
+            window: TimeFilter::default(),
+        };
+        send_rows_then(tx, rows, corpus_version, scope, search);
+    }
+
+    /// Sends `rows` as the corpus of `corpus_version`, the rows at `scope` as
+    /// its scope, then `search`.
+    fn send_rows_then(
+        tx: &mpsc::Sender<SemanticWorkerCommand>,
+        rows: &[Conversation],
+        corpus_version: u64,
+        scope: Vec<usize>,
+        search: SemanticWorkerCommand,
+    ) {
         tx.send(SemanticWorkerCommand::UpdateCorpus {
             corpus_version,
             conversations: Arc::new(rows.iter().cloned().map(Arc::new).collect()),
@@ -1401,14 +1478,7 @@ mod tests {
             indices: Arc::new(scope),
         })
         .expect("send scope");
-        tx.send(SemanticWorkerCommand::Search {
-            generation,
-            query: ParsedQuery::parse(query),
-            corpus_version,
-            scope_version: corpus_version,
-            prewarm: false,
-        })
-        .expect("send semantic request");
+        tx.send(search).expect("send semantic request");
     }
 
     /// Waits for the worker to report that the search of `generation` waits
@@ -1740,6 +1810,7 @@ mod tests {
                 corpus_version: version,
                 scope_version: version,
                 prewarm,
+                window: TimeFilter::default(),
             },
         ] {
             tx.send(command).expect("send command");
@@ -1803,6 +1874,146 @@ mod tests {
         assert!(
             !THREADS.any_running(),
             "the load stops counting once it ends"
+        );
+    }
+
+    /// One session's two messages, each a passage of its own: the nearest to
+    /// every query at 09:00 on 10 October, the other at 14:00.
+    fn nearest_passage_before_noon() -> Vec<serde_json::Value> {
+        use super::test_support::NEAREST_PASSAGE_MARK;
+        use crate::search::test_fixtures::{claude_user_record, october};
+        let text = |words: &str| format!("{words} {}", "survey notes ".repeat(100));
+        vec![
+            claude_user_record(
+                &text(&format!("zircon quarry {NEAREST_PASSAGE_MARK} morning")),
+                october(10, 9),
+            ),
+            claude_user_record(&text("zircon quarry afternoon"), october(10, 14)),
+        ]
+    }
+
+    /// 10 October 2026 from noon on.
+    fn from_noon_on_october_10() -> TimeFilter {
+        TimeFilter {
+            after: Some(
+                crate::search::test_fixtures::october(10, 12)
+                    .with_timezone(&crate::clock::Zone::System),
+            ),
+            before: None,
+        }
+    }
+
+    /// The passage `agent search` ranks first for `query` over `sessions`
+    /// under `window`, with [`test_support::MarkedPassageEmbedder`] as the
+    /// model.
+    fn agent_search_passage(
+        sessions: &crate::search::test_fixtures::CachedClaudeSessions,
+        query: &str,
+        window: TimeFilter,
+    ) -> crate::agent::refs::MessageRange {
+        use crate::agent::refs::{AgentConversationKey, resolved_conversation_for_key};
+        use crate::agent::search::{AgentConversationInput, AgentSearchRequest};
+        use crate::agent::service::{AgentService, SemanticEngine, run_agent_semantic_hits};
+        let keys = sessions
+            .rows
+            .iter()
+            .map(|row| {
+                AgentConversationKey::from_conversation(
+                    row,
+                    &crate::history::path::CanonicalDirectories::of_system(),
+                )
+                .unwrap()
+            })
+            .collect::<Vec<_>>();
+        let inputs = sessions
+            .rows
+            .iter()
+            .zip(&keys)
+            .enumerate()
+            .map(|(index, (row, key))| AgentConversationInput {
+                conversation: row,
+                resolved: resolved_conversation_for_key(&keys, key),
+                original_index: index,
+            })
+            .collect::<Vec<_>>();
+        let service =
+            AgentService::new(crate::history::environment::test_support::test_environment(
+                Vec::new(),
+                Some(sessions.cache_path()),
+            ));
+        let clock: Arc<dyn Clock> = Arc::new(crate::clock::TestClock::default());
+        let engine = SemanticEngine {
+            index: SemanticIndexState::with_store(
+                crate::semantic::types::ChunkConfig::default(),
+                crate::semantic::store::test_support::temporary_store(Arc::clone(&clock)),
+                clock,
+            ),
+            open_embedder: || -> Result<test_support::MarkedPassageEmbedder> {
+                Ok(test_support::MarkedPassageEmbedder)
+            },
+        };
+        let request = AgentSearchRequest {
+            query: query.to_owned(),
+            top: 10,
+            cli_mode: Some(crate::search::mode::SearchMode::Semantic),
+            config_mode: None,
+            tui_semantic_search: None,
+            flat: false,
+            hits_per_conversation: 3,
+            retrieval_hits_per_conversation: None,
+            all_hits: false,
+            budget: None,
+            session_offset: 0,
+            window,
+        };
+        let (semantic, _) = run_agent_semantic_hits(
+            &service,
+            engine,
+            &request,
+            &inputs,
+            crate::semantic::types::EmbeddingBudget::unbounded(),
+        )
+        .unwrap();
+        semantic.ranked.conversations[0].message_range
+    }
+
+    #[test]
+    fn search_under_window_ranks_passage_inside_it_as_agent_search_does() {
+        let sessions = crate::search::test_fixtures::cached_claude_sessions(&[(
+            "windowed",
+            nearest_passage_before_noon(),
+        )]);
+        let window = from_noon_on_october_10();
+        let (tx, rx, _cancellation) =
+            test_support::spawn_marked_passage_worker(Arc::new(crate::clock::TestClock::default()));
+        send_rows_then(
+            &tx,
+            &sessions.rows,
+            1,
+            vec![0],
+            SemanticWorkerCommand::Search {
+                generation: 1,
+                query: ParsedQuery::parse("zircon quarry"),
+                corpus_version: 1,
+                scope_version: 1,
+                prewarm: false,
+                window,
+            },
+        );
+        let response = recv_complete(&rx);
+        assert_eq!(response.error, None);
+        let listed = response.metadata[&0].explanation.chunk.message_range;
+
+        let searched = agent_search_passage(&sessions, "zircon quarry", window);
+
+        assert_eq!(
+            (listed, searched),
+            (
+                crate::agent::refs::MessageRange::single(2),
+                crate::agent::refs::MessageRange::single(2)
+            ),
+            "the list and `agent search` rank the session by m2, inside the window, not by m1, \
+             nearer the query and before it"
         );
     }
 

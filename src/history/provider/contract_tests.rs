@@ -73,6 +73,7 @@ enum Contract {
     StorageEnvVars,
     RootSpelling,
     ViewerReadConnections,
+    ViewerPassage,
     UnreadableDirectory,
     UnreadableSubagentDirectory,
     ForeignFileDelete,
@@ -113,6 +114,7 @@ impl Contract {
             | Self::StorageEnvVars
             | Self::RootSpelling
             | Self::ViewerReadConnections
+            | Self::ViewerPassage
             | Self::UnreadableDirectory => true,
         }
     }
@@ -2001,6 +2003,7 @@ fn viewer_reads_listed_rows_copy_on_one_connection() {
                 &crate::history::InteractiveCache::at(environment.cache_base().clone()),
                 address,
                 &row.publication,
+                None,
             );
 
             assert!(
@@ -2014,6 +2017,60 @@ fn viewer_reads_listed_rows_copy_on_one_connection() {
             );
         }
         assert!(!rows.is_empty(), "the load lists the session");
+    });
+}
+
+/// The viewer resolves a passage of one message to the entries the agent
+/// commands' numbered read gives that message.
+#[test]
+fn viewer_passage_entries_match_numbered_read_for_every_message() {
+    run_contract(Contract::ViewerPassage, |fixture| {
+        let home = tempfile::tempdir().unwrap();
+        let cache = tempfile::tempdir().unwrap();
+        fixture.write_every_record_session(home.path(), &fixture.every_record_session());
+        let environment = fixture_environment(fixture, home.path(), cache.path());
+        let interactive = crate::history::InteractiveCache::at(environment.cache_base().clone());
+        let rows = rows_loaded_through(&environment);
+        assert!(!rows.is_empty(), "the load lists the session");
+
+        for row in &rows {
+            let numbers = row
+                .cached_session
+                .as_ref()
+                .expect("a listed row reads its copy")
+                .read_copy(|held| held.numbered_entries(None))
+                .unwrap()
+                .numbers;
+            let mut entries_by_message: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
+            for (position, number) in numbers.iter().enumerate() {
+                if let Some(number) = number {
+                    entries_by_message
+                        .entry(number.ordinal)
+                        .or_default()
+                        .push(position);
+                }
+            }
+            assert!(
+                !entries_by_message.is_empty(),
+                "the every-record session has messages"
+            );
+            for (ordinal, positions) in entries_by_message {
+                let viewed = crate::history::environment::test_support::current_copy(
+                    crate::history::viewed_copy_interactively(
+                        &interactive,
+                        row.cache_address
+                            .as_ref()
+                            .expect("a listed row has its address"),
+                        &row.publication,
+                        Some(crate::agent::refs::MessageRange::single(ordinal)),
+                    ),
+                );
+                assert_eq!(
+                    viewed.passage_entries, positions,
+                    "the passage m{ordinal} resolves to the entries the numbered read gives it"
+                );
+            }
+        }
     });
 }
 

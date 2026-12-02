@@ -197,6 +197,7 @@ impl Surfaces {
             &InteractiveCache::at(test_cache_base()),
             row.cache_address.as_ref().unwrap(),
             &row.publication,
+            None,
         ))
         .conversation
     }

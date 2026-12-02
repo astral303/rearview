@@ -2,7 +2,7 @@
 //! lexical search's hits, each marked an exact match, with the first range
 //! of its lexical evidence as its preview.
 
-use super::SemanticResultMetadata;
+use super::{SemanticResultKind, SemanticResultMetadata};
 use crate::history::Conversation;
 use crate::search::LexicalEvidence;
 use crate::search::query::ParsedQuery;
@@ -65,6 +65,7 @@ fn exact_literal_metadata(
     evidence_preview: String,
 ) -> SemanticResultMetadata {
     SemanticResultMetadata {
+        kind: SemanticResultKind::ExactText,
         score_breakdown: SemanticScoreBreakdown::new(0.0, 0.0),
         explanation: SemanticExplanation {
             quality: SemanticQuality::Strong,

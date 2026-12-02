@@ -227,6 +227,9 @@ pub struct ViewState {
     /// The current stop's block waits to be shown: each render that shows
     /// part of it takes the next step
     pub reveal: Option<StopReveal>,
+    /// The block the open at a passage without a stop scrolls to the top;
+    /// taken once the first rows show.
+    pub passage_start: Option<PassageStart>,
     /// Message boundary ranges from rendering
     pub message_ranges: Vec<MessageRange>,
     /// The calls inside expanded tool runs, in line order
@@ -419,9 +422,20 @@ pub enum StopsArrival {
     /// The view goes to the first stop ([`ViewStops::first_index`]), unless
     /// it moved from `from` while the search ran.
     AtFirstStop { from: ViewSpot },
-    /// The view stays where it is, on `kept`, the stop current before a
-    /// reload, or else on the first stop in a later entry.
-    KeepsStop { kept: Option<ViewStop> },
+    /// The view stays where it is, and the search keeps `kept`, its position
+    /// before a reload; without one, the search goes to the first stop.
+    KeepsPosition { kept: Option<KeptPosition> },
+}
+
+/// The search's position before a reload, by the entries of the reload's
+/// copy.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum KeptPosition {
+    /// On this stop, or else on the first stop in a later entry.
+    On(ViewStop),
+    /// Before the first stop in an entry after this entry, the entry of the
+    /// stop before the position; before every stop when `None`.
+    Before { previous_stop_entry: Option<usize> },
 }
 
 /// The stops of the viewer's search, in reading order, and the one `n` and
@@ -430,15 +444,57 @@ pub enum StopsArrival {
 pub struct ViewStops {
     pub rule: Option<crate::search::lexical::stops::StopRule>,
     pub stops: Vec<ViewStop>,
-    /// The index of the current stop; 0 without stops.
-    pub current: usize,
+    pub position: StopPosition,
     /// The index of the first stop by origin.
     pub first_index: usize,
 }
 
 impl ViewStops {
     pub fn current_stop(&self) -> Option<&ViewStop> {
-        self.stops.get(self.current)
+        self.current_index().map(|index| &self.stops[index])
+    }
+
+    /// The index of the current stop; none without stops, and before a stop.
+    pub fn current_index(&self) -> Option<usize> {
+        match self.position {
+            StopPosition::On(index) => (index < self.stops.len()).then_some(index),
+            StopPosition::Before(_) => None,
+        }
+    }
+
+    /// The index of the stop next match (`n`) moves to, in reading order,
+    /// from the last stop to the first; none without stops.
+    pub fn next_index(&self) -> Option<usize> {
+        let count = self.stops.len();
+        let next = match self.position {
+            StopPosition::On(index) => index + 1,
+            StopPosition::Before(index) => index,
+        };
+        (count > 0).then(|| next % count)
+    }
+
+    /// The index of the stop previous match (`N`) moves to, from the first
+    /// stop to the last; none without stops.
+    pub fn previous_index(&self) -> Option<usize> {
+        let count = self.stops.len();
+        let (StopPosition::On(index) | StopPosition::Before(index)) = self.position;
+        (count > 0).then(|| index.checked_sub(1).unwrap_or(count - 1))
+    }
+}
+
+/// The search's place among its stops, which `n` and `N` move from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StopPosition {
+    /// On the stop at this index; 0 without stops.
+    On(usize),
+    /// Before the stop at this index, after the last stop at the stop count:
+    /// the open of a semantic result whose passage doesn't contain a stop.
+    Before(usize),
+}
+
+impl Default for StopPosition {
+    fn default() -> Self {
+        Self::On(0)
     }
 }
 
@@ -452,6 +508,14 @@ pub struct ViewStop {
     /// The stop's rank among the earlier stops drawn in the same rows: its
     /// block's, or for a prompt, reply or thinking, its entry's.
     pub rank: usize,
+}
+
+/// The first block a passage without a stop shows: the block an open at
+/// the passage scrolls to the top.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PassageStart {
+    pub place: crate::tui::viewer::StopPlace,
+    pub kind: crate::tui::viewer::StopBlockKind,
 }
 
 /// The steps left to show the current stop's block.
@@ -581,6 +645,7 @@ impl ViewState {
             stop_texts: None,
             stop_texts_changed_from: None,
             reveal: None,
+            passage_start: None,
             message_ranges: Vec::new(),
             call_ranges: Vec::new(),
             detail_calls: Vec::new(),
@@ -690,8 +755,29 @@ pub enum SemanticProgress {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct SemanticResultMetadata {
+    pub kind: SemanticResultKind,
     pub score_breakdown: SemanticScoreBreakdown,
     pub explanation: SemanticExplanation,
+}
+
+impl SemanticResultMetadata {
+    /// The messages of the passage the result was ranked for; `None` for an
+    /// exact match, whose message range is a placeholder.
+    pub fn passage(&self) -> Option<crate::agent::refs::MessageRange> {
+        match self.kind {
+            SemanticResultKind::Embedded => Some(self.explanation.chunk.message_range),
+            SemanticResultKind::ExactText => None,
+        }
+    }
+}
+
+/// The search a semantic result comes from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SemanticResultKind {
+    /// The ranking of embedded passages.
+    Embedded,
+    /// The lexical search of a query of quoted text alone.
+    ExactText,
 }
 
 /// Loading state for the TUI

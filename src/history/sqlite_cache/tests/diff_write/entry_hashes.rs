@@ -12,8 +12,9 @@ fn hashes_of(cache: &CacheWriter, fixture: &Fixture) -> EntryHashes {
         .listed(cache)
         .cached_session
         .expect("the listed row has its copy")
-        .read_copy(|held| held.entry_hashes())
+        .read_copy(|held| held.sequenced_entry_hashes())
         .unwrap()
+        .hashes
 }
 
 #[test]
