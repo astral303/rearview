@@ -430,15 +430,33 @@ pub enum StopsArrival {
 pub struct ViewStops {
     pub rule: Option<crate::search::lexical::stops::StopRule>,
     pub stops: Vec<ViewStop>,
-    /// The index of the current stop; 0 without stops.
-    pub current: usize,
+    pub position: StopPosition,
     /// The index of the first stop by origin.
     pub first_index: usize,
 }
 
 impl ViewStops {
     pub fn current_stop(&self) -> Option<&ViewStop> {
-        self.stops.get(self.current)
+        self.current_index().map(|index| &self.stops[index])
+    }
+
+    /// The index of the current stop; none without stops.
+    pub fn current_index(&self) -> Option<usize> {
+        let StopPosition::On(index) = self.position;
+        (index < self.stops.len()).then_some(index)
+    }
+}
+
+/// The search's place among its stops, which `n` and `N` move from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StopPosition {
+    /// On the stop at this index; 0 without stops.
+    On(usize),
+}
+
+impl Default for StopPosition {
+    fn default() -> Self {
+        Self::On(0)
     }
 }
 

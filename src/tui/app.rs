@@ -58,9 +58,9 @@ pub(crate) use session_store::RefreshFailure;
 pub use types::{
     Action, AppMode, CopyIdentity, CountHighlight, DialogMode, DirectFile, Focus, HeaderRow,
     LIST_LINES_PER_ITEM, ListScope, ListSearchMode, LoadingState, OpenSessionStatus, PendingRender,
-    PendingViewSearch, RowsRead, SemanticProgress, SemanticResultMetadata, StopReveal,
-    StopsArrival, TextBlockFocus, TuiSearchOptions, ViewSearchMode, ViewSpot, ViewState, ViewStop,
-    ViewStops, list_lines_per_item,
+    PendingViewSearch, RowsRead, SemanticProgress, SemanticResultMetadata, StopPosition,
+    StopReveal, StopsArrival, TextBlockFocus, TuiSearchOptions, ViewSearchMode, ViewSpot,
+    ViewState, ViewStop, ViewStops, list_lines_per_item,
 };
 
 /// App state

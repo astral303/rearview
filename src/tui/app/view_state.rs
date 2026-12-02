@@ -4,8 +4,8 @@ use super::viewer_render::Rendered;
 use super::viewer_search::{CarriedSearch, SearchedTexts};
 use super::{
     App, AppMode, CopyIdentity, CountHighlight, DialogMode, Focus, HeaderRow, OpenSessionStatus,
-    PendingRender, PendingViewSearch, RowsRead, StopReveal, StopsArrival, TextBlockFocus,
-    ViewSearchMode, ViewSpot, ViewState, ViewStop, ViewStops,
+    PendingRender, PendingViewSearch, RowsRead, StopPosition, StopReveal, StopsArrival,
+    TextBlockFocus, ViewSearchMode, ViewSpot, ViewState, ViewStop, ViewStops,
 };
 use crate::history::provider::{RenamedTitle, SessionRead, SessionTitle, TitleAndSummary};
 use crate::history::sqlite_cache::{AdoptedCopy, EntryHashes, Publication, SessionAddress};
@@ -1470,14 +1470,16 @@ impl App {
         state.current_stop_rows = None;
         match arrival {
             StopsArrival::AtFirstStop { from } => {
-                stops.current = stops.first_index;
+                stops.position = StopPosition::On(stops.first_index);
                 state.search_stops = stops;
                 if from == ViewSpot::of(state) && !state.search_stops.stops.is_empty() {
                     self.show_current_stop(viewport_height);
                 }
             }
             StopsArrival::KeepsStop { kept } => {
-                stops.current = kept.map_or(stops.first_index, |kept| stops.index_from(&kept));
+                stops.position = StopPosition::On(
+                    kept.map_or(stops.first_index, |kept| stops.index_from(&kept)),
+                );
                 state.search_stops = stops;
                 self.continue_stop_reveal(viewport_height);
             }
@@ -1504,7 +1506,8 @@ impl App {
         if count == 0 {
             return;
         }
-        state.search_stops.current = step(state.search_stops.current, count);
+        let StopPosition::On(current) = state.search_stops.position;
+        state.search_stops.position = StopPosition::On(step(current, count));
         self.show_current_stop(viewport_height);
     }
 
@@ -3266,7 +3269,7 @@ impl ViewStops {
         Self {
             rule: Some(session.rule),
             stops,
-            current: first_index,
+            position: StopPosition::On(first_index),
             first_index,
         }
     }
@@ -3475,13 +3478,14 @@ fn stop_line_in(
 /// counts the earlier stops in its entry's revealed thinking blocks alone.
 fn shown_rank_of_current_stop(state: &ViewState) -> usize {
     let stops = &state.search_stops;
-    let Some(stop) = stops.current_stop() else {
+    let Some(current) = stops.current_index() else {
         return 0;
     };
+    let stop = &stops.stops[current];
     if stop.kind != StopBlockKind::Thinking || state.show_thinking {
         return stop.rank;
     }
-    stops.stops[..stops.current]
+    stops.stops[..current]
         .iter()
         .rev()
         .take_while(|earlier| earlier.place.entry_index == stop.place.entry_index)

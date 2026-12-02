@@ -248,7 +248,7 @@ fn click_on_message_doesnt_render_again_and_keeps_selected_match() {
     if let AppMode::View(state) = &mut app.app_mode {
         state.message_nav_active = false;
     }
-    let selected = view_state(&app).search_stops.current;
+    let selected = view_state(&app).search_stops.position;
     let frame = Rect::new(0, 0, 80, 30);
     let row = crate::tui::ui::view_layout_rects(frame, &app, view_state(&app))
         .content
@@ -262,8 +262,8 @@ fn click_on_message_doesnt_render_again_and_keeps_selected_match() {
         "a click that only moves the focus doesn't render the rows again"
     );
     assert_eq!(
-        (selected, view_state(&app).search_stops.current),
-        (1, 1),
+        (selected, view_state(&app).search_stops.position),
+        (StopPosition::On(1), StopPosition::On(1)),
         "the current stop stays"
     );
 }
@@ -626,8 +626,8 @@ fn run_rendered_in_place_keeps_stops_and_finds_current_stops_rows_again() {
     );
     let state = view_state(&app);
     assert_eq!(
-        (&state.search_stops.stops, state.search_stops.current),
-        (&stops, stops.len() - 1),
+        (&state.search_stops.stops, state.search_stops.position),
+        (&stops, StopPosition::On(stops.len() - 1)),
         "the stops and the current stop stay"
     );
     assert!(

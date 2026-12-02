@@ -1556,14 +1556,14 @@ fn n_and_capital_n_step_through_each_stop_and_wrap() {
     search_view_for(&mut app, "rebuild cache");
     let state = view_state(&app);
     assert_eq!(state.search_stops.stops.len(), 2);
-    assert_eq!(state.search_stops.current, 0);
+    assert_eq!(state.search_stops.position, StopPosition::On(0));
 
     press(&mut app, KeyCode::Char('n'));
-    assert_eq!(view_state(&app).search_stops.current, 1);
+    assert_eq!(view_state(&app).search_stops.position, StopPosition::On(1));
     press(&mut app, KeyCode::Char('n'));
-    assert_eq!(view_state(&app).search_stops.current, 0);
+    assert_eq!(view_state(&app).search_stops.position, StopPosition::On(0));
     press(&mut app, KeyCode::Char('N'));
-    assert_eq!(view_state(&app).search_stops.current, 1);
+    assert_eq!(view_state(&app).search_stops.position, StopPosition::On(1));
     assert_eq!(current_stop_terms(&app), ["cache", "rebuild"]);
 }
 

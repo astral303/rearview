@@ -345,7 +345,8 @@ fn next_stop_key_before_stops_arrive_doesnt_move() {
     let state = view_state(&app);
     assert_eq!(state.search_stops.stops.len(), 2);
     assert_eq!(
-        state.search_stops.current, 0,
+        state.search_stops.position,
+        StopPosition::On(0),
         "`n` pressed before the stops arrived isn't kept for them"
     );
 }

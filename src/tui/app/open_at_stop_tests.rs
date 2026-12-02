@@ -184,7 +184,11 @@ fn enter_on_result_opens_at_stop_inside_collapsed_run_with_run_expanded() {
         state.tool_display.is_summary() && !state.show_thinking,
         "the tools mode and the thinking mode stay"
     );
-    assert_eq!(state.search_stops.current, 0, "the edit is the first stop");
+    assert_eq!(
+        state.search_stops.position,
+        StopPosition::On(0),
+        "the edit is the first stop"
+    );
     assert_eq!(
         state.search_stops.current_stop().map(|stop| stop.kind),
         Some(StopBlockKind::Call)

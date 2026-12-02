@@ -1302,11 +1302,7 @@ fn view_search_spans(
     let stops = &state.search_stops;
     let count = app.view_search_status_text().or_else(|| {
         stops.rule.map(|_| {
-            let position = if stops.stops.is_empty() {
-                0
-            } else {
-                stops.current + 1
-            };
+            let position = stops.current_index().map_or(0, |index| index + 1);
             format!("{position}/{}", stops.stops.len())
         })
     });
