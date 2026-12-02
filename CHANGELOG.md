@@ -479,6 +479,13 @@
   `spawn_agent (explorer) · gpt-5.6-sol (high) · fork`, and the prompt, in the
   viewer, exports, `agent read` and search. In the viewer its result now
   shows the sub-agent's nickname.
+- Fix a command's output from an `exec` script showing as one line of JSON
+  with `\r\n` as text.
+  - The viewer, exports and `agent read` now show the output's own lines.
+  - A failed command now shows `Exit code: N` below its output.
+  - A result the script wrapped now shows the script's fields on a line above
+    the output, such as `i: 0 · fulfilled`.
+  - Lexical search now finds a word at the start of an output line.
 
 #### Kimi Code
 

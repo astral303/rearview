@@ -4,13 +4,22 @@
 //! every-record session, and over text, thinking and tool results longer than
 //! a search segment. The cached text also holds each marker of the
 //! every-record sessions. It does not hold any of their hidden markers.
+//!
+//! A lexical `agent search` finds a word at the start of a line of a Codex
+//! command result a script passed to `text()`.
 
 use crate::agent::retrieval::segment_texts;
+use crate::agent::search::AgentSearchScope;
+use crate::agent::service::{ScopedSessions, lexically_rank_scoped};
+use crate::agent::test_support::ranked_indices;
 use crate::agent::transcript::{AgentTranscript, MAX_AGENT_SEGMENT_CHARS};
+use crate::clock::TestClock;
+use crate::history::environment::test_support::cache_session;
 use crate::history::parser::normalize_whitespace;
 use crate::history::provider::contract_tests::{every_record_sessions, list_row};
 use crate::history::{Conversation, Source};
 use crate::search::literal::{Literal, build_literal_corpus_within};
+use crate::search::mode::SearchMode;
 use crate::time_filter::TimeFilter;
 use serde_json::json;
 use std::path::{Path, PathBuf};
@@ -288,4 +297,36 @@ fn cached_text_holds_whole_long_tool_result_and_matches_it_as_search_does() {
             "{source:?}: an opened session's search"
         );
     }
+}
+
+#[test]
+fn lexical_search_finds_word_starting_line_of_codex_command_result_stored_as_json() {
+    let session = every_record_sessions()
+        .into_iter()
+        .find(|session| session.row.source == Source::Codex)
+        .expect("Codex has an every-record session");
+    let rows = [cache_session(
+        Source::Codex,
+        &session.row.path,
+        &session.row.subagents,
+    )];
+
+    let ranking = lexically_rank_scoped(
+        &rows,
+        "lead",
+        ScopedSessions {
+            indices: &[0],
+            scope: AgentSearchScope::Global,
+        },
+        SearchMode::Lexical,
+        &TimeFilter::default(),
+        &TestClock::default(),
+    )
+    .unwrap();
+
+    assert_eq!(
+        ranked_indices(&ranking),
+        [0],
+        "the search finds `lead`, the first word of an output line"
+    );
 }

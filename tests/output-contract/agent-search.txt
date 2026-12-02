@@ -268,7 +268,7 @@ protocol agent-search mode=lexical cut=none chars=6000 policy=per-hit groups=4 h
 query text=tool%20output%20searchable hits=4
 sessions matched=4 offset=0 searched=4 failed=0
 groups count=4
-conversation rank=1 project=pr_8e04fd81f1edba6b uuid=019f0000-0000-7000-8000-00000000000a ref=ch_74aec3f6df49 score=23.248307 hits=1 total=1 : active codex question ... codex answer searchable ... follow-up question
+conversation rank=1 project=pr_8e04fd81f1edba6b uuid=019f0000-0000-7000-8000-00000000000a ref=ch_74aec3f6df49 score=23.471450 hits=1 total=1 : active codex question ... codex answer searchable ... follow-up question
 hit project=pr_8e04fd81f1edba6b uuid=019f0000-0000-7000-8000-00000000000a ref=ch_74aec3f6df49 anchors=ma_ffbdafd528064364 source=tool origin=output score=16.045455 hit=m5 at=2026-08-01T06:00:08 | exec: script · tool output searchable
 read ref=ch_74aec3f6df49:m4..m6 hit=m5 tools=false tool-results=true thinking=false subagents=false
 conversation rank=2 project=pr_d1f3a41d6218050d uuid=session_0f000000-0000-4000-8000-000000000001 ref=ch_0b26e45343df score=16.966421 hits=1 total=1 : kimi title
@@ -331,7 +331,7 @@ protocol agent-search mode=exact cut=tail chars=6000 full=6681 policy=per-hit gr
 query text=sentinel hits=14
 sessions matched=7 offset=0 searched=7 failed=0
 groups count=7
-conversation rank=1 project=pr_8e04fd81f1edba6b uuid=019f0000-0000-7000-8000-00000000000a ref=ch_74aec3f6df49 score=18.260567 hits=2 total=8 : active codex question ... codex answer searchable ... follow-up question
+conversation rank=1 project=pr_8e04fd81f1edba6b uuid=019f0000-0000-7000-8000-00000000000a ref=ch_74aec3f6df49 score=18.953715 hits=2 total=8 : active codex question ... codex answer searchable ... follow-up question
 hit project=pr_8e04fd81f1edba6b uuid=019f0000-0000-7000-8000-00000000000a ref=ch_74aec3f6df49 anchors=ma_70a660839e12efbb source=tool origin=wrote score=7.125000 hit=m32 at=2026-08-01T06:03:15 | apply_patch: NOTES.md · +PATCH_SENTINEL: the release steps
 read ref=ch_74aec3f6df49:m31..m33 hit=m32 tools=true tool-results=false thinking=false subagents=false
 hit project=pr_8e04fd81f1edba6b uuid=019f0000-0000-7000-8000-00000000000a ref=ch_74aec3f6df49 anchors=ma_f1dc53631345dd58 source=tool origin=wrote score=7.125000 hit=m58 at=2026-08-01T06:03:39 | exec: NOTES.md · +# Notes, PATCH_VARIABLE_SENTINEL

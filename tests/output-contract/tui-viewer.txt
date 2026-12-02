@@ -154,7 +154,7 @@ Scheduled │ SCHEDULED_SENTINEL: check the build.
 
       You │ Show the window
 
-    Codex │ Read 1 file
+    Codex │ Read 1 file, ran 1 shell command
 
 === viewer, tools summary, thinking hidden: omp v3.jsonl
       You │ OMP root question
@@ -755,6 +755,15 @@ Scheduled │ SCHEDULED_SENTINEL: check the build.
    ↓
    Result ┐ IMAGE_RESULT_SENTINEL: Script completed
           │ [Image: image/png]
+
+    Codex ┤ exec: cat FINDINGS.md
+   ↓
+   Result ┐ Script completed
+          │ Wall time 0.3 seconds
+          │ Output:
+          │
+          │ Recorded findings
+          │ lead | JSON_RESULT_SENTINEL
 
 === viewer, tools in full, thinking shown: omp v3.jsonl
       You │ OMP root question
