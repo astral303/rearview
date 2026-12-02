@@ -1541,6 +1541,7 @@ mod agent_command_tests {
         let args = AgentOutlineArgs {
             conversation: keys[0].conversation_ref().canonical(),
             unused_read_flags: Default::default(),
+            anchor: None,
             context: None,
             before_context: None,
             after_context: None,
@@ -1679,6 +1680,7 @@ mod agent_command_tests {
         let within_args = cli::AgentWithinArgs {
             conversation: resolved.reference.canonical(),
             query: "cache warming".to_string(),
+            anchor: None,
             top: Some(1),
             budget: Some(6000),
             no_budget: false,
@@ -2280,6 +2282,7 @@ mod agent_command_tests {
             &AgentOutlineArgs {
                 conversation: resolved.reference.canonical(),
                 unused_read_flags: Default::default(),
+                anchor: None,
                 context: None,
                 before_context: None,
                 after_context: None,
@@ -2589,6 +2592,7 @@ mod agent_command_tests {
             let args = AgentOutlineArgs {
                 conversation: self.reference.clone(),
                 unused_read_flags: Default::default(),
+                anchor: None,
                 context: None,
                 before_context: None,
                 after_context: None,
@@ -2950,6 +2954,7 @@ mod agent_command_tests {
             &AgentOutlineArgs {
                 conversation: format!("{conversation}:m1..m9"),
                 unused_read_flags: Default::default(),
+                anchor: None,
                 context: None,
                 before_context: None,
                 after_context: None,

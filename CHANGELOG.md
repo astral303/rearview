@@ -435,6 +435,10 @@
 - Fix `agent read`, `agent outline` and `agent within` rejecting the range
   of calls that `calls=` and `call=` print, such as `<ref>:m7.2..4`. It now
   names calls 2 to 4 of m7, each with its results.
+- Fix `agent read`, `agent outline` and `agent within` rejecting a hit's
+  anchor after the ref, such as `<ref>:ma_…`. It now names the anchored
+  message on each.
+  - `agent outline` and `agent within` now accept `--anchor`.
 - Fix `agent outline` of hidden messages alone, such as a tool result at
   `<ref>:m3`, printing its header alone. It now prints their `hidden` records
   and a `read` record.

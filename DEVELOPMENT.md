@@ -160,6 +160,8 @@ the protocol adds it here, in the same pull request:
     calls and their results on every command: `outline` prints a record for
     each, `within` searches them and `--match` slices them. The rest of the
     calls' message is outside it.
+  - An anchor, `ma_…`, is an address after the ref on every command, and
+    names the message `--anchor` names.
   - A flag has one meaning on every command. A command accepts a flag that
     changes nothing for it.
   - Where grep or another common tool has a name and a behaviour for a

@@ -19,7 +19,7 @@ With a `ref=ch_...` handle, read or outline it directly:
 ```sh
 rearview agent outline ch_1234abcd5678
 rearview agent read ch_1234abcd5678:m7..m9 --hit m8
-rearview agent read ch_1234abcd5678 --anchor ma_0123456789abcdef
+rearview agent read ch_1234abcd5678:ma_0123456789abcdef
 rearview agent read ch_1234abcd5678:m7.2
 rearview agent read ch_1234abcd5678:s3
 ```

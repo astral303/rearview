@@ -1,5 +1,6 @@
 use crate::agent::address::HitContext;
 use crate::agent::diagnostic::{AgentError, AgentErrorKind};
+use crate::agent::transcript::{ANCHOR_PREFIX, validate_anchor};
 use crate::error::{AppError, Result};
 use crate::history::path::CanonicalDirectories;
 use crate::history::provider::walk::Canonicaliser;
@@ -426,13 +427,15 @@ pub struct ReadRef {
     pub subagent: Option<usize>,
     /// `REF:mN.K`: the calls to read alone, in the message `range` names.
     pub call: Option<CallRange>,
+    /// `REF:ma_…` or `--anchor`: the anchor of the message the ref names,
+    /// until the command finds it in the transcript.
+    pub anchor: Option<String>,
     /// The range the ref named, when `-B`, `-A` or `-C` widened `range`
     /// around it.
     pub widened_from: Option<ThreadRange>,
     /// True when `-B`, `-A` or `-C` widened a call's ref around the call's
     /// message.
     pub widened_from_call: bool,
-    command: RefCommand,
 }
 
 impl ReadRef {
@@ -453,12 +456,26 @@ impl ReadRef {
     }
 
     /// The ref naming the messages `range` of its conversation, such as the
-    /// message an `--anchor` names.
+    /// message its anchor names.
     pub fn of_messages(self, range: ThreadRange) -> Self {
         Self {
             range: Some(range),
+            anchor: None,
             ..self
         }
+    }
+
+    /// The ref naming the message `anchor`, an `--anchor`, names. Fails when
+    /// the ref names messages, a sub-agent or an anchor itself.
+    pub fn with_anchor_flag(self, anchor: &str) -> Result<Self> {
+        if self.range.is_some() || self.subagent.is_some() || self.anchor.is_some() {
+            return Err(misplaced_anchor_flag());
+        }
+        validate_anchor(anchor)?;
+        Ok(Self {
+            anchor: Some(anchor.to_owned()),
+            ..self
+        })
     }
 
     /// The session the ref's conversation names among `keys`. A transcript
@@ -477,7 +494,7 @@ impl ReadRef {
                     if error.kind == AgentErrorKind::NotFound
                         && without_drive(&self.conversation).contains(':') =>
                 {
-                    error.detail = format!("{}; {}", error.detail, self.command.forms());
+                    error.detail = format!("{}; {REF_FORMS}", error.detail);
                     AppError::Agent(error)
                 }
                 error => error,
@@ -485,9 +502,12 @@ impl ReadRef {
         })
     }
 
-    /// `m7..m9`, `m7.2`, `s3:m2` or `s3`: the address after the conversation
-    /// ref; `None` for a whole session.
+    /// `m7..m9`, `m7.2`, `s3:m2`, `s3` or `ma_…`: the address after the
+    /// conversation ref; `None` for a whole session.
     pub fn address(&self) -> Option<String> {
+        if let Some(anchor) = &self.anchor {
+            return Some(anchor.clone());
+        }
         match (self.range, self.call, self.subagent) {
             (Some(range), Some(calls), _) => Some(format!("{range}{calls}")),
             (Some(range), None, _) => Some(range.to_string()),
@@ -495,6 +515,14 @@ impl ReadRef {
             (None, _, None) => None,
         }
     }
+}
+
+/// The error for an `--anchor` beside anything but one ref naming a
+/// conversation alone.
+pub fn misplaced_anchor_flag() -> AppError {
+    AppError::ConfigError(
+        "--anchor requires exactly one conversation ref without an address after it".to_string(),
+    )
 }
 
 /// `path` without a Windows drive, `C:`, at its start.
@@ -518,60 +546,44 @@ pub struct HitRef {
     pub range: ThreadRange,
 }
 
-/// The command a ref names messages for: each accepts its own forms after
-/// the conversation ref.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-enum RefCommand {
-    Read,
-    Outline,
-    Within,
-}
-
-impl RefCommand {
-    /// The detail of the error for a part after the conversation ref that
-    /// is not a form the command accepts.
-    fn forms(self) -> &'static str {
-        match self {
-            Self::Read => {
-                "after the conversation ref, use mN, mA..mB, mA.., mN.K or mN.K..L for calls, sN, or sN:mN, sN:mA..mB, sN:mA.., sN:mN.K for a sub-agent's messages; pass an ma_ anchor with --anchor"
-            }
-            Self::Outline | Self::Within => {
-                "after the conversation ref, use mN, mA..mB, mA.., mN.K or mN.K..L for calls, sN, or sN:mN, sN:mA..mB, sN:mA.., sN:mN.K for a sub-agent's messages"
-            }
-        }
-    }
-}
+/// The detail of the error for a part after the conversation ref that is
+/// not a form `agent read`, `agent outline` and `agent within` accept.
+const REF_FORMS: &str = "after the conversation ref, use mN, mA..mB, mA.., mN.K or mN.K..L for calls, an ma_ anchor, sN, or sN:mN, sN:mA..mB, sN:mA.., sN:mN.K, sN:mN.K..L for a sub-agent's messages";
 
 /// An `agent read` ref: a conversation, then `:mN`, `:mA..mB`, `:mA..`,
-/// `:mN.K`, `:sN`, or one of the message forms after `:sN`.
+/// `:mN.K`, `:mN.K..L`, `:ma_…`, `:sN`, or one of the message forms after
+/// `:sN`.
 pub fn parse_read_ref(input: &str) -> Result<ReadRef> {
-    parse_ref(input, RefCommand::Read)
+    parse_ref(input)
 }
 
 /// An `agent outline` ref: the forms of an `agent read` ref.
 pub fn parse_outline_ref(input: &str) -> Result<ReadRef> {
-    parse_ref(input, RefCommand::Outline)
+    parse_ref(input)
 }
 
 /// An `agent within` ref: the forms of an `agent read` ref.
 pub fn parse_within_ref(input: &str) -> Result<ReadRef> {
-    parse_ref(input, RefCommand::Within)
+    parse_ref(input)
 }
 
-fn parse_ref(input: &str, command: RefCommand) -> Result<ReadRef> {
+fn parse_ref(input: &str) -> Result<ReadRef> {
     let (conversation, part) = split_message_range(input);
     let mut reference = ReadRef {
         conversation: conversation.to_string(),
         range: None,
         subagent: None,
         call: None,
+        anchor: None,
         widened_from: None,
         widened_from_call: false,
-        command,
     };
-    if let Some(part) = part {
+    if let Some(anchor) = part.filter(|part| part.starts_with(ANCHOR_PREFIX)) {
+        validate_anchor(anchor)?;
+        reference.anchor = Some(anchor.to_owned());
+    } else if let Some(part) = part {
         if !is_message_or_subagent_ref(part) {
-            return Err(AgentError::invalid_ref(part, command.forms()).into());
+            return Err(AgentError::invalid_ref(part, REF_FORMS).into());
         }
         let (thread, messages) = split_thread(part)?;
         match messages {
@@ -2027,10 +2039,7 @@ mod tests {
 
             assert_eq!(
                 agent_error_kind_and_detail(error),
-                (
-                    AgentErrorKind::InvalidRef,
-                    RefCommand::Read.forms().to_owned()
-                ),
+                (AgentErrorKind::InvalidRef, REF_FORMS.to_owned()),
                 "{reference}"
             );
         }
@@ -2043,12 +2052,9 @@ mod tests {
             "12345678-1234-4234-9234-123456789abc.jsonl",
         )];
         let reference = r"C:\s\x.jsonl:bad/s3";
-        let not_found = |command: RefCommand| {
-            format!(
-                "{reference} was not found as a session ID, transcript path or file name; {}",
-                command.forms()
-            )
-        };
+        let not_found = format!(
+            "{reference} was not found as a session ID, transcript path or file name; {REF_FORMS}"
+        );
 
         let read = parse_read_ref(reference)
             .unwrap()
@@ -2061,11 +2067,11 @@ mod tests {
 
         assert_eq!(
             agent_error_kind_and_detail(read),
-            (AgentErrorKind::NotFound, not_found(RefCommand::Read))
+            (AgentErrorKind::NotFound, not_found.clone())
         );
         assert_eq!(
             agent_error_kind_and_detail(outline),
-            (AgentErrorKind::NotFound, not_found(RefCommand::Outline))
+            (AgentErrorKind::NotFound, not_found)
         );
     }
 
@@ -2167,13 +2173,33 @@ mod tests {
 
             assert_eq!(
                 agent_error_kind_and_detail(error),
-                (
-                    AgentErrorKind::InvalidRef,
-                    RefCommand::Outline.forms().to_owned()
-                ),
+                (AgentErrorKind::InvalidRef, REF_FORMS.to_owned()),
                 "{reference}"
             );
         }
+    }
+
+    #[test]
+    fn anchor_after_conversation_names_its_message_on_every_command() {
+        let reference = "ch_12345678:ma_cb848a543e3d8e2d";
+        for parsed in [
+            parse_read_ref(reference),
+            parse_outline_ref(reference),
+            parse_within_ref(reference),
+        ] {
+            let parsed = parsed.unwrap();
+            assert_eq!(
+                (parsed.anchor.as_deref(), parsed.range, parsed.subagent),
+                (Some("ma_cb848a543e3d8e2d"), None, None)
+            );
+        }
+        assert_eq!(
+            agent_error_kind_and_detail(parse_outline_ref("ch_12345678:ma_12").unwrap_err()),
+            (
+                AgentErrorKind::InvalidRef,
+                "message anchor must use ma_ followed by 16 hexadecimal characters".to_owned()
+            )
+        );
     }
 
     #[test]

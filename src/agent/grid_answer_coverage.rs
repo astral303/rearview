@@ -523,6 +523,133 @@ fn range_of_one_call_names_what_the_call_names() {
     assert!(differing.is_empty(), "{}", differing.join("\n\n"));
 }
 
+/// `<ref>:ma_…` names the anchored message on `read`, `outline` and
+/// `within`, as `--anchor` does on each.
+#[test]
+fn anchor_after_ref_names_its_message_on_every_command() {
+    let session = ClaudeSession::new();
+    session.assert_prints(&[
+        (
+            "outline REF:ma_cb848a543e3d8e2d",
+            "protocol agent-outline cut=none chars=20000 policy=text+subagents messages=49 \
+             subagents=3 subagent-messages=5 at=2026-09-01T06:00:00 to=2026-09-01T06:34:01 \
+             tz=-04:00 hidden-thinking=1\n\
+             CONVERSATION\n\
+             subagent s2 type=Explore launch=m6 span=s2:m1..m3 report=m7 : Check how the plugin starts\n\
+             day 2026-09-01\n\
+             s2:m1 06:00:12..06:00:15 chars=62 | SPLICED_SUBAGENT_SENTINEL: the plugin starts from \
+             plugin.json.\n",
+        ),
+        (
+            "within REF:ma_cb848a543e3d8e2d plugin --mode lexical",
+            "protocol agent-within mode=lexical cut=none chars=6000 policy=per-hit hits=1 \
+             tz=-04:00\n\
+             query text=plugin hits=1\n\
+             CONVERSATION:s2:m1\n\
+             title project=pr_21cafa6a9e25db55 uuid=5c0f1a2b-3d4e-4f60-8172-93a4b5c6d7e8 \
+             ref=REF : USER_TEXT_SENTINEL: check the plugin's files and how it starts ... \
+             ASSISTANT_TEXT_SENTINEL: listing the files first. ... Agent \"Background check\" \
+             finished\n\
+             hit project=pr_21cafa6a9e25db55 uuid=5c0f1a2b-3d4e-4f60-8172-93a4b5c6d7e8 ref=REF \
+             anchors=ma_cb848a543e3d8e2d source=lexical origin=said score=4.008772 hit=s2:m1 \
+             at=2026-09-01T06:00:12 to=2026-09-01T06:00:15 | SUBAGENT_THINKING_SENTINEL: read \
+             plugin.json first.\n\
+             read ref=REF:s2:m1..m2 hit=s2:m1 tools=false tool-results=false thinking=true \
+             subagents=true\n",
+        ),
+    ]);
+    let differing = differing_outputs(
+        &session,
+        &[
+            (
+                "read REF:ma_cb848a543e3d8e2d",
+                "read REF --anchor ma_cb848a543e3d8e2d",
+            ),
+            (
+                "read REF:ma_cb848a543e3d8e2d -C 1",
+                "read REF --anchor ma_cb848a543e3d8e2d -C 1",
+            ),
+            (
+                "outline REF --anchor ma_cb848a543e3d8e2d",
+                "outline REF:ma_cb848a543e3d8e2d",
+            ),
+            (
+                "outline REF:ma_cb848a543e3d8e2d -C 1",
+                "outline REF:s2:m1 -C 1",
+            ),
+            (
+                "within REF --anchor ma_cb848a543e3d8e2d plugin --mode lexical",
+                "within REF:ma_cb848a543e3d8e2d plugin --mode lexical",
+            ),
+        ],
+    );
+    assert!(differing.is_empty(), "{}", differing.join("\n\n"));
+}
+
+/// Each anchor a `within` hit prints in `anchors=` runs after the ref on
+/// `read`, `outline` and `within`, as `--anchor` does.
+#[test]
+fn printed_anchors_run_after_ref_on_every_command() {
+    let session = ClaudeSession::new();
+    let hits = session.run("within REF plugin --mode lexical");
+    let anchors = hits
+        .lines()
+        .filter_map(|record| atom(record, "anchors"))
+        .flat_map(|anchors| anchors.split(','))
+        .collect::<Vec<_>>();
+    assert!(anchors.len() >= 3, "the hits print anchors:\n{hits}");
+    let pairs = anchors
+        .iter()
+        .flat_map(|anchor| {
+            [
+                (
+                    format!("read REF:{anchor}"),
+                    format!("read REF --anchor {anchor}"),
+                ),
+                (
+                    format!("outline REF:{anchor}"),
+                    format!("outline REF --anchor {anchor}"),
+                ),
+                (
+                    format!("within REF:{anchor} plugin --mode lexical"),
+                    format!("within REF --anchor {anchor} plugin --mode lexical"),
+                ),
+            ]
+        })
+        .collect::<Vec<_>>();
+    let pairs = pairs
+        .iter()
+        .map(|(command, equivalent)| (command.as_str(), equivalent.as_str()))
+        .collect::<Vec<_>>();
+    let differing = differing_outputs(&session, &pairs);
+    assert!(differing.is_empty(), "{}", differing.join("\n\n"));
+}
+
+/// In a read of two refs, an anchor or a call as the first doesn't change
+/// how the second reads.
+#[test]
+fn anchor_or_call_beside_another_ref_doesnt_change_how_it_reads() {
+    let session = ClaudeSession::new();
+    let m9 = |command: &str| {
+        let output = session.run(command);
+        output
+            .split_once("\nm9 ")
+            .map(|(_, rest)| rest.to_owned())
+            .unwrap_or_else(|| panic!("{command} reads m9:\n{output}"))
+    };
+    let beside_a_message = m9("read REF:m8 REF:m9");
+    for command in [
+        "read REF:ma_cb848a543e3d8e2d REF:m9",
+        "read REF:m2.1 REF:m9",
+    ] {
+        assert_eq!(
+            m9(command),
+            beside_a_message,
+            "{command} reads m9 as a read beside m8 does"
+        );
+    }
+}
+
 /// A message for each of `pairs` that differs, with both outputs. A pair
 /// differs when its first command prints another output than the second, or
 /// an error.
