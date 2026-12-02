@@ -331,35 +331,45 @@ summary mode.
 
 ### Navigate and copy messages
 
-You can navigate by focusing on one message, one tool call or one block of a
-message's text at a time. The rows in focus have a light background and a teal
-`▌` mark beside them. Inside an expanded tool run, the focused call has the `▌`
-mark and the rest of the run a dim `▏`. Inside a message, the focused block has
-the `▌` mark and the rest of the message the `▏`.
+You can navigate by focusing on one message, one tool call, one part of a call
+or one block of a message's text at a time. The rows in focus have a light
+background and a teal `▌` mark beside them. Inside an expanded tool run, the
+focused call has the `▌` mark and the rest of the run a dim `▏`. Inside a
+message, the focused block has the `▌` mark and the rest of the message the
+`▏`. A call has two parts, its invocation (the header and the rows under it)
+and its result; the focused part has the `▌` mark and the rest of the run the
+`▏`.
 
 - `J`/`K` or `]`/`[` enter message navigation and step between messages. In an
   expanded run, they step directly between a message and the nearest call; they
   do not stop on the whole run. Entering from above focuses the first call, and
-  entering from below focuses the last. One `K` reverses one `J` at every step.
-  Once `→` has focused a block, they step between the message's blocks, and
-  inside a list between its items; past the first or last block they step to
-  the neighbouring message.
+  entering from below focuses the last. Between messages and calls, one `K`
+  reverses one `J`. Once `→` has focused a block, they step between the
+  message's blocks, and inside a list between its items; past the first or last
+  block they step to the neighbouring message. Once `→` has focused a call's
+  invocation, they step between the invocation and the result; `K` from the
+  invocation and `J` from the result step to the stop before or after the call.
 - `Enter` expands or collapses the focused message's run.
 - `→` expands a focused message's run or a focused call's output within the run.
-  On a message with nothing left to expand, it focuses the message's first
+  On a call with nothing left to expand, it focuses the call's invocation. On a
+  message with nothing left to expand, it focuses the message's first
   block: a paragraph, heading, code block, quote, list or table. On a list, it
   focuses the first item; on a message that is one list, it focuses the first
   item at once. A message that is one paragraph, one heading or one table
   ignores `→`: copying that block would copy the message.
-- `←` reverses one level: it trims full call output, moves focus from a trimmed
-  call to the whole run, or collapses the focused run to one row. It moves focus
-  from a list item to its list, and from a block to its message. In a message
-  that is one list, it moves focus from an item to the message.
+- `←` reverses one level: it moves focus from a part of a call to the call,
+  trims full call output, moves focus from a trimmed call to the whole run, or
+  collapses the focused run to one row. It moves focus from a list item to its
+  list, and from a block to its message. In a message that is one list, it
+  moves focus from an item to the message.
 - `y` copies the focused message as raw Markdown. On a call, it copies the
-  header, full input, and full result. When the whole run is focused, it copies
-  every call in that run. On a block, it copies the block: a code block without
-  its fences, a quote without its outer `>` marks, a list item without its
-  bullet or number, and any other block as Markdown. Outside message
+  header, full input, and full result. On an invocation, it copies the text the
+  call carried, without the tool's label: a shell call's commands, a written
+  file's content, an edit's removed and added lines, a prompt or a read's path.
+  On a result, it copies the full result. When the whole run is focused, it
+  copies every call in that run. On a block, it copies the block: a code block
+  without its fences, a quote without its outer `>` marks, a list item without
+  its bullet or number, and any other block as Markdown. Outside message
   navigation, it opens a conversation copy menu with ledger, plain, Markdown,
   and JSONL formats.
 - `/` searches the conversation and focuses the message containing each match.
@@ -367,7 +377,9 @@ the `▌` mark and the rest of the message the `▏`.
   total.
 - Scrolling moves focus to the content on screen, one call at a time through an
   expanded run. When a focused block scrolls off screen, focus moves to the
-  nearest block on screen. A collapsed run has no calls to focus.
+  nearest block on screen. When a focused part of a call scrolls off screen,
+  focus moves to the call while its other part is on screen, and otherwise to
+  the call on screen nearest that edge. A collapsed run has no calls to focus.
 - `Esc` leaves message navigation.
 
 ### Show thinking and subagents

@@ -196,6 +196,13 @@
     to its message.
   - A message that is one paragraph, one heading or one table doesn't have
     blocks to focus: copying the block would copy the message.
+- Copy a tool call's invocation or its result alone in the viewer.
+  - Focus the invocation (`→` on a call with nothing left to expand), then
+    step to the result and back (`J`/`K`).
+  - Copy the focused part (`y`), whole also when the viewer shows it
+    truncated.
+  - An invocation is copied without the tool's label: a shell call's
+    commands, a written file's content or a read's path.
 - Add a background highlight to the rows in focus (`▌` mark) in message
   navigation.
 
