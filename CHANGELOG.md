@@ -391,8 +391,9 @@
   small for any complete output. They now print on stderr before
   `budget-too-small`.
 - Fix `agent read`, `agent outline` and `agent within` listing every agent's
-  sessions before rejecting a malformed ref, a flag the ref does not allow or
-  `--after` later than `--before`. They now fail at once.
+  sessions before rejecting a malformed ref, a flag the ref does not allow
+  other than `--lines` on a call's address, or `--after` later than
+  `--before`. They now fail at once.
 - Fix `agent within` rejecting an address after the ref, such as `<ref>:s3`
   or `<ref>:m7..m40`. It now searches the messages `agent read` of the
   address shows with every visibility flag, and its `conversation` record
@@ -433,6 +434,10 @@
   `read` record without `lines=`.
   - A range that starts past the message's last line now fails with
     `out-of-range`.
+- Fix `agent read <ref>:m2.1 --lines 1..1` failing with an error that
+  names `ch_...:m7`, not the call's messages. The error now names a read of
+  each: `<ref>:m2 --tools` for the call and `<ref>:m3 --tool-results` for its
+  result.
 - Fix `agent read <ref>:m2.1 --tail 1` printing a call's result without the
   call. `--tail` now counts a call and its result as one.
 - Fix `agent outline` rejecting a call's address, such as `<ref>:m2.1`. It

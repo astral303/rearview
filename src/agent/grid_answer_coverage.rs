@@ -766,6 +766,90 @@ fn flag_of_another_command_and_refs_on_outline_print_typed_errors() {
     );
 }
 
+/// `--lines` on a call's address fails naming the reads of the call's
+/// message and of the message containing its result, and each read the
+/// error names shows the call or its result: a call with its result in a
+/// later message, in its own message or without a result, and a sub-agent's
+/// call.
+#[test]
+fn lines_on_call_names_reads_of_its_messages() {
+    let session = ClaudeSession::new();
+    let error = |detail: &str| {
+        format!(
+            "protocol agent-error kind=invalid-ref ref=command detail={}\n",
+            crate::agent::protocol::escape_atom(detail)
+        )
+    };
+    session.assert_prints(&[
+        (
+            "read REF:m2.1 --lines 1..1",
+            &error(
+                "--lines slices one message; use REF:m2 --tools for the call or REF:m3 \
+                 --tool-results for its result",
+            ),
+        ),
+        (
+            "read REF:m2.1..1 --lines 1..1",
+            &error(
+                "--lines slices one message; use REF:m2 --tools for the call or REF:m3 \
+                 --tool-results for its result",
+            ),
+        ),
+        (
+            "read REF:m14.1 --lines 1..1",
+            &error(
+                "--lines slices one message; use REF:m14 --tools --tool-results for the \
+                 call and its result",
+            ),
+        ),
+        (
+            "read REF:m16.1 --lines 1..1",
+            &error("--lines slices one message; use REF:m16 --tools for the call"),
+        ),
+        (
+            "read REF:s2:m2.1 --lines 1..1",
+            &error(
+                "--lines slices one message; use REF:s2:m2 --tools for the call or \
+                 REF:s2:m3 --tool-results for its result",
+            ),
+        ),
+    ]);
+    let mut missing = Vec::new();
+    for (call, lines) in [
+        (
+            "m2.1",
+            &["Bash: ls TOOL_CALL_SENTINEL", "TOOL_RESULT_SENTINEL"][..],
+        ),
+        (
+            "m14.1",
+            &["List dir: plans", "DIRECTORY_LISTING_SENTINEL.md"],
+        ),
+        ("m16.1", &["Reference: src/REFERENCE_SENTINEL.rs"]),
+        ("s2:m2.1", &["tool SubagentHandback", "Nothing was sent"]),
+    ] {
+        let failure = session.run(&format!("read REF:{call} --lines 1..1"));
+        let detail = percent_decoded(atom(&failure, "detail").unwrap());
+        let reads = detail
+            .split_once("; use ")
+            .unwrap()
+            .1
+            .split(" or ")
+            .map(|read| read.split_once(" for ").unwrap().0)
+            .map(|read| session.run(&format!("read {read}")))
+            .collect::<String>();
+        for line in lines {
+            if reads.contains("agent-error") || !reads.contains(line) {
+                missing.push(format!("{call}: {line}\n{reads}"));
+            }
+        }
+    }
+    assert!(
+        missing.is_empty(),
+        "the reads each error names show the call and its result:\n{}",
+        missing.join("\n")
+    );
+}
+
 /// A message for each of `pairs` that differs, with both outputs. A pair
 /// differs when its first command prints another output than the second, or
 /// an error.

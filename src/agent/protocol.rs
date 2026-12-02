@@ -2560,6 +2560,71 @@ fn called_parts(request: &ReadRequest<'_>, links: &CallLinks<'_>) -> Option<Call
     })
 }
 
+/// The `invalid-ref` error of `--lines` on `request`, a read of calls:
+/// `--lines` slices one message. The error names a read of the calls'
+/// message with `--tools`, and with `--tool-results` when that message
+/// contains a result of them, and a read of the other messages containing
+/// their results with `--tool-results`. `None` for a request without
+/// calls.
+pub fn lines_on_calls_error(request: &ReadRequest<'_>) -> Result<Option<AgentError>> {
+    let Some(calls) = request.call else {
+        return Ok(None);
+    };
+    let index = TranscriptIndex::of(request.transcript);
+    let ordinals = ordinals_of(request, &index)?;
+    let Some(called) = called_parts(request, &index.links) else {
+        return Ok(None);
+    };
+    let called_message = request
+        .transcript
+        .messages
+        .iter()
+        .find(|message| message.ordinal == called.ordinal)
+        .expect("the calls' message is among the messages the read names");
+    let result_in_called_message = called
+        .parts_of(called_message)
+        .any(|part| matches!(part, AgentMessagePart::ToolResult { .. }));
+    let result_messages = ordinals
+        .iter()
+        .copied()
+        .filter(|&ordinal| ordinal != called.ordinal)
+        .collect::<Vec<_>>();
+    let reference = request.resolved.reference.canonical();
+    let read_of = |ordinal| format!("{reference}:{}", index.addresses.message(ordinal));
+    let one_call = calls.first == calls.last;
+    let (the_calls, owner) = if one_call {
+        ("the call", "its")
+    } else {
+        ("the calls", "their")
+    };
+    let results = if one_call && result_messages.len() + usize::from(result_in_called_message) == 1
+    {
+        "result"
+    } else {
+        "results"
+    };
+    let mut detail = format!(
+        "--lines slices one message; use {} --tools",
+        read_of(called.ordinal)
+    );
+    if result_in_called_message {
+        detail.push_str(&format!(
+            " --tool-results for {the_calls} and {owner} {results}"
+        ));
+    } else {
+        detail.push_str(&format!(" for {the_calls}"));
+    }
+    if !result_messages.is_empty() {
+        let reads = result_messages
+            .into_iter()
+            .map(read_of)
+            .collect::<Vec<_>>()
+            .join(",");
+        detail.push_str(&format!(" or {reads} --tool-results for {owner} {results}"));
+    }
+    Ok(Some(AgentError::invalid_ref("command", detail)))
+}
+
 /// Message `ordinal`, containing `calls`, and the messages containing their
 /// results. A call the message doesn't contain is `out-of-range`.
 fn call_messages<'a>(
@@ -10988,6 +11053,53 @@ mod tests {
             addresses(&one_call),
             ["m1.2", "m3"],
             "--tail 1 reads one call and its result:\n{one_call}"
+        );
+    }
+
+    /// The detail of the `--lines` error on `calls` of m1 in `transcript`,
+    /// each ref named `REF`.
+    fn lines_on_calls_detail(transcript: &AgentTranscript, calls: CallRange) -> String {
+        let resolved = resolved("session.jsonl");
+        let request = ReadRequest {
+            range: Some(MessageRange::single(1)),
+            call: Some(calls),
+            ..whole_session_request(&resolved, transcript)
+        };
+        lines_on_calls_error(&request)
+            .unwrap()
+            .expect("a read of calls")
+            .detail
+            .replace(&resolved.reference.canonical(), "REF")
+    }
+
+    #[test]
+    fn lines_on_call_range_names_calls_message_and_each_message_containing_result() {
+        let transcript = calls_with_results_in_messages_of_their_own(3);
+
+        assert_eq!(
+            lines_on_calls_detail(&transcript, CallRange { first: 1, last: 3 }),
+            "--lines slices one message; use REF:m1 --tools for the calls or \
+             REF:m2,REF:m3,REF:m4 --tool-results for their results"
+        );
+    }
+
+    #[test]
+    fn lines_on_call_with_results_in_two_messages_names_both() {
+        use AgentMessageRole::{Assistant, User};
+        let transcript = transcript(vec![
+            message(
+                1,
+                Assistant,
+                vec![call_with_id("a", "Bash", "cargo test", source(Assistant))],
+            ),
+            message(2, User, vec![result_for("a", "running", source(User))]),
+            message(3, User, vec![result_for("a", "passed", source(User))]),
+        ]);
+
+        assert_eq!(
+            lines_on_calls_detail(&transcript, CallRange::one(1)),
+            "--lines slices one message; use REF:m1 --tools for the call or \
+             REF:m2,REF:m3 --tool-results for its results"
         );
     }
 

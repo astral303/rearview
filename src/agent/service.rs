@@ -4300,6 +4300,12 @@ impl AgentService {
                     .map_err(|error| target_error(error, resolved))
             })
             .collect::<Result<Vec<_>>>()?;
+        if let (Some(_), [request]) = (args.lines, requests.as_slice())
+            && let Some(error) = agent::protocol::lines_on_calls_error(request)
+                .map_err(|error| target_error(error, request.resolved))?
+        {
+            return Err(error.into());
+        }
         let priority = match (args.tail, hit) {
             (Some(tail), _) => agent::protocol::ReadPriority::Tail(tail),
             (None, Some(hit)) => hit_priority(&hit, &requests),
@@ -4589,10 +4595,11 @@ impl ParsedReadRefs {
                 Err(_) => return Err(agent::refs::misplaced_anchor_flag()),
             };
         }
+        // `--lines` on a call fails once its messages are known, naming them.
         if args.lines.is_some()
             && (refs.len() != 1
-                || refs[0].call.is_some()
-                || (!refs[0].range.is_some_and(|range| range.names_one_message())
+                || (refs[0].call.is_none()
+                    && !refs[0].range.is_some_and(|range| range.names_one_message())
                     && refs[0].anchor.is_none()))
         {
             return Err(AppError::ConfigError(
