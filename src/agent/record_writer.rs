@@ -246,17 +246,9 @@ impl<'e> RecordWriter<'e> {
         let same = first_copy
             .map(|first| format!(" same={}", addresses.call(first)))
             .filter(|same| is_shorter_than_content(same, lines));
-        let results = record
-            .results
-            .iter()
-            .map(|&ordinal| addresses.message(ordinal))
-            .collect::<Vec<_>>();
         self.output.push_str(&format!(
-            "{}{time}{}{}{}{}\n",
-            addresses.call(record.address),
-            handle_atom("launches", record.launches),
-            handle_atom("target", record.target),
-            list_atom("result", &results),
+            "{}{}\n",
+            call_record_start(record, addresses, &time),
             same.as_deref().unwrap_or_default()
         ));
         if same.is_none() {
@@ -265,19 +257,14 @@ impl<'e> RecordWriter<'e> {
     }
 
     /// Write the record of a result in its call's own message and `lines`
-    /// below it, without `call=`: its address names its call. It carries
-    /// `tool=` when the output does not print the call's record above it.
+    /// below it. It carries `tool=` when the output does not print the
+    /// call's record above it.
     pub fn write_call_result_record(&mut self, record: &CallResultRecord<'_>, lines: &[&str]) {
         let time = self.write_day_record(record.time);
-        let call = record.call;
-        let tool = if self.has_call_record(call.address) {
-            String::new()
-        } else {
-            format!(" tool={}", escape_atom(call.tool))
-        };
+        let names_tool = !self.has_call_record(record.call.address);
         self.output.push_str(&format!(
-            "{} result{time}{tool}\n",
-            self.addresses().call(call.address)
+            "{}\n",
+            call_result_record_start(record, self.addresses(), &time, names_tool)
         ));
         self.write_content_lines(lines);
     }
@@ -474,6 +461,47 @@ pub(crate) fn message_record_start(
         list_atom("call", &calls),
         list_atom("tool", &tools)
     )
+}
+
+/// `s3:m5.15 01:35:07 launches=s4 result=s3:m9`: the start of a call's
+/// record, in a read or an outline. `time` is the positional time, with its
+/// leading space.
+pub(crate) fn call_record_start(
+    record: &CallRecord<'_>,
+    addresses: &MessageAddresses,
+    time: &str,
+) -> String {
+    let results = record
+        .results
+        .iter()
+        .map(|&ordinal| addresses.message(ordinal))
+        .collect::<Vec<_>>();
+    format!(
+        "{}{time}{}{}{}",
+        addresses.call(record.address),
+        handle_atom("launches", record.launches),
+        handle_atom("target", record.target),
+        list_atom("result", &results)
+    )
+}
+
+/// `m5.1 result 10:00:00 tool=bash`: the start of the record of a result in
+/// its call's own message, in a read or an outline, without `call=`: its
+/// address names its call. `time` is the positional time, with its leading
+/// space. `names_tool` adds the call's tool.
+pub(crate) fn call_result_record_start(
+    record: &CallResultRecord<'_>,
+    addresses: &MessageAddresses,
+    time: &str,
+    names_tool: bool,
+) -> String {
+    let call = record.call;
+    let tool = if names_tool {
+        format!(" tool={}", escape_atom(call.tool))
+    } else {
+        String::new()
+    };
+    format!("{} result{time}{tool}", addresses.call(call.address))
 }
 
 /// ` s326,s327`: the handles after the address of a record covering these
