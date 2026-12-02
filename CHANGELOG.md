@@ -159,6 +159,9 @@
 - Add `full=N` to the header of truncated agent output: the same command with
   `--budget N` prints what `--no-budget` prints. A header with `cut=` other
   than `none` prints it after `chars=`.
+- Add `minimum=N` to the `budget-too-small` error of every agent command:
+  the smallest budget that prints the output. Its detail now ends with
+  `rerun with --budget N`.
 - Raise the default budget of `agent read` and `agent outline` from 6,000 to
   20,000 characters. `[agent].output_chars = 6000` sets the earlier default.
 - Read a range to the end in `agent read` and `agent outline`:

@@ -850,6 +850,85 @@ fn lines_on_call_names_reads_of_its_messages() {
     );
 }
 
+/// The `budget-too-small` error names the smallest budget printing output.
+#[test]
+fn budget_too_small_names_smallest_budget_printing_output() {
+    let session = ClaudeSession::new();
+    session.assert_prints(&[(
+        "outline REF --budget 507",
+        "protocol agent-error kind=budget-too-small minimum=508 \
+         detail=output%20budget%20cannot%20fit%20a%20complete%20compact%20record%3B%20rerun\
+         %20with%20--budget%20508\n",
+    )]);
+}
+
+/// On every command, for each address and flag, the `budget-too-small`
+/// error of a budget of 1 names a `minimum=` that prints output, and the
+/// budget one below it prints the same error.
+#[test]
+fn minimum_budget_prints_output_and_one_below_it_doesnt() {
+    let session = ClaudeSession::new();
+    let mut wrong = Vec::new();
+    for command in [
+        "sessions --all",
+        "search plugin --all --mode lexical",
+        "search plugin --all --mode lexical --flat",
+        "within REF plugin --mode lexical",
+        "within REF:m2.1 TOOL --mode lexical",
+        "within REF:s2 plugin --mode lexical",
+        "read REF",
+        "read REF --tools --tool-results --thinking --subagents",
+        "read REF:m2..m8",
+        "read REF:m2.1",
+        "read REF:m3",
+        "read REF:m3,m5",
+        "read REF:s2",
+        "read REF:ma_cb848a543e3d8e2d",
+        "read REF:m8 -C 2",
+        "read REF --tail 3",
+        "read REF:m1..m8 --hit m5",
+        "read REF:m2..m3 --hit m9",
+        "read REF:m2..m8 --match plugin",
+        "read REF:m3 --lines 1..2",
+        "read REF:m46..m60",
+        "outline REF",
+        "outline REF --tools --tool-results --thinking --subagents",
+        "outline REF:m3",
+        "outline REF:m14..m22",
+        "outline REF:m2.1",
+        "outline REF:s2",
+        "outline REF:ma_cb848a543e3d8e2d",
+        "outline REF:m8 -C 2",
+        "outline REF:m3 --after 2026-11-01",
+    ] {
+        let failure = session.run(&format!("{command} --budget 1"));
+        let Some(minimum) = atom(&failure, "minimum") else {
+            wrong.push(format!(
+                "{command} --budget 1 doesn't name a minimum:\n{failure}"
+            ));
+            continue;
+        };
+        let minimum = minimum.parse::<usize>().unwrap();
+        let output = session.run(&format!("{command} --budget {minimum}"));
+        if output.contains("agent-error") {
+            wrong.push(format!("{command} --budget {minimum} fails:\n{output}"));
+        }
+        let below = session.run(&format!("{command} --budget {}", minimum - 1));
+        if below != failure {
+            wrong.push(format!(
+                "{command} --budget {} doesn't print the error of --budget 1:\n{below}",
+                minimum - 1
+            ));
+        }
+    }
+    assert!(
+        wrong.is_empty(),
+        "each command's minimum budget prints output, and the budget one below it prints \
+         the error of --budget 1:\n{}",
+        wrong.join("\n")
+    );
+}
+
 /// A message for each of `pairs` that differs, with both outputs. A pair
 /// differs when its first command prints another output than the second, or
 /// an error.

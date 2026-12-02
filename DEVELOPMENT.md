@@ -194,6 +194,9 @@ the protocol adds it here, in the same pull request:
     hit in `hit-outside=`.
   - An error is for a request without any answer. It names the command
     that works, and it does not fault a ref the output printed.
+  - When rearview can compute the value that fixes the request, the error
+    names it in a field and in its detail, as the flag's value:
+    `budget-too-small` prints `minimum=508` and `rerun with --budget 508`.
 - **A field name has one meaning in every record** (consistency).
   `subagents=` with a number counts sub-agents; a count of their messages is
   `subagent-messages=`.

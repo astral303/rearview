@@ -68,6 +68,21 @@ impl AgentError {
         }
     }
 
+    /// A budget too small for any complete record, naming `minimum`, the
+    /// smallest budget that prints the output.
+    pub fn budget_too_small(minimum: usize) -> Self {
+        Self {
+            fields: vec![("minimum", minimum.to_string())],
+            ..Self::new(
+                AgentErrorKind::BudgetTooSmall,
+                None,
+                format!(
+                    "output budget cannot fit a complete compact record; rerun with --budget {minimum}"
+                ),
+            )
+        }
+    }
+
     pub fn out_of_range(reference: Option<&str>, detail: impl Into<String>) -> Self {
         Self::new(AgentErrorKind::OutOfRange, reference, detail)
     }
