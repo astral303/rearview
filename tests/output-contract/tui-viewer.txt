@@ -758,10 +758,7 @@ Scheduled │ SCHEDULED_SENTINEL: check the build.
 
     Codex ┤ exec: cat FINDINGS.md
    ↓
-   Result ┐ Script completed
-          │ Wall time 0.3 seconds
-          │ Output:
-          │
+   Result ┐ Script completed · Wall time 0.3 seconds
           │ Recorded findings
           │ lead | JSON_RESULT_SENTINEL
 

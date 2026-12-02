@@ -1,8 +1,10 @@
-//! The output of a Codex code-mode script (`exec`, and a later `wait`). Codex
-//! opens it with a header item: the script's status, its wall time and
-//! `Output:`, each on a line of its own. A command's result that the script
-//! passes to `text()` follows as one JSON line, which reads here as the
-//! command's output.
+//! The output of a Codex code-mode script (`exec`, and a later `wait`).
+//!
+//! - Codex opens the output with a header item: the script's status, its
+//!   wall time and `Output:`, each on a line of its own. The header reads
+//!   here as one line.
+//! - Codex stores a command's result that the script passes to `text()` as
+//!   one JSON line. The result reads here as the command's output.
 
 use super::output_item_text;
 use crate::history::format::{append_exit_code, append_output_note, trim_blank_lines};
@@ -26,7 +28,9 @@ impl<'a> ScriptOutput<'a> {
         Some(Self { header, items })
     }
 
-    /// The header, then each item's text on a line of its own.
+    /// The header line, then each item's text on a line of its own. The
+    /// output's first line follows the header line directly, without the
+    /// `Output:` line.
     pub(super) fn text(&self) -> String {
         let mut text = self.header.text();
         for item_text in self.items.iter().filter_map(item_text) {
@@ -37,18 +41,22 @@ impl<'a> ScriptOutput<'a> {
     }
 }
 
-/// The statuses a script header opens with. A running script's status
-/// continues with its cell's ID.
+/// The statuses of a script that ended, as a header's first line.
 const FINISHED_STATUSES: [&str; 3] = ["Script completed", "Script failed", "Script terminated"];
+/// The status of a script still running, as a header's first line before its
+/// cell's ID.
 const RUNNING_STATUS_PREFIX: &str = "Script running with cell ID ";
 const WALL_TIME_PREFIX: &str = "Wall time ";
 const OUTPUT_LINE_AND_END: &str = "\nOutput:\n";
 
 /// The item Codex opens a script's output with:
-/// `<status>\nWall time <seconds> seconds\nOutput:\n`, where some versions
-/// add the code-mode and overhead seconds after the wall time.
+/// `<status>\nWall time <seconds> seconds\nOutput:\n`. An experimental
+/// Codex setting, off by default (`experimental_show_cell_overhead`), adds
+/// the code-mode and overhead seconds after the wall time.
 struct ScriptHeader<'a> {
-    text: &'a str,
+    status: &'a str,
+    /// The wall time line as Codex wrote it.
+    wall_time: &'a str,
 }
 
 impl<'a> ScriptHeader<'a> {
@@ -59,11 +67,12 @@ impl<'a> ScriptHeader<'a> {
                 .strip_prefix(RUNNING_STATUS_PREFIX)
                 .is_some_and(|cell_id| !cell_id.is_empty());
         let is_wall_time = wall_time.starts_with(WALL_TIME_PREFIX) && !wall_time.contains('\n');
-        (is_status && is_wall_time).then_some(Self { text })
+        (is_status && is_wall_time).then_some(Self { status, wall_time })
     }
 
+    /// One line, `<status> · <wall time line>`.
     fn text(&self) -> String {
-        self.text.to_owned()
+        format!("{} · {}", self.status, self.wall_time)
     }
 }
 
@@ -415,9 +424,9 @@ mod tests {
     use serde_json::{Value, json};
 
     const HEADER: &str = "Script completed\nWall time 0.3 seconds\nOutput:\n";
-    /// The lines [`HEADER`] reads as, with the line break before the first
+    /// The line [`HEADER`] reads as, with the line break before the first
     /// item.
-    const HEADER_LINES: &str = "Script completed\nWall time 0.3 seconds\nOutput:\n\n";
+    const HEADER_LINES: &str = "Script completed · Wall time 0.3 seconds\n";
 
     /// A command result with Codex's fields alone, as Codex writes them.
     const RESULT: &str = r##"{"chunk_id":"aa7720","wall_time_seconds":0.148416,"exit_code":0,"original_token_count":709,"output":"# Recorded\r\n\r\nlead | possible impact\r\n"}"##;
@@ -450,6 +459,83 @@ mod tests {
             item,
             "the item stays as the script passed it"
         );
+    }
+
+    /// The output of a script with `status` that printed one line, `done`.
+    fn output_with_status(status: &str) -> String {
+        output_of(&[
+            &format!("{status}\nWall time 0.3 seconds\nOutput:\n"),
+            "done",
+        ])
+    }
+
+    #[test]
+    fn completed_script_reads_as_status_and_wall_time_above_output() {
+        assert_eq!(
+            output_with_status("Script completed"),
+            "Script completed · Wall time 0.3 seconds\ndone"
+        );
+    }
+
+    #[test]
+    fn failed_script_reads_as_status_and_wall_time_above_output() {
+        assert_eq!(
+            output_with_status("Script failed"),
+            "Script failed · Wall time 0.3 seconds\ndone"
+        );
+    }
+
+    #[test]
+    fn terminated_script_reads_as_status_and_wall_time_above_output() {
+        assert_eq!(
+            output_with_status("Script terminated"),
+            "Script terminated · Wall time 0.3 seconds\ndone"
+        );
+    }
+
+    #[test]
+    fn running_script_reads_as_status_and_wall_time_above_output() {
+        assert_eq!(
+            output_with_status("Script running with cell ID 3"),
+            "Script running with cell ID 3 · Wall time 0.3 seconds\ndone"
+        );
+    }
+
+    #[test]
+    fn wall_time_with_code_mode_and_overhead_seconds_reads_as_codex_wrote_it() {
+        let header = "Script completed\nWall time 1.000 seconds (code-mode 1.001 seconds; overhead -0.001 seconds)\nOutput:\n";
+
+        assert_eq!(
+            output_of(&[header, "done"]),
+            "Script completed · Wall time 1.000 seconds (code-mode 1.001 seconds; overhead -0.001 seconds)\ndone"
+        );
+    }
+
+    #[test]
+    fn script_without_output_reads_as_header_line_alone() {
+        assert_eq!(
+            output_of(&[HEADER]),
+            "Script completed · Wall time 0.3 seconds"
+        );
+    }
+
+    #[test]
+    fn first_item_unlike_script_header_leaves_output_as_codex_wrote_it() {
+        for header in [
+            "Script running with cell ID 3",
+            "Script completed\nOutput:\n",
+            "Script completed\nWall time 0.3 seconds\nOutput:\nextra",
+            "Script paused\nWall time 0.3 seconds\nOutput:\n",
+            "Script completed\nDuration 0.3 seconds\nOutput:\n",
+            "Script completed\nWall time 0.3 seconds\nextra\nOutput:\n",
+            "Script running with cell ID \nWall time 0.3 seconds\nOutput:\n",
+        ] {
+            assert_eq!(
+                output_of(&[header, RESULT]),
+                format!("{header}\n{RESULT}"),
+                "the items after {header:?} stay as written"
+            );
+        }
     }
 
     #[test]

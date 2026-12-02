@@ -486,6 +486,9 @@
   - A result the script wrapped now shows the script's fields on a line above
     the output, such as `i: 0 · fulfilled`.
   - Lexical search now finds a word at the start of an output line.
+- Fix truncated mode (`tools·trn`) showing none of an `exec` script's output.
+  The output now opens with one line,
+  `Script completed · Wall time 0.6 seconds`, directly above its first line.
 
 #### Kimi Code
 

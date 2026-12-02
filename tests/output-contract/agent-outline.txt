@@ -173,7 +173,7 @@ seg m26..m36 chars=409 at=2026-08-01T06:03:10 to=2026-08-01T06:03:19 | spawn_age
 seg m37..m46 chars=651 at=2026-08-01T06:03:20 to=2026-08-01T06:03:29 | Plan updated / exec: update_plan, exec_command · yields after 1m · output ≤ 14,000 tokens (+2 l
 seg m47..m56 chars=334 at=2026-08-01T06:03:30 to=2026-08-01T06:03:37 | Script completed / exec: update_plan (+4 lines)
 seg m57..m66 chars=278 at=2026-08-01T06:03:38 to=2026-08-01T06:03:47 | Plan updated / Show the window
-seg m67..m70 chars=188 at=2026-08-01T06:03:48 to=2026-08-01T06:03:51 | exec: window.png / Script completed Wall time 0.3 seconds Output: Recorded findings lead | JSON_RES
+seg m67..m70 chars=181 at=2026-08-01T06:03:48 to=2026-08-01T06:03:51 | exec: window.png / Script completed · Wall time 0.3 seconds Recorded findings lead | JSON_RESULT_SE
 protocol agent-warning kind=malformed-transcript ref=ch_74aec3f6df49 detail=skipped%201%20malformed%20JSONL%20record%28s%29%20at%20lines%2017
 $ rearview agent outline ch_74aec3f6df49 --budget 500
 --- stderr, exit 1

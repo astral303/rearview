@@ -1224,10 +1224,7 @@ m68 06:03:49 call=m67.1
 m69.1 06:03:50 result=m70
 | exec: cat FINDINGS.md
 m70 06:03:51 call=m69.1
-| Script completed
-| Wall time 0.3 seconds
-| Output:
-|
+| Script completed · Wall time 0.3 seconds
 | Recorded findings
 | lead | JSON_RESULT_SENTINEL
 protocol agent-warning kind=malformed-transcript ref=ch_74aec3f6df49 detail=skipped%201%20malformed%20JSONL%20record%28s%29%20at%20lines%2017
@@ -1579,10 +1576,7 @@ m68 06:03:49 call=m67.1
 m69.1 06:03:50 result=m70
 | exec: cat FINDINGS.md
 m70 06:03:51 call=m69.1
-| Script completed
-| Wall time 0.3 seconds
-| Output:
-|
+| Script completed · Wall time 0.3 seconds
 | Recorded findings
 | lead | JSON_RESULT_SENTINEL
 protocol agent-warning kind=malformed-transcript ref=ch_74aec3f6df49 detail=skipped%201%20malformed%20JSONL%20record%28s%29%20at%20lines%2017
