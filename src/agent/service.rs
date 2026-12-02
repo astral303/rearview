@@ -1983,7 +1983,7 @@ impl AgentService {
                 )?);
                 set_recipe_visibility(&mut output, &args.recipe_visibility, &agent_config);
                 let warnings = self.with_stale_cache_record(warnings.into_inner(), &output);
-                Ok(self.render_search(&output, args.context.hit_context(), warnings))
+                self.render_search(output, args.context.hit_context(), warnings)
             }
             SearchMode::Semantic => {
                 let (mut output, semantic_warnings) = perf.time(Stage::Semantic, || {
@@ -2000,7 +2000,7 @@ impl AgentService {
                 let mut warnings = warnings.into_inner();
                 warnings.extend(semantic_warnings);
                 let warnings = self.with_stale_cache_record(warnings, &output);
-                Ok(self.render_search(&output, args.context.hit_context(), warnings))
+                self.render_search(output, args.context.hit_context(), warnings)
             }
             SearchMode::Hybrid => {
                 let inputs = agent_inputs_for_indices(&conversations, &keys, &scoped)?;
@@ -2064,7 +2064,7 @@ impl AgentService {
                 )?);
                 set_recipe_visibility(&mut output, &args.recipe_visibility, &agent_config);
                 let warnings = self.with_stale_cache_record(warnings.into_inner(), &output);
-                Ok(self.render_search(&output, args.context.hit_context(), warnings))
+                self.render_search(output, args.context.hit_context(), warnings)
             }
         }
     }
@@ -2112,19 +2112,21 @@ impl AgentService {
 
     fn render_search(
         &self,
-        output: &agent::search::AgentSearchOutput,
+        mut output: agent::search::AgentSearchOutput,
         context: agent::address::HitContext,
         warnings: Vec<AgentWarning>,
-    ) -> CommandOutput {
-        let records = self.perf.time(Stage::Render, || {
-            agent::search::format_agent_output_with_warnings(
-                output,
-                context,
-                &warnings,
-                self.clock().local_wall(),
-            )
-        });
-        CommandOutput { records, warnings }
+    ) -> Result<CommandOutput> {
+        self.perf.time(Stage::Render, || {
+            CommandOutput::rendered(output.budget, warnings, |budget, warnings| {
+                output.budget = budget;
+                Ok(agent::search::format_agent_output_with_warnings(
+                    &output,
+                    context,
+                    warnings,
+                    self.clock().local_wall(),
+                ))
+            })
+        })
     }
 
     /// Loads the history and the environment, applies `rules`, adds the
@@ -2172,18 +2174,20 @@ impl AgentService {
             )?;
             let warnings =
                 self.with_stale_cache_record(std::mem::take(&mut selection.warnings), &listing);
-            let records = agent::sessions::format_sessions_with_warnings(
-                &listing,
-                configured_budget(
-                    DEFAULT_OUTPUT_CHARS,
-                    args.no_budget,
-                    args.budget,
-                    agent_config.output_chars,
-                ),
-                &warnings,
-                self.clock().local_wall(),
+            let budget = configured_budget(
+                DEFAULT_OUTPUT_CHARS,
+                args.no_budget,
+                args.budget,
+                agent_config.output_chars,
             );
-            Ok(CommandOutput { records, warnings })
+            CommandOutput::rendered(budget, warnings, |budget, warnings| {
+                Ok(agent::sessions::format_sessions_with_warnings(
+                    &listing,
+                    budget,
+                    warnings,
+                    self.clock().local_wall(),
+                ))
+            })
         })
     }
 
@@ -2333,17 +2337,10 @@ impl AgentService {
             }
         }
         let warnings = self.with_stale_cache_record(warnings, &CommandTargets);
-        let records = perf.time(Stage::Render, || {
-            set_recipe_visibility(&mut output, &args.recipe_visibility, &agent_config);
-            agent::search::format_agent_output_with_warnings(
-                &output,
-                args.context.hit_context(),
-                &warnings,
-                self.clock().local_wall(),
-            )
-        });
+        set_recipe_visibility(&mut output, &args.recipe_visibility, &agent_config);
+        let rendered = self.render_search(output, args.context.hit_context(), warnings)?;
         operation.finish().fail_if_low_space()?;
-        Ok(CommandOutput { records, warnings })
+        Ok(rendered)
     }
 
     /// The lines of the messages `request` searches in `transcript`, of
@@ -3471,6 +3468,16 @@ pub(crate) struct CommandOutput {
 }
 
 impl CommandOutput {
+    /// The records `render` prints at `budget` beside `warnings`.
+    fn rendered(
+        budget: Option<usize>,
+        warnings: Vec<AgentWarning>,
+        mut render: impl FnMut(Option<usize>, &[AgentWarning]) -> Result<String>,
+    ) -> Result<Self> {
+        let records = render(budget, &warnings)?;
+        Ok(Self { records, warnings })
+    }
+
     /// The records; or, when the budget cut them short, the
     /// `budget-too-small` error printed after the warning records.
     fn records_if_complete(self) -> Result<String> {
@@ -4326,23 +4333,25 @@ impl AgentService {
             },
         ));
         let warnings = self.with_stale_cache_record(warnings, &CommandTargets);
-        let records = perf
+        let rendered = perf
             .time(Stage::Render, || {
-                agent::protocol::format_read_with_warnings(
-                    &requests,
-                    priority,
-                    slice.as_ref(),
-                    options,
-                    &warnings,
-                    self.clock().local_wall(),
-                )
+                CommandOutput::rendered(options.budget, warnings, |budget, warnings| {
+                    agent::protocol::format_read_with_warnings(
+                        &requests,
+                        priority.clone(),
+                        slice.as_ref(),
+                        agent::protocol::ProtocolOptions { budget, ..options },
+                        warnings,
+                        self.clock().local_wall(),
+                    )
+                })
             })
             .map_err(|error| match resolved_refs.first() {
                 Some((_, resolved)) => target_error(error, resolved),
                 None => structured_agent_error(error),
             })?;
         operation.finish().fail_if_low_space()?;
-        Ok(CommandOutput { records, warnings })
+        Ok(rendered)
     }
 
     pub(crate) fn run_outline(
@@ -4395,18 +4404,20 @@ impl AgentService {
         let warnings = self.with_stale_cache_record(warnings, &CommandTargets);
         let request = read_request(&outline_ref, &resolved, &transcript, range)
             .map_err(|error| target_error(error, &resolved))?;
-        let records = perf
+        let rendered = perf
             .time(Stage::Render, || {
-                agent::protocol::format_outline_with_warnings(
-                    &request,
-                    options,
-                    &warnings,
-                    self.clock().local_wall(),
-                )
+                CommandOutput::rendered(options.budget, warnings, |budget, warnings| {
+                    agent::protocol::format_outline_with_warnings(
+                        &request,
+                        agent::protocol::ProtocolOptions { budget, ..options },
+                        warnings,
+                        self.clock().local_wall(),
+                    )
+                })
             })
             .map_err(|error| target_error(error, &resolved))?;
         operation.finish().fail_if_low_space()?;
-        Ok(CommandOutput { records, warnings })
+        Ok(rendered)
     }
 }
 
