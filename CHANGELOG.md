@@ -334,7 +334,9 @@
     containing the most terms, marked `terms=2/3`.
   - A session with the terms only in its title, summary or project is listed
     with `hits=0 matched-in=summary`, naming those fields, and a recipe
-    reading its first messages.
+    reading its first messages. With `--flat`, a `title` record names the
+    fields; it and the recipe print before the records of the sessions ranked
+    below it.
 - Fix `agent search` leaving a session's edit out of its hits when more
   replies than the hits a session shows contain the query's terms. The
   edit's line is now among them.

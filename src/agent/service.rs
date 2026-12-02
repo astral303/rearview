@@ -2040,7 +2040,10 @@ impl AgentService {
                             |semantic, inputs| {
                                 agent::search::run_global_hybrid_search(
                                     &request,
-                                    lexical.output.hits.clone(),
+                                    lexical
+                                        .fusion_hits
+                                        .clone()
+                                        .expect("a hybrid search's lexical half is flat"),
                                     lexical.output.coverage,
                                     &lexical.session_order,
                                     &lexical.groups_without_hits,

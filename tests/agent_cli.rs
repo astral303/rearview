@@ -2155,8 +2155,9 @@ fn list_order(config: &Path, query: &str) -> Vec<String> {
         .collect()
 }
 
-/// A `conversation` record of `agent search`'s output.
-struct ConversationRecord<'a> {
+/// A `conversation` record of `agent search`'s output, or a `title` record of
+/// its flat output.
+struct SessionRecord<'a> {
     /// The session ID, `uuid=`.
     uuid: String,
     record: &'a str,
@@ -2166,17 +2167,26 @@ struct ConversationRecord<'a> {
 }
 
 /// The `conversation` records of `agent search`'s output, in order.
-fn conversation_records(output: &str) -> Vec<ConversationRecord<'_>> {
+fn conversation_records(output: &str) -> Vec<SessionRecord<'_>> {
+    records_starting_with(output, "conversation rank=")
+}
+
+/// The `title` records of `agent search --flat`'s output, in order.
+fn title_records(output: &str) -> Vec<SessionRecord<'_>> {
+    records_starting_with(output, "title ")
+}
+
+fn records_starting_with<'a>(output: &'a str, prefix: &str) -> Vec<SessionRecord<'a>> {
     let lines = output.lines().collect::<Vec<_>>();
     lines
         .iter()
         .enumerate()
-        .filter(|(_, line)| line.starts_with("conversation rank="))
-        .map(|(index, line)| ConversationRecord {
+        .filter(|(_, line)| line.starts_with(prefix))
+        .map(|(index, line)| SessionRecord {
             uuid: line
                 .split_whitespace()
                 .find_map(|field| field.strip_prefix("uuid="))
-                .unwrap_or_else(|| panic!("a conversation record names its session: {line}"))
+                .unwrap_or_else(|| panic!("a session's record names its session: {line}"))
                 .to_owned(),
             record: line,
             next: lines.get(index + 1).copied().unwrap_or_default(),
@@ -2184,13 +2194,35 @@ fn conversation_records(output: &str) -> Vec<ConversationRecord<'_>> {
         .collect()
 }
 
+/// The `agent read` command of `recipe`, a `read ref=…` record: `hit=m8` is
+/// `--hit m8`, `tools=true` is `--tools`, and `tools=false` is left out.
+fn recipe_command(recipe: &str) -> Vec<String> {
+    let mut command = vec!["agent".to_owned(), "read".to_owned()];
+    for atom in recipe
+        .strip_prefix("read ")
+        .unwrap_or_else(|| panic!("a recipe is a read record: {recipe}"))
+        .split_whitespace()
+    {
+        let (name, value) = atom
+            .split_once('=')
+            .unwrap_or_else(|| panic!("a recipe's atom names its value: {atom}"));
+        match (name, value) {
+            ("ref", reference) => command.push(reference.to_owned()),
+            (_, "false") => {}
+            (flag, "true") => command.push(format!("--{flag}")),
+            (flag, value) => command.extend([format!("--{flag}"), value.to_owned()]),
+        }
+    }
+    command
+}
+
 /// The record of session `uuid` among `records`.
 #[track_caller]
 fn record_of<'a>(
-    records: &'a [ConversationRecord<'a>],
+    records: &'a [SessionRecord<'a>],
     uuid: &str,
     output: &str,
-) -> &'a ConversationRecord<'a> {
+) -> &'a SessionRecord<'a> {
     records
         .iter()
         .find(|listed| listed.uuid == uuid)
@@ -2293,26 +2325,76 @@ fn search_lists_session_matched_in_title_summary_or_project_at_its_rank() {
                 && listed.next.ends_with("| the zebracorn importer fails"),
             "the session matched in a message prints its hit on that message's line:\n{output}"
         );
+
+        let flat = stdout_of(&run(
+            config.path(),
+            &["agent", "search", mode, query, "--flat"],
+        ));
+        let titles = title_records(&flat);
+        assert_eq!(
+            titles
+                .iter()
+                .map(|listed| listed.uuid.clone())
+                .collect::<Vec<_>>(),
+            list_order(config.path(), query),
+            "agent search {mode} --flat names the session with a hit and the three listed \
+             without hits in the session list's order:\n{flat}"
+        );
+        for (uuid, field) in [
+            (SUMMARY_MATCH_SESSION, "summary"),
+            (TITLE_MATCH_SESSION, "title"),
+            (PROJECT_MATCH_SESSION, "project"),
+        ] {
+            let titled = record_of(&titles, uuid, &flat);
+            let grouped = record_of(&records, uuid, &output);
+            assert_shows(titled.record, &format!(" matched-in={field} : "));
+            assert_eq!(
+                titled.next, grouped.next,
+                "the flat output prints the grouped output's recipe for the session:\n{flat}"
+            );
+        }
+        let titled = record_of(&titles, MESSAGE_AND_TITLE_MATCH_SESSION, &flat);
+        assert_hides(titled.record, "matched-in=");
+        assert!(
+            titled.next.starts_with("hit "),
+            "the session matched in a message prints its hit after its title:\n{flat}"
+        );
+        for recipe in flat.lines().filter(|line| line.starts_with("read ")) {
+            stdout_of(&run(
+                config.path(),
+                &recipe_command(recipe)
+                    .iter()
+                    .map(String::as_str)
+                    .collect::<Vec<_>>(),
+            ));
+        }
     }
 
-    let with_tool_results = stdout_of(&run(
-        config.path(),
-        &[
+    for (layout, records_of) in [
+        (
+            &[][..],
+            conversation_records as fn(&str) -> Vec<SessionRecord<'_>>,
+        ),
+        (&["--flat"][..], title_records),
+    ] {
+        let mut command = vec![
             "agent",
             "search",
             "--lexical",
             "zebracorn",
             "--tool-results",
-        ],
-    ));
-    let records = conversation_records(&with_tool_results);
-    assert!(
-        record_of(&records, SUMMARY_MATCH_SESSION, &with_tool_results)
-            .next
-            .contains(" tool-results=true "),
-        "--tool-results sets tool-results=true in the recipe of a session listed without \
-         hits:\n{with_tool_results}"
-    );
+        ];
+        command.extend_from_slice(layout);
+        let with_tool_results = stdout_of(&run(config.path(), &command));
+        let records = records_of(&with_tool_results);
+        assert!(
+            record_of(&records, SUMMARY_MATCH_SESSION, &with_tool_results)
+                .next
+                .contains(" tool-results=true "),
+            "--tool-results sets tool-results=true in the recipe of a session listed without \
+             hits:\n{with_tool_results}"
+        );
+    }
 }
 
 #[test]
@@ -2389,6 +2471,30 @@ fn top_one_lists_session_matched_in_summary_when_it_ranks_first() {
         "--top 1 lists the first-ranked session alone:\n{output}"
     );
     assert_shows(records[0].record, " hits=0 total=0 matched-in=summary : ");
+
+    let flat = stdout_of(&run(
+        config.path(),
+        &[
+            "agent",
+            "search",
+            "--lexical",
+            "zebracorn",
+            "--top",
+            "1",
+            "--flat",
+        ],
+    ));
+    let titles = title_records(&flat);
+    assert_eq!(
+        titles
+            .iter()
+            .map(|listed| listed.uuid.as_str())
+            .collect::<Vec<_>>(),
+        [SUMMARY_MATCH_SESSION],
+        "--flat --top 1 lists the first-ranked session alone:\n{flat}"
+    );
+    assert_shows(titles[0].record, " matched-in=summary : ");
+    assert_hides(&flat, "\nhit ");
 }
 
 #[test]

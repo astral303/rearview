@@ -236,6 +236,8 @@ pub struct AgentSearchOutput {
     pub query: String,
     pub mode: SearchMode,
     pub hits: Vec<AgentOutputHit>,
+    /// Grouped, every listed session; flat, the sessions listed without
+    /// hits.
     pub groups: Vec<AgentConversationGroup>,
     pub flat: bool,
     pub budget: Option<usize>,
@@ -311,8 +313,12 @@ pub struct LexicalSearchRun {
     /// without, in rank order.
     pub session_order: Vec<String>,
     /// The groups of the sessions listed without hits, in rank order, each
-    /// scored as it ranks. A flat output leaves them out.
+    /// scored as it ranks.
     pub groups_without_hits: Vec<AgentConversationGroup>,
+    /// The hits a hybrid search fuses: a flat output's hits before the
+    /// sessions listed without hits take places among them. `None` for a
+    /// grouped run; a hybrid search's lexical half is flat.
+    pub fusion_hits: Option<Vec<AgentOutputHit>>,
 }
 
 /// A listed session, and its score in the session ranking.
@@ -406,6 +412,10 @@ pub struct FieldMatch {
     /// the context after it.
     pub first_message: HitAddresses,
     pub render_options: AgentHitRenderOptions,
+    /// In a flat output, the session's records print before the hit at this
+    /// index of the output's hits, or after every hit when it equals their
+    /// count. `None` in a grouped output.
+    pub flat_place: Option<usize>,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -607,12 +617,7 @@ pub fn format_agent_output_with_warnings(
         for (index, group) in output.groups.iter().enumerate() {
             let matched = group
                 .field_match
-                .map(|field_match| {
-                    format!(
-                        " {MATCHED_FIELDS_ATOM}={}",
-                        field_match.fields.names().join(",")
-                    )
-                })
+                .map(matched_fields_atom)
                 .unwrap_or_default();
             rendered.push_str(&format!(
                 "conversation rank={} project={} uuid={} ref={} score={:.6}{} hits={} total={}{matched} : {}\n",
@@ -630,31 +635,112 @@ pub fn format_agent_output_with_warnings(
                 push_hit_lines(&mut rendered, hit, context, offset, zone);
             }
             if let Some(field_match) = group.field_match {
-                rendered.push_str(&format!(
-                    "read ref={}:{}{}\n",
-                    crate::agent::protocol::escape_atom(&group.conversation_ref),
-                    field_match.first_message.recipe_range(context),
-                    field_match.render_options.recipe_atoms()
-                ));
+                push_session_without_hits_recipe(&mut rendered, group, field_match, context);
             }
         }
         return bound_agent_output(output, rendered, header, &warning_records);
     }
 
+    let mut without_hits = output
+        .groups
+        .iter()
+        .filter_map(|group| {
+            let field_match = group.field_match?;
+            let place = field_match
+                .flat_place
+                .expect("a flat output places each session listed without hits");
+            Some((place, group, field_match))
+        })
+        .peekable();
     let mut titled_sessions = std::collections::HashSet::new();
-    for hit in hits {
+    for (index, hit) in hits.into_iter().enumerate() {
+        while let Some((_, group, field_match)) =
+            without_hits.next_if(|(place, _, _)| *place <= index)
+        {
+            push_session_without_hits_lines(&mut rendered, group, field_match, context);
+        }
         if titled_sessions.insert(hit.conversation_ref.as_str()) {
-            rendered.push_str(&format!(
-                "title project={} uuid={} ref={} : {}\n",
-                crate::agent::protocol::escape_atom(&hit.project_id),
-                crate::agent::protocol::escape_atom(&hit.conversation_uuid),
-                crate::agent::protocol::escape_atom(&hit.conversation_ref),
-                protocol_snippet(&hit.title, AGENT_SEARCH_TITLE_CHARS)
-            ));
+            push_title_line(
+                &mut rendered,
+                TitledSession {
+                    project_id: &hit.project_id,
+                    conversation_uuid: &hit.conversation_uuid,
+                    conversation_ref: &hit.conversation_ref,
+                    title: &hit.title,
+                },
+                "",
+            );
         }
         push_hit_lines(&mut rendered, hit, context, offset, zone);
     }
+    for (_, group, field_match) in without_hits {
+        push_session_without_hits_lines(&mut rendered, group, field_match, context);
+    }
     bound_agent_output(output, rendered, header, &warning_records)
+}
+
+/// A session a flat output's `title` record names.
+struct TitledSession<'a> {
+    project_id: &'a str,
+    conversation_uuid: &'a str,
+    conversation_ref: &'a str,
+    title: &'a str,
+}
+
+/// The `title` record of `session`, `atoms` before its title.
+fn push_title_line(rendered: &mut String, session: TitledSession<'_>, atoms: &str) {
+    rendered.push_str(&format!(
+        "title project={} uuid={} ref={}{atoms} : {}\n",
+        crate::agent::protocol::escape_atom(session.project_id),
+        crate::agent::protocol::escape_atom(session.conversation_uuid),
+        crate::agent::protocol::escape_atom(session.conversation_ref),
+        protocol_snippet(session.title, AGENT_SEARCH_TITLE_CHARS)
+    ));
+}
+
+/// The `title` record of `group`, a session a flat output lists without
+/// hits, naming its fields containing a term, and its recipe.
+fn push_session_without_hits_lines(
+    rendered: &mut String,
+    group: &AgentConversationGroup,
+    field_match: FieldMatch,
+    context: HitContext,
+) {
+    push_title_line(
+        rendered,
+        TitledSession {
+            project_id: &group.project_id,
+            conversation_uuid: &group.conversation_uuid,
+            conversation_ref: &group.conversation_ref,
+            title: &group.title,
+        },
+        &matched_fields_atom(field_match),
+    );
+    push_session_without_hits_recipe(rendered, group, field_match, context);
+}
+
+/// ` matched-in=` naming the fields of `field_match` containing a term.
+fn matched_fields_atom(field_match: FieldMatch) -> String {
+    format!(
+        " {MATCHED_FIELDS_ATOM}={}",
+        field_match.fields.names().join(",")
+    )
+}
+
+/// The `read` recipe of `group`, a session listed without hits, reading
+/// its first messages and the context after them.
+fn push_session_without_hits_recipe(
+    rendered: &mut String,
+    group: &AgentConversationGroup,
+    field_match: FieldMatch,
+    context: HitContext,
+) {
+    rendered.push_str(&format!(
+        "read ref={}:{}{}\n",
+        crate::agent::protocol::escape_atom(&group.conversation_ref),
+        field_match.first_message.recipe_range(context),
+        field_match.render_options.recipe_atoms()
+    ));
 }
 
 /// `rendered`, then `warning_records`, whole. When the budget left beside
@@ -1160,7 +1246,11 @@ pub fn run_global_lexical_search_reporting(
         reads.add_retrieval_time(retrieval_time);
     }
     sort_output_hits(&mut hits);
-    let (hits, groups) = finalize_global_hits(
+    let FinalHits {
+        hits,
+        groups,
+        flat_best_hits: fusion_hits,
+    } = finalize_global_hits(
         hits,
         groups_without_hits.clone(),
         request,
@@ -1193,6 +1283,7 @@ pub fn run_global_lexical_search_reporting(
             .map(|session| session.conversation_ref)
             .collect(),
         groups_without_hits,
+        fusion_hits,
     })
 }
 
@@ -1223,6 +1314,7 @@ fn group_without_hits(
             fields: ranked.matched_fields,
             first_message: places.first_message_addresses()?,
             render_options: AgentHitRenderOptions::default(),
+            flat_place: None,
         }),
     })
 }
@@ -1299,7 +1391,7 @@ pub fn run_global_semantic_search(
     sort_output_hits(&mut hits);
     deduplicate_hits_by_identity(&mut hits);
     apply_semantic_conversation_order(&mut hits, &semantic_order);
-    let (hits, groups) = finalize_global_hits(
+    let FinalHits { hits, groups, .. } = finalize_global_hits(
         hits,
         Vec::new(),
         request,
@@ -1369,7 +1461,7 @@ pub fn run_global_hybrid_search(
             ..group.clone()
         })
         .collect();
-    let (hits, groups) = finalize_global_hits(
+    let FinalHits { hits, groups, .. } = finalize_global_hits(
         hits,
         groups_without_fused_hits,
         request,
@@ -1665,18 +1757,36 @@ enum GroupOrder<'a> {
     Ranking(&'a [RankedConversation]),
 }
 
-/// The hits of `hits` a request prints, and grouped, the groups of `hits`
-/// and `groups_without_hits` in `order`. A flat output leaves out
-/// `groups_without_hits`.
+/// The hits and groups a request prints.
+struct FinalHits {
+    hits: Vec<AgentOutputHit>,
+    /// Grouped, every listed session; flat, the sessions listed without
+    /// hits.
+    groups: Vec<AgentConversationGroup>,
+    /// A flat output's hits before the sessions listed without hits took
+    /// places among them; `None` grouped.
+    flat_best_hits: Option<Vec<AgentOutputHit>>,
+}
+
+/// The hits of `hits` a request prints, and the groups it prints: grouped,
+/// the groups of `hits` and `groups_without_hits` in `order`; flat, those of
+/// `groups_without_hits` [`list_flat`] places.
 fn finalize_global_hits(
     hits: Vec<AgentOutputHit>,
     groups_without_hits: Vec<AgentConversationGroup>,
     request: &AgentSearchRequest,
     order: GroupOrder<'_>,
     hit_order: HitOrder,
-) -> (Vec<AgentOutputHit>, Vec<AgentConversationGroup>) {
+) -> FinalHits {
     if request.flat {
-        return (best_hits(hits, request.top), Vec::new());
+        let ranks = session_ranks(&hits, &groups_without_hits, order);
+        let best = best_hits(hits, request.top, &ranks);
+        let (hits, groups) = list_flat(best.clone(), groups_without_hits, &ranks, request.top);
+        return FinalHits {
+            hits,
+            groups,
+            flat_best_hits: Some(best),
+        };
     }
 
     let groups = build_conversation_groups(
@@ -1691,16 +1801,120 @@ fn finalize_global_hits(
         order,
     );
     let output_hits = flatten_groups(&groups, request.top);
-    (output_hits, groups)
+    FinalHits {
+        hits: output_hits,
+        groups,
+        flat_best_hits: None,
+    }
 }
 
-/// The `top` best of `hits`, a duplicate merged into the hit it repeats: a
-/// flat output's hits.
-fn best_hits(mut hits: Vec<AgentOutputHit>, top: usize) -> Vec<AgentOutputHit> {
-    sort_output_hits(&mut hits);
+/// The rank of each session of `hits` and `groups_without_hits` in `order`,
+/// by conversation reference, 0 first.
+fn session_ranks(
+    hits: &[AgentOutputHit],
+    groups_without_hits: &[AgentConversationGroup],
+    order: GroupOrder<'_>,
+) -> HashMap<String, usize> {
+    let refs = match order {
+        GroupOrder::Ranking(ranked) => ranked
+            .iter()
+            .map(|session| session.conversation_ref.clone())
+            .collect::<Vec<_>>(),
+        GroupOrder::FirstHitScore => build_conversation_groups(
+            hits.to_vec(),
+            groups_without_hits.to_vec(),
+            GroupLimits {
+                top: usize::MAX,
+                hits_per_conversation: 1,
+                all_hits: false,
+                hit_order: HitOrder::Score,
+            },
+            order,
+        )
+        .into_iter()
+        .map(|group| group.conversation_ref)
+        .collect(),
+    };
+    refs.into_iter()
+        .enumerate()
+        .map(|(rank, reference)| (reference, rank))
+        .collect()
+}
+
+/// The `top` best of `hits`, a duplicate merged into the hit it repeats, two
+/// sessions' tied hits in the order of their `ranks`: a flat output's hits.
+fn best_hits(
+    mut hits: Vec<AgentOutputHit>,
+    top: usize,
+    ranks: &HashMap<String, usize>,
+) -> Vec<AgentOutputHit> {
+    sort_output_hits_breaking_session_ties(&mut hits, |a, b| {
+        ranks[&a.conversation_ref].cmp(&ranks[&b.conversation_ref])
+    });
     deduplicate_hits_by_identity(&mut hits);
     hits.truncate(top);
     hits
+}
+
+/// A flat output's hits and sessions listed without hits, `top` of them
+/// together, from `hits`, best first, and `groups_without_hits`, the
+/// sessions in the order of their `ranks`. A session listed without hits
+/// takes the place before the first hit of a session ranked below it, or
+/// the last place when none has a hit, and counts as one of the `top`
+/// places.
+fn list_flat(
+    mut hits: Vec<AgentOutputHit>,
+    mut groups_without_hits: Vec<AgentConversationGroup>,
+    ranks: &HashMap<String, usize>,
+    top: usize,
+) -> (Vec<AgentOutputHit>, Vec<AgentConversationGroup>) {
+    groups_without_hits.sort_by_key(|group| ranks[&group.conversation_ref]);
+    let hit_ranks = hits
+        .iter()
+        .map(|hit| ranks[&hit.conversation_ref])
+        .collect::<Vec<_>>();
+    let hit_count = hits.len();
+    // Places don't decrease in rank order; the loop below lists each session
+    // when `kept_hits` reaches its place.
+    let mut placed = groups_without_hits
+        .into_iter()
+        .map(|group| {
+            let rank = ranks[&group.conversation_ref];
+            let place = hit_ranks
+                .iter()
+                .position(|&hit_rank| hit_rank > rank)
+                .unwrap_or(hit_count);
+            (place, group)
+        })
+        .peekable();
+    let mut listed = Vec::new();
+    let mut kept_hits = 0;
+    while listed.len() + kept_hits < top {
+        if let Some((place, mut group)) = placed.next_if(|(place, _)| *place == kept_hits) {
+            if let Some(field_match) = &mut group.field_match {
+                field_match.flat_place = Some(place);
+            }
+            listed.push(group);
+        } else if kept_hits < hit_count {
+            kept_hits += 1;
+        } else {
+            break;
+        }
+    }
+    hits.truncate(kept_hits);
+    debug_assert!(
+        listed
+            .iter()
+            .map(|group| group
+                .field_match
+                .and_then(|field_match| field_match.flat_place))
+            .try_fold(0, |previous, place| place
+                .filter(|&place| previous <= place && place <= kept_hits))
+            .is_some(),
+        "every session listed without hits has a place, the places don't decrease, \
+         and none is past the hits"
+    );
+    (hits, listed)
 }
 
 fn deduplicate_hits_by_identity(hits: &mut Vec<AgentOutputHit>) {
@@ -4650,6 +4864,7 @@ pub(crate) mod tests {
                     thread_length: 3,
                 },
                 render_options: AgentHitRenderOptions::default(),
+                flat_place: None,
             }),
         }
     }
@@ -4748,6 +4963,310 @@ pub(crate) mod tests {
         }
     }
 
+    fn flat_output(
+        hits: Vec<AgentOutputHit>,
+        groups: Vec<AgentConversationGroup>,
+    ) -> AgentSearchOutput {
+        AgentSearchOutput {
+            protocol: AgentProtocolKind::Search,
+            target: None,
+            query: "needle".to_string(),
+            mode: SearchMode::Lexical,
+            hits,
+            groups,
+            flat: true,
+            budget: None,
+            coverage: None,
+        }
+    }
+
+    fn in_title() -> MatchedFields {
+        MatchedFields {
+            title: true,
+            ..MatchedFields::default()
+        }
+    }
+
+    /// The ranks of the sessions `references` names, in that order.
+    fn ranks_in_order(references: &[&str]) -> HashMap<String, usize> {
+        let ranking = references
+            .iter()
+            .map(|reference| RankedConversation {
+                conversation_ref: reference.to_string(),
+                score: 1.0,
+            })
+            .collect::<Vec<_>>();
+        session_ranks(&[], &[], GroupOrder::Ranking(&ranking))
+    }
+
+    /// Flat output of sessions ranked ch_a, ch_b, ch_c, ch_d, at most `top`
+    /// entries: ch_a and ch_c have hits, ch_c's first hit the best; ch_b and
+    /// ch_d are listed without hits.
+    fn flat_output_ranked_a_to_d(top: usize) -> AgentSearchOutput {
+        let (hits, groups) = list_flat(
+            vec![
+                dialogue_hit_at("ch_c", 1),
+                dialogue_hit_at("ch_a", 2),
+                dialogue_hit_at("ch_c", 3),
+            ],
+            vec![
+                group_without_hits_in("ch_b", in_title()),
+                group_without_hits_in("ch_d", in_title()),
+            ],
+            &ranks_in_order(&["ch_a", "ch_b", "ch_c", "ch_d"]),
+            top,
+        );
+        flat_output(hits, groups)
+    }
+
+    #[test]
+    fn flat_output_lists_two_sessions_without_hits_before_same_hit() {
+        let (hits, groups) = list_flat(
+            vec![dialogue_hit_at("ch_c", 1)],
+            vec![
+                group_without_hits_in("ch_a", in_title()),
+                group_without_hits_in("ch_b", in_title()),
+            ],
+            &ranks_in_order(&["ch_a", "ch_b", "ch_c"]),
+            10,
+        );
+        let rendered = format_agent_output(&flat_output(hits, groups));
+
+        assert_eq!(
+            per_hit_records(&rendered),
+            [
+                "title ch_a",
+                "read",
+                "title ch_b",
+                "read",
+                "title ch_c",
+                "hit",
+                "read"
+            ],
+            "a and b precede c's hit in rank order: {rendered}"
+        );
+    }
+
+    #[test]
+    fn flat_lexical_search_orders_sessions_with_tied_hits_by_rank() {
+        let (conversations, keys) = numbered_sessions(2);
+        let refs = crate::agent::refs::resolved_conversations_for_keys(&keys)
+            .iter()
+            .map(|resolved| resolved.reference.canonical())
+            .collect::<Vec<_>>();
+        // The session whose reference sorts last ranks first.
+        let order = if refs[0] > refs[1] { [0, 1] } else { [1, 0] };
+        let ranked = ranked_with_titles_matched(&order, &[]);
+        let titles_at_top = |top| {
+            let request = global_request("needle", SearchMode::Lexical, top, true);
+            let run =
+                run_with_sessions_without_needle(&request, &conversations, &keys, &ranked, &[]);
+            per_hit_records(&format_agent_output(&run.output))
+                .into_iter()
+                .filter(|record| record.starts_with("title "))
+                .collect::<Vec<_>>()
+        };
+        let title = |index: usize| format!("title {}", refs[index]);
+
+        assert_eq!(
+            titles_at_top(10),
+            [title(order[0]), title(order[1])],
+            "the tied hits print in the sessions' rank order"
+        );
+        assert_eq!(
+            titles_at_top(1),
+            [title(order[0])],
+            "--top 1 prints the first-ranked session"
+        );
+    }
+
+    #[test]
+    fn flat_output_lists_session_without_hits_before_first_session_ranked_below_it() {
+        let rendered = format_agent_output(&flat_output_ranked_a_to_d(10));
+
+        assert_eq!(
+            rendered.strip_prefix(&format!(
+                "protocol agent-search mode=lexical cut=none chars=none policy=per-hit hits=3{}\n",
+                tz_now()
+            )),
+            Some(concat!(
+                "query text=needle hits=3\n",
+                "title project=pr_test uuid=12345678-1234-4234-9234-123456789abc ref=ch_b matched-in=title : title\n",
+                "read ref=ch_b:m1..m2 tools=false tool-results=false thinking=false subagents=false\n",
+                "title project=pr_test uuid=12345678-1234-4234-9234-123456789abc ref=ch_c : title of ch_c\n",
+                "hit project=pr_test uuid=12345678-1234-4234-9234-123456789abc ref=ch_c anchors=ma_0000000000000000 source=lexical score=9.000000 hit=m1 | hit 1\n",
+                "read ref=ch_c:m1 hit=m1 tools=false tool-results=false thinking=false subagents=false\n",
+                "title project=pr_test uuid=12345678-1234-4234-9234-123456789abc ref=ch_a : title of ch_a\n",
+                "hit project=pr_test uuid=12345678-1234-4234-9234-123456789abc ref=ch_a anchors=ma_0000000000000000 source=lexical score=8.000000 hit=m2 | hit 2\n",
+                "read ref=ch_a:m1..m2 hit=m2 tools=false tool-results=false thinking=false subagents=false\n",
+                "hit project=pr_test uuid=12345678-1234-4234-9234-123456789abc ref=ch_c anchors=ma_0000000000000000 source=lexical score=7.000000 hit=m3 | hit 3\n",
+                "read ref=ch_c:m2..m3 hit=m3 tools=false tool-results=false thinking=false subagents=false\n",
+                "title project=pr_test uuid=12345678-1234-4234-9234-123456789abc ref=ch_d matched-in=title : title\n",
+                "read ref=ch_d:m1..m2 tools=false tool-results=false thinking=false subagents=false\n",
+            )),
+            "b precedes c, the first session ranked below it, and d, ranked last, follows every hit"
+        );
+    }
+
+    #[test]
+    fn flat_session_without_hits_counts_toward_top() {
+        let rendered = format_agent_output(&flat_output_ranked_a_to_d(2));
+
+        assert_eq!(
+            per_hit_records(&rendered),
+            ["title ch_b", "read", "title ch_c", "hit", "read"],
+            "session b takes the first of the two places: {rendered}"
+        );
+    }
+
+    #[test]
+    fn flat_lexical_search_lists_first_ranked_session_without_hits_alone_at_top_one() {
+        let (conversations, keys) = numbered_sessions(3);
+        let ranked = ranked_with_titles_matched(&[0, 1, 2], &[0]);
+        let rendered_at_top = |top| {
+            let request = global_request("needle", SearchMode::Lexical, top, true);
+            let run =
+                run_with_sessions_without_needle(&request, &conversations, &keys, &ranked, &[0]);
+            format_agent_output(&run.output)
+        };
+
+        let first = rendered_at_top(1);
+        let session = crate::agent::refs::resolved_conversations_for_keys(&keys)[0]
+            .reference
+            .canonical();
+        assert_eq!(
+            per_hit_records(&first),
+            [format!("title {session}"), "read".to_string()],
+            "--top 1 lists the first-ranked session alone: {first}"
+        );
+        assert!(
+            first.contains(&format!(
+                " ref={session} matched-in=title : needle title\nread ref={session}:m1 "
+            )),
+            "the record names the title as the field containing a term: {first}"
+        );
+        assert_eq!(
+            per_hit_records(&rendered_at_top(2))[..2],
+            [format!("title {session}"), "read".to_string()],
+            "the session listed without hits precedes the hit of the session ranked below it"
+        );
+    }
+
+    #[test]
+    fn flat_hybrid_search_lists_session_without_hits_at_its_fused_rank() {
+        let (conversations, keys) = numbered_sessions(2);
+        let request = global_request("needle", SearchMode::Hybrid, 3, true);
+        let lexical = run_with_sessions_without_needle(
+            &hybrid_lexical_request(&request),
+            &conversations,
+            &keys,
+            &ranked_with_titles_matched(&[0, 1], &[0]),
+            &[0],
+        );
+        let without_hits = lexical.groups_without_hits[0].conversation_ref.clone();
+        let fusion_hits = lexical.fusion_hits.expect("the lexical half is flat");
+        let with_hits = fusion_hits[0].conversation_ref.clone();
+
+        let output = run_global_hybrid_search(
+            &request,
+            fusion_hits,
+            lexical.output.coverage,
+            &lexical.session_order,
+            &lexical.groups_without_hits,
+            &ranked_hits(Vec::new()),
+            &[],
+        );
+        let rendered = format_agent_output(&output);
+
+        assert_eq!(
+            per_hit_records(&rendered),
+            [
+                format!("title {without_hits}"),
+                "read".to_string(),
+                format!("title {with_hits}"),
+                "hit".to_string(),
+                "read".to_string()
+            ],
+            "the session listed without hits shares the first lexical rank and precedes the \
+             session with hits there: {rendered}"
+        );
+    }
+
+    #[test]
+    fn hybrid_fuses_lexical_hit_that_session_listed_without_hits_pushed_out_of_flat_output() {
+        let request = global_request("needle", SearchMode::Hybrid, 3, false);
+        let depth = modality_candidate_depth(&request);
+        // Session 0, listed without hits, ranks first; sessions 1..=depth have
+        // one hit each, more hits than the lexical half's flat output keeps
+        // beside session 0.
+        let (conversations, keys) = numbered_sessions(depth + 1);
+        let lexical = run_with_sessions_without_needle(
+            &hybrid_lexical_request(&request),
+            &conversations,
+            &keys,
+            &ranked_with_titles_matched(&(0..=depth).collect::<Vec<_>>(), &[0]),
+            &[0],
+        );
+        let last = crate::agent::refs::resolved_conversations_for_keys(&keys)[depth]
+            .reference
+            .canonical();
+        assert!(
+            !lexical
+                .output
+                .hits
+                .iter()
+                .any(|hit| hit.conversation_ref == last),
+            "the lexical half's output leaves out the last session's hit"
+        );
+
+        let output = run_global_hybrid_search(
+            &request,
+            lexical.fusion_hits.expect("the lexical half is flat"),
+            lexical.output.coverage,
+            &lexical.session_order,
+            &lexical.groups_without_hits,
+            &ranked_hits(vec![semantic_hit(
+                depth,
+                MessageRange::single(1),
+                "needle evidence",
+                0.9,
+            )]),
+            &inputs_of(&conversations, &keys),
+        );
+
+        let fused = output
+            .groups
+            .iter()
+            .find(|group| group.conversation_ref == last)
+            .unwrap_or_else(|| panic!("the last session is listed: {output:?}"));
+        assert_eq!(
+            fused.score,
+            rrf_score(Some(depth), Some(1)),
+            "the last session's lexical hit is fused with its semantic hit"
+        );
+    }
+
+    #[test]
+    fn budget_keeps_flat_session_without_hits_with_its_recipe() {
+        let output = flat_output_ranked_a_to_d(10);
+        let full = format_agent_output(&output).chars().count();
+
+        for budget in (100..full + 100).step_by(5) {
+            let rendered = format_agent_output(&AgentSearchOutput {
+                budget: Some(budget),
+                ..output.clone()
+            });
+            for session in ["ch_b", "ch_d"] {
+                assert_eq!(
+                    rendered.contains(&format!("ref={session} matched-in=")),
+                    rendered.contains(&format!("read ref={session}:")),
+                    "session {session} prints with its recipe or not at all, budget {budget}: \
+                     {rendered}"
+                );
+            }
+        }
+    }
+
     #[test]
     fn session_without_hits_inside_window_isnt_listed() {
         let (conversations, keys) = numbered_sessions(3);
@@ -4812,7 +5331,7 @@ pub(crate) mod tests {
         );
         run_global_hybrid_search(
             &request,
-            lexical.output.hits,
+            lexical.fusion_hits.expect("the lexical half is flat"),
             lexical.output.coverage,
             &lexical.session_order,
             &lexical.groups_without_hits,
@@ -4884,7 +5403,7 @@ pub(crate) mod tests {
 
         let output = run_global_hybrid_search(
             &request,
-            lexical.output.hits,
+            lexical.fusion_hits.expect("the lexical half is flat"),
             lexical.output.coverage,
             &lexical.session_order,
             &lexical.groups_without_hits,
@@ -5303,7 +5822,7 @@ pub(crate) mod tests {
                 )
             })
             .collect();
-        let (hits, groups) = finalize_global_hits(
+        let FinalHits { hits, groups, .. } = finalize_global_hits(
             candidate_hits,
             Vec::new(),
             &request,
