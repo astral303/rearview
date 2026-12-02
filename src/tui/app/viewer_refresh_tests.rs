@@ -1208,8 +1208,12 @@ fn copy_out_of_date_again_on_next_frame_requests_another_refresh() {
     write_messages(&path, &numbered(0..3));
     let mut app = viewer_on(&home);
     write_messages(&path, &numbered(0..5));
-    request_refresh(&mut app);
+    app.handle_key(KeyCode::Char('r'), KeyModifiers::CONTROL, VIEWPORT);
+    let outcome = run_session_refresh(&mut app);
+    // Write after the refresh stores its copy, before `finish_refresh` starts
+    // the viewer's read of that copy.
     write_messages(&path, &numbered(0..7));
+    app.finish_refresh(outcome);
 
     assert!(test_waits::finish_pending_view_reload(&mut app, VIEWPORT));
 

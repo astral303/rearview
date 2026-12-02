@@ -363,12 +363,19 @@ impl CachedEveryRecordSession {
 }
 
 /// Grow the open session's transcript, refresh it through `Ctrl+R` as the
-/// worker runs a session refresh, and grow it again: the viewer then holds a
-/// finished refresh to reload, over a copy out of date again.
+/// worker runs a session refresh, and grow it again before `finish_refresh`
+/// starts the viewer's read: the viewer then holds a finished refresh to
+/// reload, over a copy out of date again.
 fn finish_a_refresh_of_the_open_session(app: &mut App, transcript: &Path) {
     grow(transcript);
-    refresh_the_open_session(app);
+    press_ctrl(app, KeyCode::Char('r'));
+    let outcome = super::refresh_tests::run_session_refresh(app);
     grow(transcript);
+    app.finish_refresh(outcome);
+    assert!(
+        app.pending_view_reload.is_some(),
+        "the session refresh gives the viewer a reload"
+    );
 }
 
 /// Refresh the open session through `Ctrl+R`, as the worker runs a session
