@@ -252,8 +252,8 @@ struct PendingOpen {
     source: crate::history::Source,
     /// When the open was asked for: the status's seconds count from then.
     since: Moment,
-    /// The list's query the viewer opens with as its search.
-    carried_query: Option<String>,
+    /// `None` opens the viewer at its top without a search.
+    carried: Option<view_state::CarriedQuery>,
     stage: OpenStage,
 }
 
@@ -1087,7 +1087,7 @@ impl App {
             path: row.path.clone(),
             source: row.source,
             since: self.clock().now(),
-            carried_query: self.carried_query(),
+            carried: self.carried_query(),
             stage: OpenStage::Requested,
         });
         true
@@ -1095,9 +1095,11 @@ impl App {
 
     /// The query an open carries into the viewer: the query the results on
     /// screen answer. A session-ID lookup or an empty query carries none.
-    fn carried_query(&self) -> Option<String> {
+    fn carried_query(&self) -> Option<view_state::CarriedQuery> {
         let query = self.shown_results_query().trim();
-        (self.session_id_query.is_none() && !query.is_empty()).then(|| query.to_owned())
+        (self.session_id_query.is_none() && !query.is_empty()).then(|| view_state::CarriedQuery {
+            query: query.to_owned(),
+        })
     }
 
     /// The action that selects the selected session and exits. While the
@@ -1180,10 +1182,8 @@ impl App {
                     self.set_status("Session not found".to_owned());
                     return true;
                 };
-                let row = view_state::OpenedRow::of(
-                    &self.conversations[index],
-                    pending.carried_query.clone(),
-                );
+                let row =
+                    view_state::OpenedRow::of(&self.conversations[index], pending.carried.clone());
                 OpenStage::Reading(view_state::ViewerRead::of_row(
                     row,
                     self.interactive_cache(),

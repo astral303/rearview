@@ -430,14 +430,19 @@ pub(super) struct OpenedRow {
     cache_address: Option<SessionAddress>,
     external_title: Option<SessionTitle>,
     header: HeaderRow,
-    /// The list's query the viewer opens with as its search; `None` opens
-    /// it at its top without a search.
-    carried_query: Option<String>,
+    /// `None` opens the viewer at its top without a search.
+    carried: Option<CarriedQuery>,
+}
+
+/// The list's query an open carries into the viewer as its search.
+#[derive(Clone, Debug)]
+pub(super) struct CarriedQuery {
+    pub(super) query: String,
 }
 
 impl OpenedRow {
-    /// `row`, opened with `carried_query` as its search.
-    pub(super) fn of(row: &Conversation, carried_query: Option<String>) -> Self {
+    /// `row`, opened with `carried` as its search.
+    pub(super) fn of(row: &Conversation, carried: Option<CarriedQuery>) -> Self {
         Self {
             path: row.path.clone(),
             source: row.source,
@@ -446,7 +451,7 @@ impl OpenedRow {
             cache_address: row.cache_address.clone(),
             external_title: row.external_title.clone(),
             header: HeaderRow::of(row),
-            carried_query,
+            carried,
         }
     }
 
@@ -563,9 +568,13 @@ impl ViewerRead<RowRead> {
     ) -> Self {
         Self::start(move || {
             let read = row.read(&cache);
-            let carried = row.carried_query.take().and_then(|query| {
+            let carried = row.carried.take().and_then(|carried| {
                 let viewed = read.as_ref()?.copy()?;
-                Some(OpeningSearch::find(&viewed.conversation, query, options))
+                Some(OpeningSearch::find(
+                    &viewed.conversation,
+                    carried.query,
+                    options,
+                ))
             });
             (row, read, carried)
         })
@@ -875,7 +884,7 @@ impl App {
             cache_address,
             external_title,
             header,
-            carried_query: _,
+            carried: _,
         } = row;
         let copy = match read {
             Some(read) => self.take_viewer_read(&path, read, ReadCause::UserAction),
