@@ -566,6 +566,7 @@
 - A message whose first block has no rows, such as a result that is a lone
   code fence, no longer has a blank row above it at the top of a session or
   after a day label, in the viewer and in `--render`.
+- `cargo install` now needs Rust 1.100 or newer.
 
 ### Internal: development
 
