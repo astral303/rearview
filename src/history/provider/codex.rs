@@ -477,7 +477,7 @@ impl SessionStorage for CodexStorage {
     fn cache(&self) -> SessionCache {
         SessionCache {
             directory: "codex",
-            schema_version: 34,
+            schema_version: 35,
         }
     }
 
@@ -1329,6 +1329,19 @@ pub(super) mod tests {
                         "response_item",
                         json!({"type": "custom_tool_call_output", "id": "ctco_image", "call_id": "call_image", "output": [{"type": "input_text", "text": "IMAGE_RESULT_SENTINEL: Script completed"}, {"type": "input_image", "image_url": "data:image/png;base64,iVBORw0KGgo=", "detail": "high"}]}),
                     ),
+                    // A script passes a command's result to `text()`. Codex
+                    // stores the result as JSON. The output's second line
+                    // starts with a word found nowhere else in the session.
+                    line(
+                        50,
+                        "response_item",
+                        json!({"type": "custom_tool_call", "id": "ctc_json_result", "status": "completed", "call_id": "call_json_result", "name": "exec", "input": "const r = await tools.exec_command({cmd:\"cat FINDINGS.md\"});\ntext(r);"}),
+                    ),
+                    line(
+                        51,
+                        "response_item",
+                        json!({"type": "custom_tool_call_output", "id": "ctco_json_result", "call_id": "call_json_result", "output": [{"type": "input_text", "text": "Script completed\nWall time 0.3 seconds\nOutput:\n"}, {"type": "input_text", "text": "{\"chunk_id\":\"aa7720\",\"wall_time_seconds\":0.148416,\"exit_code\":0,\"original_token_count\":9,\"output\":\"Recorded findings\\r\\nlead | JSON_RESULT_SENTINEL\\r\\n\"}"}]}),
+                    ),
                 ],
             );
             const PATCH_RUN: &str = "Edited 2 files, messaged 1 agent, received 1 message, waited 1 time, asked the user 1 time, updated the task list 1 time";
@@ -1440,6 +1453,11 @@ pub(super) mod tests {
                     .in_summary_row(SCRIPT_RUN),
                     Marker::shown("text beside an image in a result", "IMAGE_RESULT_SENTINEL"),
                     Marker::shown("image in a result", "[Image: image/png]"),
+                    Marker::shown(
+                        "command result a script passed to `text()`",
+                        "JSON_RESULT_SENTINEL",
+                    )
+                    .in_summary_row("Read 1 file, ran 1 shell command"),
                 ],
             )
             .with_hidden(&[

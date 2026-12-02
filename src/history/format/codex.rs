@@ -12,6 +12,7 @@
 //! the earlier rollout it continues. The reader reads the earlier rollouts
 //! first.
 
+mod script_output;
 mod tools;
 
 use super::dropped::DroppedRecords;
@@ -2197,17 +2198,24 @@ fn tool_result(
 
 /// A tool result's output: one string, or its content items one per line,
 /// each `input_text` item's text and each `input_image` item's
-/// [`image_placeholder`]. `tool_result_text` would skip both.
+/// [`image_placeholder`]. `tool_result_text` would skip both. A script's
+/// output reads as [`script_output::ScriptOutput::text`] writes it.
 fn output_text(payload: &Map<String, Value>) -> String {
     match payload.get("output") {
         Some(Value::String(text)) => text.clone(),
-        output => output
-            .and_then(Value::as_array)
-            .into_iter()
-            .flatten()
-            .filter_map(output_item_text)
-            .collect::<Vec<_>>()
-            .join("\n"),
+        output => {
+            let items = output
+                .and_then(Value::as_array)
+                .map_or(&[][..], Vec::as_slice);
+            match script_output::ScriptOutput::parse(items) {
+                Some(script) => script.text(),
+                None => items
+                    .iter()
+                    .filter_map(output_item_text)
+                    .collect::<Vec<_>>()
+                    .join("\n"),
+            }
+        }
     }
 }
 

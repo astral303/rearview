@@ -35,6 +35,8 @@
 //! - The `read ref=` recipe of each hit an exact `agent within` search for a
 //!   marker prints reads the messages of its `hit=`, and the `-B` and `-A`
 //!   messages of its thread before and after it, up to the thread's ends.
+//! - A Codex command result a script passed to `text()` prints each line of
+//!   its output on a line of its own.
 
 use crate::agent::address::{HitContext, MessageAddresses};
 use crate::agent::protocol::{
@@ -56,6 +58,7 @@ use crate::agent::test_support::{
     outline_records, read_records, segment_records, written_at,
 };
 use crate::agent::transcript::AgentTranscript;
+use crate::history::Source;
 use crate::history::provider::contract_tests::{AgentSession, every_record_sessions};
 use crate::search::mode::SearchMode;
 use crate::time_filter::TimeFilter;
@@ -1462,4 +1465,19 @@ fn every_agents_result_names_its_tool_only_when_read_hides_call() {
         .collect();
 
     assert!(misnamed.is_empty(), "{}", misnamed.join("\n"));
+}
+
+#[test]
+fn codex_command_result_stored_as_json_prints_each_output_line_on_its_own_line() {
+    let session = every_record_sessions()
+        .into_iter()
+        .find(|session| session.row.source == Source::Codex)
+        .expect("Codex has an every-record session");
+
+    let output = read(&session, TOOL_RESULTS_ALONE);
+
+    assert!(
+        output.contains("\n| Recorded findings\n| lead | JSON_RESULT_SENTINEL\n"),
+        "the read prints each line of the command's output on a line of its own:\n{output}"
+    );
 }

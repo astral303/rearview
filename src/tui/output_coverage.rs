@@ -4,6 +4,9 @@
 //! output shows, on a call whose run shows another summary-mode row than its
 //! fixture names, and on a call an output shows as raw JSON. Each agent's
 //! session and markers are in its provider's `ProviderFixture`.
+//!
+//! The viewer's search stops at the matching line of a Codex command result
+//! a script passed to `text()`.
 
 use super::export::{ExportFormat, ExportOptions, export_content, format_entry_for_clipboard};
 use super::viewer::{
@@ -16,7 +19,7 @@ use crate::history::environment::test_support::{
     cache_session, current_copy, environment_reading, test_cache_base,
 };
 use crate::history::provider::contract_tests::{AgentSession, every_record_sessions};
-use crate::history::{Conversation, DisplayEntries, InteractiveCache};
+use crate::history::{Conversation, DisplayEntries, InteractiveCache, Source};
 use std::collections::BTreeSet;
 
 const WITH_TOOLS_AND_THINKING: ExportOptions = ExportOptions {
@@ -432,6 +435,39 @@ fn each_agents_list_line_is_viewers_first_stop_and_counts_sum_to_its_stops() {
          counts sum to the viewer's stops, and the row waits for a line when the viewer has \
          a stop:\n{}",
         gaps.join("\n")
+    );
+}
+
+#[test]
+fn viewer_search_stops_at_line_of_codex_command_result_stored_as_json() {
+    use crate::search::lexical::stops::StopQuery;
+    let session = every_record_sessions()
+        .into_iter()
+        .find(|session| session.row.source == Source::Codex)
+        .expect("Codex has an every-record session");
+    let row = cache_every_record_session(&session);
+    let conversation = current_copy(parse_conversation_file_interactively(
+        &InteractiveCache::at(test_cache_base()),
+        address_of(&row),
+        &row.publication,
+    ))
+    .conversation;
+    let viewer = super::viewer::StopTexts::of(&conversation);
+
+    let stops = StopQuery::parse("lead")
+        .finder()
+        .session_stops(viewer.origins_and_texts(), &|| true)
+        .expect("a search that keeps going ends");
+
+    let stopped_lines: Vec<&str> = stops
+        .stops
+        .iter()
+        .map(|stop| &viewer.texts()[stop.text].text[stop.line.clone()])
+        .collect();
+    assert_eq!(
+        stopped_lines,
+        ["lead | JSON_RESULT_SENTINEL"],
+        "the viewer's search stops at the output line containing `lead`"
     );
 }
 
