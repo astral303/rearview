@@ -326,6 +326,25 @@ pub fn tool_call_body(tool: Tool, input: &Value) -> Option<ToolCallBody<'_>> {
     text.map(ToolCallBody::Text)
 }
 
+/// The text a call carried, without the tool's label: every line of a shell
+/// call's commands, a body that stands apart from the header as the viewer
+/// shows it, or else the header's value. Line breaks that end a command are
+/// left out, so a pasted command doesn't run at once.
+pub fn carried_text(name: &str, tool: Tool, input: &Value) -> String {
+    let header = tool_call_header(name, tool, input);
+    if header.value_is_command {
+        return header
+            .commands()
+            .map(|command| command.trim_end_matches(['\r', '\n']))
+            .collect::<Vec<_>>()
+            .join("\n");
+    }
+    match tool_call_body(tool, input).and_then(ToolCallBody::shown) {
+        Some(body) => body.text,
+        None => header.value,
+    }
+}
+
 fn string_field<'a>(input: &'a Value, key: &str) -> Option<&'a str> {
     input.get(key).and_then(Value::as_str)
 }
@@ -1710,6 +1729,115 @@ mod tests {
             assert_eq!(result.header(), "exec:", "{input} shows as its input");
             assert!(result.later_commands.is_empty());
         }
+    }
+
+    fn carried(name: &str, tool: Tool, input: Value) -> String {
+        carried_text(name, tool, &input)
+    }
+
+    #[test]
+    fn shell_call_carries_every_line_of_its_commands_without_label() {
+        assert_eq!(
+            carried(
+                "Bash",
+                Tool::Shell,
+                json!({"command": "python -m pytest -q"})
+            ),
+            "python -m pytest -q"
+        );
+        assert_eq!(
+            carried(
+                "Bash",
+                Tool::Shell,
+                json!({"command": "cd src\ncargo test"})
+            ),
+            "cd src\ncargo test"
+        );
+        assert_eq!(
+            carried("exec", Tool::Shell, several_commands()),
+            "git status --short\ncd src\ncargo test\nrg -n TODO src",
+            "each command on its own lines, in order"
+        );
+        assert_eq!(
+            carried("bash", Tool::UserShell, json!({"command": "ls -la"})),
+            "ls -la",
+            "a command the user ran carries it without `ran `"
+        );
+        let long_line = "echo ".repeat(40);
+        assert_eq!(
+            carried(
+                "Bash",
+                Tool::Shell,
+                json!({"command": format!("{long_line}\r\n")})
+            ),
+            long_line,
+            "a long command stays one line, without the line break that ends it"
+        );
+    }
+
+    #[test]
+    fn call_with_body_apart_from_header_carries_body_whole() {
+        let content: String = (1..=40).map(|n| format!("line {n}\n")).collect();
+        assert_eq!(
+            carried(
+                "Write",
+                Tool::Write,
+                json!({"file_path": "notes.md", "content": content})
+            ),
+            content.trim_end()
+        );
+        assert_eq!(
+            carried(
+                "Edit",
+                Tool::Edit,
+                json!({"file_path": "a.rs", "old_string": "one\ntwo", "new_string": "three"})
+            ),
+            "-one\n-two\n+three",
+            "an edit carries its removed and added lines"
+        );
+        assert_eq!(
+            carried(
+                "Task",
+                Tool::Agent,
+                json!({"description": "Find the bug", "prompt": "Look for issues"})
+            ),
+            "Look for issues"
+        );
+    }
+
+    #[test]
+    fn call_without_body_carries_header_after_its_label() {
+        assert_eq!(
+            carried("Read", Tool::Read, json!({"file_path": "src/lib.rs"})),
+            "src/lib.rs"
+        );
+        assert_eq!(
+            carried(
+                "Grep",
+                Tool::Grep,
+                json!({"pattern": "TODO", "path": "src"})
+            ),
+            "\"TODO\" in src"
+        );
+        assert_eq!(
+            carried("WebSearch", Tool::WebSearch, json!({"query": ""})),
+            "",
+            "a header without a value doesn't carry any text"
+        );
+    }
+
+    #[test]
+    fn call_without_known_layout_carries_its_input() {
+        let input = json!({"query": "rust", "limit": 3});
+        assert_eq!(
+            carried("lookup", Tool::Other, input.clone()),
+            serde_json::to_string_pretty(&input).unwrap()
+        );
+        assert_eq!(
+            carried("Read", Tool::Read, json!({"other": 1})),
+            serde_json::to_string_pretty(&json!({"other": 1})).unwrap(),
+            "a call without its header field carries the input it shows"
+        );
     }
 
     #[test]

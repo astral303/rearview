@@ -5,8 +5,8 @@ use crate::search::query::ParsedQuery;
 use crate::semantic::types::{SemanticExplanation, SemanticScoreBreakdown};
 use crate::tui::actions_menu::{MenuAvailability, SessionAction};
 use crate::tui::viewer::{
-    CallRange, DetailCall, EntryRelocation, MessageRange, ParsedConversation, RenderOptions,
-    RenderedLine, StopTexts, ToolDisplayMode, ToolOutputId,
+    CallPart, CallRange, DetailCall, EntryRelocation, MessageRange, ParsedConversation,
+    RenderOptions, RenderedLine, StopTexts, ToolDisplayMode, ToolOutputId,
 };
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
@@ -107,6 +107,9 @@ pub struct Focus {
     /// the message's own calls. `None` while the message itself is focused,
     /// which is always so outside an expanded tool run.
     pub call_index: Option<usize>,
+    /// The focused part of the call at `call_index`; `None` while the whole
+    /// call, or no call, is focused.
+    pub call_part: Option<CallPart>,
     /// The block of the message's text, `None` while the message or a call
     /// is focused. Set alone, without a call, because a tool run has calls
     /// and no text.
@@ -119,7 +122,16 @@ impl Focus {
         Self {
             message_index,
             call_index: None,
+            call_part: None,
             text_block: None,
+        }
+    }
+
+    /// The same stop with the whole call focused instead of a part of it.
+    pub fn whole_call(self) -> Self {
+        Self {
+            call_part: None,
+            ..self
         }
     }
 }

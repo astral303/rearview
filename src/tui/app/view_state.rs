@@ -15,7 +15,7 @@ use crate::search::lexical::stops::{SessionStops, StopFinder, StopQuery};
 use crate::search::query::QueryKind;
 use crate::tui::ui;
 use crate::tui::viewer::{
-    BlockLocation, CallArea, CallRange, ConversationTail, DetailCall, EntryRelocation,
+    BlockLocation, CallArea, CallPart, CallRange, ConversationTail, DetailCall, EntryRelocation,
     MessageInPlace, MessageRange, ParsedConversation, RenderOptions, RenderedConversation,
     RenderedLine, ReplacedEntries, ReplacedRows, RereadConversation, RowsToRender, ShownRender,
     ShownRows, StopBlockKind, StopPlace, StopTexts, ToolOutputId, ViewedConversation,
@@ -2185,6 +2185,8 @@ impl App {
     ///
     /// Inside a message whose blocks `→` focused, the blocks and a focused
     /// list's items are stops too, until the focus leaves the message.
+    /// Inside a call whose invocation `→` focused, its invocation and result
+    /// are, until the focus leaves the call.
     fn step_focus(&mut self, viewport_height: usize, step: fn(&ViewState, Focus) -> Option<Focus>) {
         let AppMode::View(state) = &mut self.app_mode else {
             return;
@@ -2213,6 +2215,15 @@ impl App {
             }
             return Self::next_stop(state, Focus::message(focus.message_index));
         }
+        if focus.call_part.is_some() {
+            return match state.call_part_after(focus) {
+                Some(part) => Some(Focus {
+                    call_part: Some(part),
+                    ..focus
+                }),
+                None => Self::next_stop(state, focus.whole_call()),
+            };
+        }
         if let Some(call) = focus.call_index {
             let calls = Self::message_calls(state, focus.message_index);
             if calls.contains(&(call + 1)) {
@@ -2236,6 +2247,15 @@ impl App {
                 });
             }
             return Self::prev_stop(state, Focus::message(focus.message_index));
+        }
+        if focus.call_part.is_some() {
+            return match state.call_part_before(focus) {
+                Some(part) => Some(Focus {
+                    call_part: Some(part),
+                    ..focus
+                }),
+                None => Self::prev_stop(state, focus.whole_call()),
+            };
         }
         if let Some(call) = focus.call_index {
             let calls = Self::message_calls(state, focus.message_index);
@@ -2272,7 +2292,10 @@ impl App {
             return;
         };
         let row = match (focus.call_index, state.focused_text()) {
-            (Some(call), _) => state.call_ranges.get(call).map(|c| c.input.start_line),
+            (Some(call), _) => match state.focused_call_part() {
+                Some((_, part)) => Some(part.start_line),
+                None => state.call_ranges.get(call).map(|c| c.input.start_line),
+            },
             (None, Some(text)) => Some(text.rows.start),
             (None, None) => {
                 Self::focused_message_range(state).map(|(_, message)| message.start_line)
@@ -2322,8 +2345,28 @@ impl App {
             return;
         };
         focus.call_index = Some(call);
+        focus.call_part = None;
         let first_row = state.call_ranges[call].input.start_line;
         Self::ensure_line_visible(state, first_row, viewport_height);
+    }
+
+    /// Focus the focused call's invocation and scroll its first row into
+    /// view, as [`Self::focus_call`] does the call's.
+    fn focus_invocation(state: &mut ViewState, viewport_height: usize) {
+        let Some(focus) = state
+            .focus
+            .as_mut()
+            .filter(|focus| focus.call_index.is_some())
+        else {
+            return;
+        };
+        focus.call_part = Some(CallPart::Invocation);
+        if let Some(first_row) = state
+            .focused_call_part()
+            .map(|(_, invocation)| invocation.start_line)
+        {
+            Self::ensure_line_visible(state, first_row, viewport_height);
+        }
     }
 
     fn focused_message_calls(state: &ViewState) -> std::ops::Range<usize> {
@@ -2350,7 +2393,7 @@ impl App {
         first..first + count
     }
 
-    fn focused_call_range(state: &ViewState) -> Option<&CallRange> {
+    pub(super) fn focused_call_range(state: &ViewState) -> Option<&CallRange> {
         state
             .focused_call()
             .and_then(|call| state.call_ranges.get(call))
@@ -2360,7 +2403,7 @@ impl App {
     /// run, a truncated task report, reply or tool output. Once nothing is
     /// left to expand and no call to focus, it focuses the message's first
     /// block ([`ViewState::first_text_stop`]). On a list it focuses the
-    /// first item.
+    /// first item. On a call, see [`Self::expand_focused_call`].
     pub(super) fn expand_focused(&mut self, viewport_height: usize) {
         let AppMode::View(state) = &mut self.app_mode else {
             return;
@@ -2373,14 +2416,15 @@ impl App {
             }
             return;
         }
+        if state.focused_call().is_some() {
+            return self.expand_focused_call(viewport_height);
+        }
         let ids = Self::focused_tool_output_ids(state);
         if ids.is_empty() {
             return Self::focus_first_text_block(state, viewport_height);
         }
-        let message_stop_entry = match state.focused_call() {
-            Some(_) => None,
-            None => Self::focused_message_range(state).map(|(_, message)| message.entry_index),
-        };
+        let message_stop_entry =
+            Self::focused_message_range(state).map(|(_, message)| message.entry_index);
         if !Self::expand_all(state, ids.clone()) {
             if message_stop_entry.is_some() {
                 self.focus_first_call(viewport_height);
@@ -2404,6 +2448,24 @@ impl App {
         }
     }
 
+    /// `→` on a call expands its truncated body and output. Once nothing is
+    /// left to expand, it focuses the call's invocation. On a part of the
+    /// call it does nothing.
+    fn expand_focused_call(&mut self, viewport_height: usize) {
+        let AppMode::View(state) = &mut self.app_mode else {
+            return;
+        };
+        if state.focused_call_part().is_some() {
+            return;
+        }
+        let ids = Self::focused_tool_output_ids(state);
+        if Self::expand_all(state, ids.clone()) {
+            self.schedule_toggled_outputs_render(&ids);
+        } else {
+            Self::focus_invocation(state, viewport_height);
+        }
+    }
+
     /// Focus the first block of the focused message, at its message stop in
     /// message navigation, as [`ViewState::first_text_stop`] finds it.
     fn focus_first_text_block(state: &mut ViewState, viewport_height: usize) {
@@ -2419,8 +2481,11 @@ impl App {
     }
 
     /// `←` moves the focus from an item to its list, or to its message when
-    /// the list is the message's only block, and from a block to its
-    /// message; elsewhere it collapses as it does today.
+    /// the list is the message's only block; from a block to its message;
+    /// and from a part of a call to the call. Elsewhere it collapses what the
+    /// focused stop expanded; with nothing expanded, it moves the focus from
+    /// a call to its message, or hides the blocks a search revealed in the
+    /// message.
     pub(super) fn collapse_focused(&mut self) {
         let AppMode::View(state) = &mut self.app_mode else {
             return;
@@ -2434,6 +2499,10 @@ impl App {
             });
             return;
         }
+        if state.focused_call_part().is_some() {
+            state.focus = state.focus.map(Focus::whole_call);
+            return;
+        }
         let ids = Self::focused_tool_output_ids(state);
         if Self::collapse_all(state, ids.clone()) {
             self.schedule_toggled_outputs_render(&ids);
@@ -2442,7 +2511,7 @@ impl App {
         if let Some(focus) = &mut state.focus
             && focus.call_index.is_some()
         {
-            focus.call_index = None;
+            *focus = Focus::message(focus.message_index);
             return;
         }
         if Self::hide_focused_revealed_blocks(state) {
@@ -2718,12 +2787,29 @@ impl App {
             return;
         };
         let call_index = Self::clamped_call(state, &viewport, message_index, drift);
+        let call_part = call_index.and_then(|call| Self::clamped_call_part(state, &viewport, call));
         let text_block = Self::clamped_text_block(state, &viewport, message_index);
         state.focus = Some(Focus {
             message_index,
             call_index,
+            call_part,
             text_block,
         });
+    }
+
+    /// The focused part of `call` while its rows are on screen; `None` when
+    /// the focus moved to another call, or the part drifted off screen.
+    fn clamped_call_part(
+        state: &ViewState,
+        viewport: &std::ops::Range<usize>,
+        call: usize,
+    ) -> Option<CallPart> {
+        let (part, area) = state
+            .focused_call_part()
+            .filter(|_| state.focused_call() == Some(call))?;
+        FocusDrift::of(area.rows(), viewport)
+            .is_on_screen()
+            .then_some(part)
     }
 
     /// The block or item inside `message_index` the focus lands on: the
@@ -2883,9 +2969,9 @@ impl App {
         }
     }
 
-    /// Copy the focused call, block or message; while the open session's
-    /// refresh is pending, once it finishes, so the copy holds the newest
-    /// messages.
+    /// Copy the focused call, part of a call, block or message; while the
+    /// open session's refresh is pending, once it finishes, so the copy holds
+    /// the newest messages.
     pub(super) fn copy_focused(&mut self, viewport_height: usize) {
         if self.defers_copy() {
             self.deferred_copy = Some(DeferredCopy::Focused { viewport_height });
@@ -2900,26 +2986,6 @@ impl App {
         } else if !self.copy_focused_text() {
             self.copy_focused_message(viewport_height);
         }
-    }
-
-    fn copy_focused_call(&mut self) {
-        match self.focused_call_text() {
-            Ok(text) => self.copy_to_clipboard("Call", &text),
-            Err(e) => self.set_status(e),
-        }
-    }
-
-    fn focused_call_text(&self) -> Result<String, String> {
-        let AppMode::View(state) = &self.app_mode else {
-            return Err("Not viewing a conversation".to_string());
-        };
-        let call = Self::focused_call_range(state).ok_or_else(|| "No call focused".to_string())?;
-        let conversation = &state.parsed_conversation;
-        crate::tui::export::extract_call_text(
-            |entry_index| conversation.entry(entry_index),
-            call.input.location,
-            call.result.as_ref().map(|result| result.location),
-        )
     }
 
     /// Render the viewer's rows again, or the pending open's, for a frame
@@ -3033,10 +3099,12 @@ struct ScrollAnchor {
 }
 
 /// The reader's place in the shown rows: the anchor message and its row on
-/// screen, and the focused call or block, to find again in new rows.
+/// screen, and the focused call, part of a call or block, to find again in
+/// new rows.
 struct ViewPlace {
     anchor: Option<ScrollAnchor>,
     focused_call_id: Option<ToolOutputId>,
+    focused_call_part: Option<CallPart>,
     focused_text: Option<PlacedTextBlock>,
     scroll_offset: usize,
 }
@@ -3080,6 +3148,7 @@ impl ViewPlace {
         Self {
             anchor,
             focused_call_id,
+            focused_call_part: state.focused_call_part().map(|(part, _)| part),
             focused_text,
             scroll_offset: state.scroll_offset,
         }
@@ -3088,7 +3157,9 @@ impl ViewPlace {
     /// Focus the anchor message and the focused call in `state`'s new rows,
     /// and scroll the anchor message back to its row on screen. The focused
     /// block stays focused, as far as the new rows show it, when the
-    /// focused message's text is unchanged; otherwise the message is.
+    /// focused message's text is unchanged; otherwise the message is. The
+    /// focused part of the call stays focused while the new rows show it;
+    /// otherwise the call is.
     fn restore(self, state: &mut ViewState, viewport_height: usize) {
         let max_scroll = state.total_lines.saturating_sub(viewport_height);
 
@@ -3110,9 +3181,14 @@ impl ViewPlace {
                 .then(|| state.shown_text_block(message_index, placed.text_block))
                 .flatten()
         };
+        let resolved_part = resolved_call.and_then(|call| {
+            self.focused_call_part
+                .filter(|&part| state.call_ranges[call].area(part).is_some())
+        });
         let focus = resolved_idx.map(|message_index| Focus {
             message_index,
             call_index: resolved_call,
+            call_part: resolved_part,
             text_block: resolved_text(message_index),
         });
         state.focus = focus;
