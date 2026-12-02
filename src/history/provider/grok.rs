@@ -495,8 +495,7 @@ fn session_stub(
     let summary = std::fs::metadata(session_dir.join(SUMMARY_FILE)).ok()?;
     Some(SessionStub {
         cache_key: transcript
-            .strip_prefix(&root.path)
-            .unwrap_or(&transcript)
+            .trim_prefix(&root.path)
             .to_string_lossy()
             .into_owned(),
         locator: transcript,

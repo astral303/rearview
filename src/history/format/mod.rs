@@ -454,8 +454,7 @@ pub(crate) fn trim_blank_lines(text: &str) -> &str {
     let mut content: Option<(usize, usize)> = None;
     for line in text.split_inclusive('\n') {
         let line_end = offset + line.len();
-        let body = line.strip_suffix('\n').unwrap_or(line);
-        let body = body.strip_suffix('\r').unwrap_or(body);
+        let body = line.trim_suffix('\n').trim_suffix('\r');
         if !body.trim().is_empty() {
             let start = content.map_or(offset, |(start, _)| start);
             content = Some((start, offset + body.len()));

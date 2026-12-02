@@ -402,7 +402,7 @@ fn object_literals(array: &str) -> Option<Vec<&str>> {
         let object = bracketed(rest, '{', '}')?;
         objects.push(object);
         rest = rest[object.len()..].trim_start();
-        rest = rest.strip_prefix(',').unwrap_or(rest);
+        rest = rest.trim_prefix(',');
     }
 }
 

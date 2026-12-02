@@ -58,7 +58,7 @@ pub(super) fn wrap_row_indented(
                 rest_indent
             };
             let text = row.into_owned();
-            let row_text = text.strip_prefix(indent).unwrap_or(&text);
+            let row_text = text.trim_prefix(indent);
             let continuation = locate_row(line, &mut consumed, row_text);
             WrappedRow {
                 wrap: if index == 0 {

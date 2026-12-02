@@ -513,8 +513,7 @@ pub fn session_stubs(root: &SessionRoot, sessions: Vec<SessionFiles>) -> Vec<Ses
             // cleanly rather than colliding with its old contents.
             let cache_key = session
                 .transcript
-                .strip_prefix(&root.path)
-                .unwrap_or(&session.transcript)
+                .trim_prefix(&root.path)
                 .to_string_lossy()
                 .into_owned();
             Some(SessionStub {

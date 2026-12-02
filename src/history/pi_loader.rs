@@ -98,7 +98,7 @@ pub(super) fn is_session_directory_override(root: &FileRoot) -> bool {
 /// directory this way; OMP names one outside the home and temporary
 /// directories this way.
 pub(super) fn whole_path_dir_name(path: &str) -> String {
-    let path = path.strip_prefix(['/', '\\']).unwrap_or(path);
+    let path = path.trim_prefix(['/', '\\']);
     format!("--{}--", with_separators_as_dashes(path))
 }
 

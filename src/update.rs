@@ -72,7 +72,7 @@ fn fetch_latest_version() -> Result<String> {
         .as_str()
         .ok_or_else(|| AppError::UpdateError("No tag_name in GitHub API response".to_string()))?;
 
-    Ok(tag.strip_prefix('v').unwrap_or(tag).to_string())
+    Ok(tag.trim_prefix('v').to_string())
 }
 
 /// Download a URL to a file path using curl.

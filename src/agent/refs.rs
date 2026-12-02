@@ -117,10 +117,7 @@ impl AgentConversationKey {
         let session_filename = session_filename.into();
         Self {
             source: crate::history::Source::Claude,
-            session_id: session_filename
-                .strip_suffix(".jsonl")
-                .unwrap_or(&session_filename)
-                .to_owned(),
+            session_id: session_filename.trim_suffix(".jsonl").to_owned(),
             project_dir_name: project_dir_name.into(),
             session_filename,
             address: Self::address_for_test(Source::Claude, &path),
