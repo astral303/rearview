@@ -318,20 +318,27 @@ struct ReadConversation<'a> {
     /// The range the read's request names, `None` for a whole session or
     /// sub-agent.
     range: Option<MessageRange>,
+    /// The ordinal of the message of the calls the read's request names,
+    /// and those calls.
+    calls: Option<(usize, CallRange)>,
 }
 
 impl ReadConversation<'_> {
-    /// The ref of the read's request: `ch_…:m2..m8`, `ch_…:s3:m2..m5`,
-    /// `ch_…:s3`, or the session's ref for a whole session.
+    /// The ref of the read's request: `ch_…:m2.1`, `ch_…:m2..m8`,
+    /// `ch_…:s3:m2..m5`, `ch_…:s3`, or the session's ref for a whole session.
     fn request_reference(&self) -> String {
         let canonical = self.resolved.reference.canonical();
-        match (self.range, self.subagent) {
-            (Some(range), _) => format!(
+        match (self.calls, self.range, self.subagent) {
+            (Some((ordinal, calls)), _, _) => format!(
+                "{canonical}:{}",
+                self.addresses.calls(ordinal, calls.first, calls.last)
+            ),
+            (None, Some(range), _) => format!(
                 "{canonical}:{}",
                 self.addresses.range(range.start, range.end)
             ),
-            (None, Some(subagent)) => format!("{canonical}:s{}", subagent.handle),
-            (None, None) => canonical,
+            (None, None, Some(subagent)) => format!("{canonical}:s{}", subagent.handle),
+            (None, None, None) => canonical,
         }
     }
 }
@@ -347,6 +354,10 @@ struct RenderedMessage<'a> {
     slice: Option<String>,
     /// The number of lines a `--match` slice matched; `None` without one.
     matched_lines: Option<usize>,
+    /// For a shown message whose only match is in a hidden part, the flags
+    /// that show that match: the message prints its record without content
+    /// lines and counts as a hidden message that matches.
+    hidden_match: Option<ContentVisibility>,
     /// In a `--match` read, the read that
     /// continues from this message when a budget leaves it out.
     slice_continuation: Option<SliceContinuation>,
@@ -436,6 +447,14 @@ impl<'a> RenderedMessage<'a> {
         );
         self.has_own_record = self.content.has_body_block();
         Some(self)
+    }
+
+    /// Keep the message's record without content lines, for a shown message
+    /// whose only match is in a hidden part: `flags` show that match.
+    fn keep_record_of_hidden_match(&mut self, flags: ContentVisibility) {
+        self.hidden_match = Some(flags);
+        self.slice = None;
+        self.anchor = None;
     }
 
     /// Give a message without a body a record of its own, without
@@ -1210,21 +1229,30 @@ impl<'a> ReadEntry<'a> {
         }
     }
 
-    /// True for a message whose `--match` slice matched a line, and for a
-    /// run of hidden messages that match.
+    /// True for a message whose `--match` slice matched a line, for a shown
+    /// message whose only match is in a hidden part, and for a run of hidden
+    /// messages that match.
     fn has_match(&self) -> bool {
         match self {
-            Self::Message { rendered, .. } => rendered.matched_lines.is_some_and(|lines| lines > 0),
+            Self::Message { rendered, .. } => {
+                rendered.matched_lines.is_some_and(|lines| lines > 0)
+                    || rendered.hidden_match.is_some()
+            }
             Self::Hidden(run) => run.matched,
         }
     }
 
     /// The messages a `--match` read counts in `matched-messages=` and
     /// `hidden-matched-messages=`: the messages it shows with a matching
-    /// line, and the hidden messages that match.
+    /// line; the hidden messages that match, and each shown message whose
+    /// only match is in a hidden part.
     fn matched_messages(&self) -> MatchedMessages {
         match self {
             _ if !self.has_match() => MatchedMessages::default(),
+            Self::Message { rendered, .. } if rendered.hidden_match.is_some() => MatchedMessages {
+                shown: 0,
+                hidden: 1,
+            },
             Self::Message { .. } => MatchedMessages {
                 shown: 1,
                 hidden: 0,
@@ -3105,7 +3133,8 @@ struct SliceContinuation {
 struct MatchedMessages {
     /// The messages it shows with a matching line.
     shown: usize,
-    /// The hidden messages that match.
+    /// The hidden messages that match, and the shown messages whose only
+    /// match is in a hidden part.
     hidden: usize,
 }
 
@@ -3297,6 +3326,7 @@ fn read_entries<'a>(
             .subagent
             .and_then(|handle| index.subagents.tag(handle)),
         range: request.range,
+        calls: request.called_message().zip(request.call),
     };
     let mut entries = Vec::new();
     let mut run: Option<HiddenRun<'a>> = None;
@@ -3348,6 +3378,13 @@ fn read_entries<'a>(
                     rendered.content.numbering = rendered.content.numbered_in(&read_alone.content);
                 }
                 let mut rendered = apply_read_slice(rendered, shape.slice)?;
+                if rendered.matched_lines == Some(0)
+                    && calls_alone.is_none()
+                    && let Some(flags) =
+                        flags_showing_hidden_part_match(request, message, index, shape)
+                {
+                    rendered.keep_record_of_hidden_match(flags);
+                }
                 let hidden = if calls_alone.is_some() {
                     HiddenParts::default()
                 } else {
@@ -3413,12 +3450,7 @@ fn flags_showing_hidden_match<'a>(
     let Some(ReadSlice::Match { texts, .. }) = shape.slice else {
         return None;
     };
-    let shows_match = |flags| {
-        shown_hidden_message(request, message, index, shape, flags).is_some_and(|shown| {
-            let lines = shown.content.text.split('\n').collect::<Vec<_>>();
-            !matching_lines(&lines, texts).is_empty()
-        })
-    };
+    let shows_match = |flags| shows_match_with(request, message, index, shape, texts, flags);
     let showing_message = flags_showing(message);
     let showing_every_part = flags_showing_every_part(message);
     if shows_match(showing_message) {
@@ -3428,6 +3460,62 @@ fn flags_showing_hidden_match<'a>(
     } else {
         None
     }
+}
+
+/// For `message`, a message the read shows without a matching line, each
+/// of `--tools`, `--tool-results` and `--thinking` that shows a line the
+/// read's `--match` matches. `None` when the three together don't show one.
+fn flags_showing_hidden_part_match<'a>(
+    request: &ReadRequest<'a>,
+    message: &'a AgentMessage,
+    index: &'a TranscriptIndex<'a>,
+    shape: &ReadShape<'_>,
+) -> Option<ContentVisibility> {
+    let Some(ReadSlice::Match { texts, .. }) = shape.slice else {
+        return None;
+    };
+    let shows_match = |flags| shows_match_with(request, message, index, shape, texts, flags);
+    let tools = ContentVisibility {
+        tools: true,
+        ..ContentVisibility::default()
+    };
+    let tool_results = ContentVisibility {
+        tool_results: true,
+        ..ContentVisibility::default()
+    };
+    let thinking = ContentVisibility {
+        thinking: true,
+        ..ContentVisibility::default()
+    };
+    let mut every_flag = tools;
+    every_flag.merge(tool_results);
+    every_flag.merge(thinking);
+    if !shows_match(every_flag) {
+        return None;
+    }
+    [tools, tool_results, thinking]
+        .into_iter()
+        .filter(|&flag| shows_match(flag))
+        .reduce(|mut flags, flag| {
+            flags.merge(flag);
+            flags
+        })
+}
+
+/// True when a read with `flags` added prints a line of `message` that
+/// `texts` match.
+fn shows_match_with<'a>(
+    request: &ReadRequest<'a>,
+    message: &'a AgentMessage,
+    index: &'a TranscriptIndex<'a>,
+    shape: &ReadShape<'_>,
+    texts: &[String],
+    flags: ContentVisibility,
+) -> bool {
+    shown_hidden_message(request, message, index, shape, flags).is_some_and(|shown| {
+        let lines = shown.content.text.split('\n').collect::<Vec<_>>();
+        !matching_lines(&lines, texts).is_empty()
+    })
 }
 
 /// Fails `out-of-range` when the read's `--lines` slice starts past the
@@ -3623,6 +3711,7 @@ fn shown_message_beside_calls<'a>(
         addresses: &index.addresses,
         subagent: None,
         range: None,
+        calls: None,
     };
     render_message(
         conversation,
@@ -3761,6 +3850,7 @@ fn render_message<'a>(
             truncation: None,
             slice: None,
             matched_lines: None,
+            hidden_match: None,
             slice_continuation: None,
             anchor: None,
             answered,
@@ -4166,16 +4256,18 @@ struct EntrySpan<'a> {
     first: usize,
     last: usize,
     /// The flags that show the entry's messages: the read's, and for a run
-    /// of hidden messages those its messages need.
+    /// of hidden messages those its messages need, or for a shown message
+    /// whose only match is in a hidden part those that show the match.
     flags: ContentVisibility,
-    /// True for a run of hidden messages; false for a message the read
-    /// shows.
+    /// True for an entry without content lines: a run of hidden messages,
+    /// or a shown message whose only match is in a hidden part.
     is_hidden: bool,
     /// The atoms of a sliced read's slice, ` match=B9 context=3` or
     /// ` lines=4..9`, for an entry whose `continue read` repeats them; empty
     /// otherwise.
     slice_atoms: String,
-    /// [`HiddenRun::matched`] for a run of hidden messages.
+    /// [`HiddenRun::matched`] for a run of hidden messages; true for a
+    /// shown message whose only match is in a hidden part.
     matched: bool,
 }
 
@@ -4185,7 +4277,14 @@ impl<'a> EntrySpan<'a> {
         let reference = &conversation.resolved.reference;
         let continuation = entry.slice_continuation();
         let (flags, is_hidden, matched) = match entry {
-            ReadEntry::Message { rendered, .. } => (rendered.visibility, false, false),
+            ReadEntry::Message { rendered, .. } => match rendered.hidden_match {
+                Some(match_flags) => {
+                    let mut flags = rendered.visibility;
+                    flags.merge(match_flags);
+                    (flags, true, true)
+                }
+                None => (rendered.visibility, false, false),
+            },
             ReadEntry::Hidden(run) => (run.flags, true, run.matched),
         };
         Self {
@@ -11987,6 +12086,57 @@ mod tests {
             alone.contains("\nm3.1\n| Bash: cargo fmt\n|   cargo clippy\n") && left_out.is_empty(),
             "-C 1 prints each record of the call's read:\n{}\n{alone}\n{widened}",
             left_out.join("\n")
+        );
+    }
+
+    /// A `--match` read of a call's address, whose only match is in the
+    /// thinking of the message containing the call's result, ends with the
+    /// `read` record that repeats the slice on the call's address; that read
+    /// with `--thinking` shows the match.
+    #[test]
+    fn match_read_of_call_repeats_call_address_in_read_record_of_hidden_part_match() {
+        use AgentMessageRole::{Assistant, User};
+        let transcript = transcript(vec![
+            text_message(1, User, "Run the tests."),
+            message(
+                2,
+                Assistant,
+                vec![call_with_id("t", "Bash", "cargo test", source(Assistant))],
+            ),
+            message(
+                3,
+                Assistant,
+                vec![
+                    result_for("t", "passed", source(User)),
+                    thinking("FLAKY_SENTINEL: one test retried.", source(Assistant)),
+                ],
+            ),
+        ]);
+        let slice = ReadSlice::Match {
+            texts: vec!["FLAKY_SENTINEL".to_owned()],
+            context: MatchContext {
+                before: 3,
+                after: 3,
+            },
+        };
+
+        let output = read_typed_ref(&transcript, "m2.1", Some(&slice), options());
+
+        let reference = resolved("session.jsonl").reference.canonical();
+        let record = output.lines().find(|line| line.starts_with("read "));
+        assert_eq!(
+            record.and_then(|record| atom(record, "ref")),
+            Some(format!("{reference}:m2.1").as_str()),
+            "{output}"
+        );
+        let with_thinking = ProtocolOptions {
+            thinking: true,
+            ..options()
+        };
+        let recipe = read_typed_ref(&transcript, "m2.1", Some(&slice), with_thinking);
+        assert!(
+            recipe.contains(" matched-messages=1 ") && recipe.contains("| >"),
+            "the read the record names shows the match:\n{recipe}"
         );
     }
 

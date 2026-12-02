@@ -420,6 +420,11 @@
   - A read without a shown match ends with a `read` record that has `match=`
     and the flags that show those messages. `match=` is percent-encoded:
     `match=cargo%20test` is `--match "cargo test"`.
+  - A shown message whose only match is in a hidden part, such as its
+    thinking, prints the message's record without content lines:
+    `m2 06:00:02 hidden-tools=Bash hidden-thinking=1`. The header counts it
+    in `hidden-matched-messages=`. A read without a shown match ends with the
+    `read` record that repeats the slice, with the flags that show the match.
 - Fix `agent sessions` and `agent outline` rejecting flags an agent copies
   from another command. They now accept them:
   - `agent sessions --top N` lists N sessions.

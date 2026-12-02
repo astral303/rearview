@@ -287,6 +287,95 @@ fn match_read_finds_line_in_part_of_hidden_message_with_text() {
     );
 }
 
+/// A `--match` read prints, for a shown message whose only match is in a
+/// hidden part, its thinking or a call, the message's record without content
+/// lines, with its hidden atoms, and counts it in `hidden-matched-messages=`.
+/// Without a shown match, the read ends with the `read` record that repeats
+/// the slice, with the flag that shows the match; that read shows it.
+#[test]
+fn match_read_prints_record_of_shown_message_matching_in_hidden_part() {
+    let session = ClaudeSession::new();
+    let header = |matched| {
+        format!(
+            "protocol agent-read cut=none chars=20000 policy=text over-budget=none \
+             matched-messages={matched} hidden-matched-messages=1 tz=-04:00 hidden-tools=1 \
+             hidden-tool-results=1 hidden-thinking=1\n\
+             CONVERSATION\n\
+             day 2026-09-01\n"
+        )
+    };
+    let m2 = "m2 06:00:02 hidden-tools=Bash hidden-thinking=1\n";
+    session.assert_prints(&[
+        (
+            "read REF:m1..m3 --match THINKING_SENTINEL",
+            &format!(
+                "{}{m2}\
+                 read ref=REF:m1..m3 match=THINKING_SENTINEL context=3 tools=false \
+                 tool-results=false thinking=true subagents=false\n",
+                header(0)
+            ),
+        ),
+        (
+            "read REF:m1..m3 --match TOOL_CALL_SENTINEL",
+            &format!(
+                "{}{m2}\
+                 read ref=REF:m1..m3 match=TOOL_CALL_SENTINEL context=3 tools=true \
+                 tool-results=false thinking=false subagents=false\n",
+                header(0)
+            ),
+        ),
+        (
+            "read REF:m1..m3 --match THINKING_SENTINEL --match USER_TEXT_SENTINEL",
+            &format!(
+                "{}m1 user 06:00:00 slice=match=THINKING_SENTINEL match=USER_TEXT_SENTINEL \
+                 context=3 matches=1 anchor=ma_b70d0050c8cbc1e7\n\
+                 | >1: USER_TEXT_SENTINEL: check the plugin's files and how it starts\n\
+                 {m2}",
+                header(1)
+            ),
+        ),
+    ]);
+    for text in ["THINKING_SENTINEL", "TOOL_CALL_SENTINEL"] {
+        let read = session.run(&format!("read REF:m1..m3 --match {text}"));
+        let recipe = session.run_read_record(&read);
+        assert!(
+            recipe.contains(" matched-messages=1 ")
+                && recipe
+                    .lines()
+                    .any(|line| line.starts_with("| >") && line.contains(text)),
+            "the read the recipe names shows the match:\n{recipe}"
+        );
+    }
+}
+
+/// A `--match` read prints the slice of a message with a match in a shown
+/// part and in a hidden part, and doesn't count it in
+/// `hidden-matched-messages=`: m2's text, thinking and call contain
+/// `SENTINEL`. A read of a call's address doesn't print a record for a match
+/// in the rest of the call's message.
+#[test]
+fn match_read_prints_slice_of_shown_match_beside_hidden_one_and_nothing_outside_call() {
+    let session = ClaudeSession::new();
+    session.assert_prints(&[
+        (
+            "read REF:m2 --match SENTINEL",
+            "protocol agent-read cut=none chars=20000 policy=text over-budget=none \
+             matched-messages=1 tz=-04:00 hidden-tools=1 hidden-thinking=1\n\
+             CONVERSATION\n\
+             day 2026-09-01\n\
+             m2 06:00:02 hidden-tools=Bash hidden-thinking=1 slice=match=SENTINEL context=3 \
+             matches=1 anchor=ma_9118b1c616e424d6\n\
+             | >1: ASSISTANT_TEXT_SENTINEL: listing the files first.\n",
+        ),
+        (
+            "read REF:m2.1 --match ASSISTANT_TEXT_SENTINEL",
+            "protocol agent-read cut=none chars=20000 policy=text+tools+tool-results \
+             over-budget=none matched-messages=0 tz=-04:00\n\
+             CONVERSATION\n",
+        ),
+    ]);
+}
+
 /// A `--match` read whose budget keeps runs of hidden messages that match,
 /// and no message it shows, ends with the `read` record of the runs it
 /// keeps and the `continue read` record of the messages it leaves out.

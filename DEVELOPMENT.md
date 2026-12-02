@@ -150,8 +150,11 @@ the protocol adds it here, in the same pull request:
   only to fit the budget or the request, and print how to read it: an
   address, a recipe or a flag. Leave out what the agent cannot act on.
   - A filter reports what it finds in content the flags hide: `--match`
-    prints the `hidden` records of the hidden messages that match, and
-    counts them in `hidden-matched-messages=`.
+    prints the `hidden` records of the hidden messages that match, and, for
+    a shown message whose only match is in a hidden part, the message's
+    record without content lines. It counts both in
+    `hidden-matched-messages=`. A message with a match in a shown part
+    prints that match.
 - **A command the agent can compose works.** rearview runs it, or gives the
   nearest useful answer and reports what it did:
   - Every command that accepts a ref accepts every address a command
