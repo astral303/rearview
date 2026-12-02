@@ -1683,7 +1683,7 @@ impl App {
 
     pub(super) fn toggle_view_thinking(&mut self) {
         if let AppMode::View(ref mut state) = self.app_mode {
-            state.show_thinking = !state.show_thinking;
+            state.show_thinking.toggle();
             self.show_thinking = state.show_thinking;
             self.request_view_render();
         }
@@ -1691,7 +1691,7 @@ impl App {
 
     pub(super) fn toggle_view_timing(&mut self) {
         if let AppMode::View(ref mut state) = self.app_mode {
-            state.show_timing = !state.show_timing;
+            state.show_timing.toggle();
             self.show_timing = state.show_timing;
             self.request_view_render();
         }
