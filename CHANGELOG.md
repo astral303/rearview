@@ -403,6 +403,10 @@
     visibility flags, `--tools`, `--tool-results`, `--thinking` and
     `--subagents`.
   - `agent outline` accepts `--hit <address>`.
+- Fix `tz=` naming the current UTC offset, not the session's, in an
+  `agent read`, `agent outline` or `agent within` output without a message.
+  - In that output, `agent outline` no longer adds the session's offset to
+    `at=` and `to=`.
 
 #### Claude Code
 

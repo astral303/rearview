@@ -1332,8 +1332,9 @@ pub fn format_read(
     )
 }
 
-/// The read of `requests`, its times in `written_at`'s zone. `written_at`
-/// sets the `tz=` offset of a read that does not show a time. A `--match`
+/// The read of `requests`, its times in `written_at`'s zone. The `tz=` of a
+/// read that does not show a time names the offset of its first session's
+/// first time, or of `written_at` in a session without times. A `--match`
 /// read without a matched message, of a text containing `|` and a non-empty
 /// part, adds a `literal-pipe` warning to the `warnings` it is passed.
 pub fn format_read_with_warnings(
@@ -1435,6 +1436,7 @@ pub fn format_read_with_warnings(
     } = kept_end.select(&entries, hit, budget, fixed_parts);
     header.full = full;
     let spans = entries.iter().map(EntrySpan::of).collect::<Vec<_>>();
+    let offset_without_times = OnceCell::new();
     let render = |entries: &[ReadEntry<'_>], selected: &[usize], cut: &str, size| {
         let mut writer = RecordWriter::new(size, zone);
         if entries.is_empty() && searches_each_message {
@@ -1447,10 +1449,16 @@ pub fn format_read_with_warnings(
         let mut hidden = hidden_in(entries, selected.iter().copied());
         hidden.add(&unshown_hidden);
         let hidden_atoms = hidden.total_atoms();
+        let offset = writer.header_offset().unwrap_or_else(|| {
+            *offset_without_times.get_or_init(|| {
+                let session = requests.first().map(|request| &request.transcript.messages);
+                output_offset(session.and_then(TimeSpan::of_messages), written_at)
+            })
+        });
         let mut output = header.line(
             cut,
             &over_budget_ranges(&spans, &selected_set),
-            writer.header_offset(written_at),
+            offset,
             &hidden_atoms,
         );
         output.push_str(&writer.into_output());
@@ -1561,9 +1569,10 @@ pub(crate) fn outline_segments(
 }
 
 /// The outline of the messages `request` names: a range, a sub-agent's
-/// alone, or the whole session, its times in `written_at`'s zone.
-/// `written_at` sets the `tz=` offset of an outline that does not show a
-/// time. The header's `hidden-` atoms count what `options` hide in those
+/// alone, or the whole session, its times in `written_at`'s zone. The `tz=`
+/// of an outline that does not show a time names the offset of the
+/// session's first time, or of `written_at` in a session without times. The
+/// header's `hidden-` atoms count what `options` hide in those
 /// messages, as an unbudgeted read with them counts it.
 pub fn format_outline_with_warnings(
     request: &ReadRequest<'_>,
@@ -1782,7 +1791,8 @@ struct OutlineMessages<'a> {
     /// sub-agent's.
     of_own_messages: bool,
     /// The offset the header's `tz=` names: that of the outline's first time
-    /// and of its first `day` record.
+    /// and of its first `day` record, or of the session's first time when
+    /// the outline doesn't show a time.
     header_offset: FixedOffset,
     /// The zone the outline shows its times in.
     zone: Zone,
@@ -1800,7 +1810,7 @@ struct SubagentRun {
 impl<'a> OutlineMessages<'a> {
     /// The `requested` messages of `request` that `options` show, each
     /// named as `index` names it, their times in `written_at`'s zone.
-    /// `written_at` sets the header offset when none of them shows a time.
+    /// `written_at` sets the header offset in a session without times.
     fn new(
         request: &ReadRequest<'a>,
         requested: Vec<&'a AgentMessage>,
@@ -1880,7 +1890,10 @@ impl<'a> OutlineMessages<'a> {
             subagent_runs,
             subagents,
             header_offset: output_offset(
-                visible.iter().find_map(|message| message.times),
+                visible
+                    .iter()
+                    .find_map(|message| message.times)
+                    .or_else(|| TimeSpan::of_messages(&request.transcript.messages)),
                 written_at,
             ),
             zone,

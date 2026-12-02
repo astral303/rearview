@@ -1788,15 +1788,15 @@ m3 user 22:04:12 slice=lines=1..1 anchor=ma_1399308a5c280b78
 |  1: OMP active question
 $ rearview agent read ch_974c3840e189:m3 --match the
 --- stdout
-protocol agent-read cut=none chars=20000 policy=text over-budget=none matched-messages=0 tz=-04:00 hidden-subagent-messages=2
+protocol agent-read cut=none chars=20000 policy=text over-budget=none matched-messages=0 tz=-05:00 hidden-subagent-messages=2
 conversation project=pr_ff736763805b1bd0 uuid=omp_session_custom_id ref=ch_974c3840e189
 $ rearview agent read ch_974c3840e189:m3 --match the -B 0 -A 1
 --- stdout
-protocol agent-read cut=none chars=20000 policy=text over-budget=none matched-messages=0 tz=-04:00 hidden-subagent-messages=2
+protocol agent-read cut=none chars=20000 policy=text over-budget=none matched-messages=0 tz=-05:00 hidden-subagent-messages=2
 conversation project=pr_ff736763805b1bd0 uuid=omp_session_custom_id ref=ch_974c3840e189
 $ rearview agent read ch_974c3840e189:m2..m5 --match the
 --- stdout
-protocol agent-read cut=none chars=20000 policy=text over-budget=none matched-messages=0 tz=-04:00 hidden-thinking=1 hidden-subagent-messages=2
+protocol agent-read cut=none chars=20000 policy=text over-budget=none matched-messages=0 tz=-05:00 hidden-thinking=1 hidden-subagent-messages=2
 conversation project=pr_ff736763805b1bd0 uuid=omp_session_custom_id ref=ch_974c3840e189
 $ rearview agent read ch_974c3840e189 --match answer -C 0
 --- stdout
@@ -1821,11 +1821,11 @@ m12 user 22:04:21 slice=match=the context=0 matches=1 anchor=ma_26ba50951357f1a5
 continue read refs=ch_974c3840e189:m15..m26 match=the context=0 tools=false tool-results=false thinking=false subagents=false
 $ rearview agent read ch_974c3840e189 --match zzqqxx
 --- stdout
-protocol agent-read cut=none chars=20000 policy=text over-budget=none matched-messages=0 tz=-04:00 hidden-tools=7 hidden-tool-results=5 hidden-thinking=1 hidden-subagent-messages=2
+protocol agent-read cut=none chars=20000 policy=text over-budget=none matched-messages=0 tz=-05:00 hidden-tools=7 hidden-tool-results=5 hidden-thinking=1 hidden-subagent-messages=2
 conversation project=pr_ff736763805b1bd0 uuid=omp_session_custom_id ref=ch_974c3840e189
 $ rearview agent read ch_974c3840e189 --match 'zzqq|xxyy'
 --- stdout
-protocol agent-read cut=none chars=20000 policy=text over-budget=none matched-messages=0 tz=-04:00 hidden-tools=7 hidden-tool-results=5 hidden-thinking=1 hidden-subagent-messages=2 warnings=1 warning-records=1
+protocol agent-read cut=none chars=20000 policy=text over-budget=none matched-messages=0 tz=-05:00 hidden-tools=7 hidden-tool-results=5 hidden-thinking=1 hidden-subagent-messages=2 warnings=1 warning-records=1
 conversation project=pr_ff736763805b1bd0 uuid=omp_session_custom_id ref=ch_974c3840e189
 protocol agent-warning kind=literal-pipe detail=--match%20searched%20for%20the%20literal%20text%20zzqq%7Cxxyy%3B%20to%20match%20any%20of%20several%20texts%2C%20repeat%20the%20flag:%20--match%20zzqq%20--match%20xxyy
 $ rearview agent read ch_974c3840e189 --match answer --match Sentinel -C 0
@@ -2434,15 +2434,15 @@ m3 hidden 19:06:00 tool-results=1 calls=m2.1
 read ref=ch_f04d3718e406:m3 tools=false tool-results=true thinking=false subagents=false
 $ rearview agent read ch_f04d3718e406:m3 --match the
 --- stdout
-protocol agent-read cut=none chars=20000 policy=text over-budget=none matched-messages=0 tz=-04:00 hidden-tool-results=1
+protocol agent-read cut=none chars=20000 policy=text over-budget=none matched-messages=0 tz=-05:00 hidden-tool-results=1
 conversation project=pr_a9bea395f21dc494 uuid=01912345-6789-7abc-8def-0123456789ab ref=ch_f04d3718e406
 $ rearview agent read ch_f04d3718e406:m3 --match the -B 0 -A 1
 --- stdout
-protocol agent-read cut=none chars=20000 policy=text over-budget=none matched-messages=0 tz=-04:00 hidden-tool-results=1
+protocol agent-read cut=none chars=20000 policy=text over-budget=none matched-messages=0 tz=-05:00 hidden-tool-results=1
 conversation project=pr_a9bea395f21dc494 uuid=01912345-6789-7abc-8def-0123456789ab ref=ch_f04d3718e406
 $ rearview agent read ch_f04d3718e406:m2..m5 --match the
 --- stdout
-protocol agent-read cut=none chars=20000 policy=text over-budget=none matched-messages=0 tz=-04:00 hidden-tools=2 hidden-tool-results=2 hidden-thinking=1
+protocol agent-read cut=none chars=20000 policy=text over-budget=none matched-messages=0 tz=-05:00 hidden-tools=2 hidden-tool-results=2 hidden-thinking=1
 conversation project=pr_a9bea395f21dc494 uuid=01912345-6789-7abc-8def-0123456789ab ref=ch_f04d3718e406
 $ rearview agent read ch_f04d3718e406 --match answer -C 0
 --- stdout
@@ -2465,11 +2465,11 @@ m15 19:19:05 slice=match=the context=0 matches=1 anchor=ma_95ccedad674c9d55
 continue read refs=ch_f04d3718e406:m16..m22 match=the context=0 tools=false tool-results=false thinking=false subagents=false
 $ rearview agent read ch_f04d3718e406 --match zzqqxx
 --- stdout
-protocol agent-read cut=none chars=20000 policy=text over-budget=none matched-messages=0 tz=-04:00 hidden-tools=8 hidden-tool-results=6 hidden-thinking=1
+protocol agent-read cut=none chars=20000 policy=text over-budget=none matched-messages=0 tz=-05:00 hidden-tools=8 hidden-tool-results=6 hidden-thinking=1
 conversation project=pr_a9bea395f21dc494 uuid=01912345-6789-7abc-8def-0123456789ab ref=ch_f04d3718e406
 $ rearview agent read ch_f04d3718e406 --match 'zzqq|xxyy'
 --- stdout
-protocol agent-read cut=none chars=20000 policy=text over-budget=none matched-messages=0 tz=-04:00 hidden-tools=8 hidden-tool-results=6 hidden-thinking=1 warnings=1 warning-records=1
+protocol agent-read cut=none chars=20000 policy=text over-budget=none matched-messages=0 tz=-05:00 hidden-tools=8 hidden-tool-results=6 hidden-thinking=1 warnings=1 warning-records=1
 conversation project=pr_a9bea395f21dc494 uuid=01912345-6789-7abc-8def-0123456789ab ref=ch_f04d3718e406
 protocol agent-warning kind=literal-pipe detail=--match%20searched%20for%20the%20literal%20text%20zzqq%7Cxxyy%3B%20to%20match%20any%20of%20several%20texts%2C%20repeat%20the%20flag:%20--match%20zzqq%20--match%20xxyy
 $ rearview agent read ch_f04d3718e406 --match answer --match Sentinel -C 0
@@ -2729,15 +2729,15 @@ s1:m3 19:00:01 slice=lines=1..1 anchor=ma_ed09908ea14107f5
 |  1: grok child answer searchable
 $ rearview agent read ch_982349c13ee4:s1:m3 --match the
 --- stdout
-protocol agent-read cut=none chars=20000 policy=text+subagents over-budget=none matched-messages=0 tz=-04:00
+protocol agent-read cut=none chars=20000 policy=text+subagents over-budget=none matched-messages=0 tz=-05:00
 conversation project=pr_189d5258b8d193e6 uuid=019a0000-0000-7000-8000-000000000001 ref=ch_982349c13ee4
 $ rearview agent read ch_982349c13ee4:s1:m3 --match the -B 0 -A 1
 --- stdout
-protocol agent-read cut=none chars=20000 policy=text+subagents over-budget=none matched-messages=0 tz=-04:00
+protocol agent-read cut=none chars=20000 policy=text+subagents over-budget=none matched-messages=0 tz=-05:00
 conversation project=pr_189d5258b8d193e6 uuid=019a0000-0000-7000-8000-000000000001 ref=ch_982349c13ee4
 $ rearview agent read ch_982349c13ee4:m2..m6 --match the
 --- stdout
-protocol agent-read cut=none chars=20000 policy=text over-budget=none matched-messages=0 tz=-04:00 hidden-tools=2 hidden-tool-results=1 hidden-thinking=1
+protocol agent-read cut=none chars=20000 policy=text over-budget=none matched-messages=0 tz=-05:00 hidden-tools=2 hidden-tool-results=1 hidden-thinking=1
 conversation project=pr_189d5258b8d193e6 uuid=019a0000-0000-7000-8000-000000000001 ref=ch_982349c13ee4
 $ rearview agent read ch_982349c13ee4 --match answer -C 0
 --- stdout
@@ -2761,11 +2761,11 @@ m21 user 19:00:02 slice=match=the context=0 matches=1 anchor=ma_7aafa2b78e7aa984
 | >1: Write the release notes
 $ rearview agent read ch_982349c13ee4 --match zzqqxx
 --- stdout
-protocol agent-read cut=none chars=20000 policy=text over-budget=none matched-messages=0 tz=-04:00 hidden-tools=8 hidden-tool-results=7 hidden-thinking=1 hidden-subagent-messages=3
+protocol agent-read cut=none chars=20000 policy=text over-budget=none matched-messages=0 tz=-05:00 hidden-tools=8 hidden-tool-results=7 hidden-thinking=1 hidden-subagent-messages=3
 conversation project=pr_189d5258b8d193e6 uuid=019a0000-0000-7000-8000-000000000001 ref=ch_982349c13ee4
 $ rearview agent read ch_982349c13ee4 --match 'zzqq|xxyy'
 --- stdout
-protocol agent-read cut=none chars=20000 policy=text over-budget=none matched-messages=0 tz=-04:00 hidden-tools=8 hidden-tool-results=7 hidden-thinking=1 hidden-subagent-messages=3 warnings=1 warning-records=1
+protocol agent-read cut=none chars=20000 policy=text over-budget=none matched-messages=0 tz=-05:00 hidden-tools=8 hidden-tool-results=7 hidden-thinking=1 hidden-subagent-messages=3 warnings=1 warning-records=1
 conversation project=pr_189d5258b8d193e6 uuid=019a0000-0000-7000-8000-000000000001 ref=ch_982349c13ee4
 protocol agent-warning kind=literal-pipe detail=--match%20searched%20for%20the%20literal%20text%20zzqq%7Cxxyy%3B%20to%20match%20any%20of%20several%20texts%2C%20repeat%20the%20flag:%20--match%20zzqq%20--match%20xxyy
 $ rearview agent read ch_982349c13ee4 --match answer --match Sentinel -C 0

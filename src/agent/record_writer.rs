@@ -11,10 +11,10 @@ use crate::agent::call_links::{AnsweredCall, Call, CallAddress};
 use crate::agent::protocol::escape_atom;
 use crate::agent::refs::ResolvedConversation;
 use crate::agent::subagents::{Handle, SubagentTag};
-use crate::agent::time_span::{DayRecords, RecordTime, TimeSpan, output_offset};
+use crate::agent::time_span::{DayRecords, RecordTime, TimeSpan};
 use crate::agent::visibility::ContentVisibility;
 use crate::clock::Zone;
-use chrono::{DateTime, FixedOffset};
+use chrono::FixedOffset;
 use serde_json::Value;
 use std::collections::hash_map::Entry;
 use std::collections::{HashMap, HashSet};
@@ -159,12 +159,9 @@ impl<'e> RecordWriter<'e> {
         }
     }
 
-    /// The offset the header's `tz=` names: the output's first `day`
-    /// record's, or the offset of `written_at` without a `day` record.
-    pub fn header_offset(&self, written_at: DateTime<Zone>) -> FixedOffset {
-        self.days
-            .header_offset()
-            .unwrap_or_else(|| output_offset(None, written_at))
+    /// The offset of the output's first `day` record; `None` without one.
+    pub fn header_offset(&self) -> Option<FixedOffset> {
+        self.days.header_offset()
     }
 
     pub fn into_output(self) -> String {
