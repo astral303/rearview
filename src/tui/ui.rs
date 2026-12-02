@@ -903,8 +903,8 @@ enum GutterMarks<'a> {
 enum FocusInsideMessage<'a> {
     WholeMessage,
     Call(&'a CallRange),
-    /// The rows of a block of the message's text, or of a list's item.
-    TextRows(std::ops::Range<usize>),
+    /// The rows of the focused block of the message's text, or list item.
+    FocusedRows(std::ops::Range<usize>),
 }
 
 impl<'a> GutterMarks<'a> {
@@ -923,7 +923,7 @@ impl<'a> GutterMarks<'a> {
             .and_then(|call| state.call_ranges.get(call));
         let inside = match (call, state.focused_text()) {
             (Some(call), _) => FocusInsideMessage::Call(call),
-            (None, Some(text)) => FocusInsideMessage::TextRows(text.rows),
+            (None, Some(text)) => FocusInsideMessage::FocusedRows(text.rows),
             (None, None) => FocusInsideMessage::WholeMessage,
         };
         Self::Focus {
@@ -947,8 +947,10 @@ impl<'a> GutterMarks<'a> {
             FocusInsideMessage::Call(call) if call.input_to_result_gap().contains(&line_idx) => {
                 GutterMark::FocusedGap
             }
-            FocusInsideMessage::TextRows(rows) if rows.contains(&line_idx) => GutterMark::Focused,
-            FocusInsideMessage::Call(_) | FocusInsideMessage::TextRows(_) => {
+            FocusInsideMessage::FocusedRows(rows) if rows.contains(&line_idx) => {
+                GutterMark::Focused
+            }
+            FocusInsideMessage::Call(_) | FocusInsideMessage::FocusedRows(_) => {
                 GutterMark::RestOfMessage
             }
         }

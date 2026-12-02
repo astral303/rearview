@@ -247,21 +247,37 @@ pub fn extract_call_text<'a>(
     input: BlockLocation,
     result: Option<BlockLocation>,
 ) -> Result<String, String> {
-    let mut output = match content_block_at(&entry_at, input) {
-        Some(ContentBlock::ToolUse {
-            name, tool, input, ..
-        }) => format_tool_call_for_export(name, *tool, input),
-        _ => return Err("Call not found".to_string()),
-    };
+    let (name, tool, input) = call_at(&entry_at, input)?;
+    let mut output = format_tool_call_for_export(name, tool, input);
     if let Some(result) = result {
-        match content_block_at(&entry_at, result) {
-            Some(ContentBlock::ToolResult { content, .. }) => {
-                append_separated(&mut output, &tool_result_display_text(content.as_ref()));
-            }
-            _ => return Err("Result not found".to_string()),
-        }
+        append_separated(&mut output, &result_text_at(&entry_at, result)?);
     }
     Ok(output)
+}
+
+/// The name, tool and input of the call at `input`.
+fn call_at<'a>(
+    entry_at: &impl Fn(usize) -> Option<&'a LogEntry>,
+    input: BlockLocation,
+) -> Result<(&'a str, Tool, &'a serde_json::Value), String> {
+    match content_block_at(entry_at, input) {
+        Some(ContentBlock::ToolUse {
+            name, tool, input, ..
+        }) => Ok((name, *tool, input)),
+        _ => Err("Call not found".to_string()),
+    }
+}
+
+fn result_text_at<'a>(
+    entry_at: &impl Fn(usize) -> Option<&'a LogEntry>,
+    result: BlockLocation,
+) -> Result<String, String> {
+    match content_block_at(entry_at, result) {
+        Some(ContentBlock::ToolResult { content, .. }) => {
+            Ok(tool_result_display_text(content.as_ref()))
+        }
+        _ => Err("Result not found".to_string()),
+    }
 }
 
 fn content_block_at<'a>(
