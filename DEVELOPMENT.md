@@ -73,6 +73,10 @@ Dependency policy:
   between the two versions.
 - Do not trust semantic versioning. A patch or minor update gets the same
   review as a major one.
+- Dependency resolution ignores a crate version published less than 14 days
+  ago (`global-min-publish-age` in `.cargo/config.toml`). To resolve to a
+  younger version, such as a security fix, set
+  `CARGO_REGISTRY_GLOBAL_MIN_PUBLISH_AGE="0 days"` for that one command.
 - Remove a dependency with the last code that uses it. `mise run check`
   fails on an unused dependency (`unused_dependencies` in `Cargo.toml`),
   except a dev-dependency or a dependency that another dependency also

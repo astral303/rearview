@@ -600,6 +600,8 @@
 - Fix refresh and TUI tests failing when other programs load the CPU.
 - `cargo test` no longer links a test binary for `src/main.rs` or starts a
   doc-test run. Neither had tests.
+- Dependency resolution now ignores a crate version published less than 14
+  days ago.
 
 ## v0.6.1 (2026-10-26)
 
