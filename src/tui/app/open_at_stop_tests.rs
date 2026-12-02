@@ -744,7 +744,7 @@ fn semantic_result_without_stop_in_passage_opens_at_its_first_row() {
     );
     assert_eq!(state.search_stops.position, StopPosition::Before(1));
     assert!(
-        status_bar(&app).contains("/ words: granite quarry  passage · 0/2"),
+        status_bar(&app).contains("/ words: granite quarry  0/2  "),
         "the bar shows the search before a stop: {:?}",
         status_bar(&app)
     );
@@ -807,8 +807,8 @@ fn semantic_result_without_any_match_opens_at_passage() {
         focused_message_text(&app)
     );
     assert!(
-        status_bar(&app).contains("/ words: granite quarry  passage · 0/0"),
-        "the bar shows the passage without any stop: {:?}",
+        status_bar(&app).contains("/ words: granite quarry  0/0  "),
+        "the bar shows `0/0` without any stop: {:?}",
         status_bar(&app)
     );
 }
@@ -934,7 +934,7 @@ fn semantic_passage_starting_at_recap_with_thinking_off_shows_recap() {
     );
     assert!(!state.show_thinking, "the thinking mode stays off");
     assert!(
-        status_bar(&app).contains("passage · 0/1"),
+        status_bar(&app).contains("/ words: granite quarry  0/1  "),
         "the bar shows the search before the stop after the recap: {:?}",
         status_bar(&app)
     );
@@ -970,7 +970,7 @@ fn semantic_passage_starting_at_thinking_with_thinking_off_opens_at_reply_text()
         viewer_text(&app)
     );
     assert!(
-        status_bar(&app).contains("passage · 0/1"),
+        status_bar(&app).contains("/ words: granite quarry  0/1  "),
         "the bar shows the search before the stop after the passage: {:?}",
         status_bar(&app)
     );
@@ -1196,7 +1196,7 @@ fn reload_keeps_position_before_stop() {
         "the search stays before the stop after the passage, and the view stays"
     );
     assert!(
-        status_bar(&app).contains("passage · 0/3"),
+        status_bar(&app).contains("/ words: granite quarry  0/3  "),
         "the bar counts the new stop and stays before a stop: {:?}",
         status_bar(&app)
     );

@@ -19,7 +19,7 @@
     and the status bar shows `0/0`.
   - A semantic result opens at the first match in the passage it was ranked
     for. Without one it opens at the passage's first message, and the status
-    bar shows `passage · 0/N`.
+    bar shows `0/N`.
   - Opening a session from a result takes about 1.8x as long (on one
     example session).
 - Show under each result of the list's search the line the viewer opens it

@@ -15,8 +15,7 @@ use crate::search::{LexicalEvidence, ListLine, SearchOrigin};
 use crate::tui::actions_menu::{self, ActionAvailability, SessionAction};
 use crate::tui::app::{
     App, AppMode, DialogMode, HeaderRow, ListSearchMode, LoadingState, OpenSessionStatus,
-    RowCounts, RowLine, SemanticResultMetadata, StopPosition, ViewSearchMode, ViewState,
-    list_lines_per_item,
+    RowCounts, RowLine, SemanticResultMetadata, ViewSearchMode, ViewState, list_lines_per_item,
 };
 use crate::tui::theme::{self, Theme};
 use crate::tui::viewer::{
@@ -1303,14 +1302,8 @@ fn view_search_spans(
     let stops = &state.search_stops;
     let count = app.view_search_status_text().or_else(|| {
         stops.rule.map(|_| {
-            let count = stops.stops.len();
-            match stops.position {
-                StopPosition::Before(_) => format!("passage · 0/{count}"),
-                StopPosition::On(_) => {
-                    let position = stops.current_index().map_or(0, |index| index + 1);
-                    format!("{position}/{count}")
-                }
-            }
+            let stop_number = stops.current_index().map_or(0, |index| index + 1);
+            format!("{stop_number}/{}", stops.stops.len())
         })
     });
     let label = [
@@ -4514,8 +4507,8 @@ mod tests {
     }
 
     #[test]
-    fn bar_before_stop_at_80_columns_shows_passage_count_and_keys() {
-        use crate::tui::app::{ViewStop, ViewStops};
+    fn bar_before_stop_at_80_columns_shows_zero_count_and_keys() {
+        use crate::tui::app::{StopPosition, ViewStop, ViewStops};
         let dir = tempfile::tempdir().unwrap();
         let app = viewer_app(&dir);
         let stop_in_entry = |entry_index| ViewStop {
@@ -4542,10 +4535,11 @@ mod tests {
 
         let line = row_text(&terminal, 0);
 
-        assert!(
-            line.trim_end().ends_with("│  passage · 0/37  Esc clear"),
-            "the count and `Esc` show; the query and the keys to the next and previous \
-             matches are dropped: {line:?}"
+        assert_eq!(
+            line.trim_end(),
+            "  [   1/2   ]  tools·sum Think·off info·off  │  0/37  next  Nprev  Esc clear",
+            "the count, the keys to the next and previous matches, and `Esc` show; the query \
+             is dropped"
         );
     }
 
