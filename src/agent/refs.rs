@@ -393,6 +393,15 @@ impl CallRange {
         (self.first..=self.last).contains(&number)
     }
 
+    /// The last `count` calls of the range; the whole range when it names
+    /// fewer.
+    pub fn last_calls(self, count: usize) -> Self {
+        Self {
+            first: (self.last + 1).saturating_sub(count).max(self.first),
+            last: self.last,
+        }
+    }
+
     /// The numbers of the calls, in order.
     pub fn numbers(self) -> std::ops::RangeInclusive<usize> {
         self.first..=self.last
@@ -524,10 +533,10 @@ impl RefCommand {
     fn forms(self) -> &'static str {
         match self {
             Self::Read => {
-                "after the conversation ref, use mN, mA..mB, mA.., mN.K for one call, sN, or sN:mN, sN:mA..mB, sN:mA.., sN:mN.K for a sub-agent's messages; pass an ma_ anchor with --anchor"
+                "after the conversation ref, use mN, mA..mB, mA.., mN.K or mN.K..L for calls, sN, or sN:mN, sN:mA..mB, sN:mA.., sN:mN.K for a sub-agent's messages; pass an ma_ anchor with --anchor"
             }
             Self::Outline | Self::Within => {
-                "after the conversation ref, use mN, mA..mB, mA.., mN.K for one call, sN, or sN:mN, sN:mA..mB, sN:mA.., sN:mN.K for a sub-agent's messages"
+                "after the conversation ref, use mN, mA..mB, mA.., mN.K or mN.K..L for calls, sN, or sN:mN, sN:mA..mB, sN:mA.., sN:mN.K for a sub-agent's messages"
             }
         }
     }
@@ -568,9 +577,16 @@ fn parse_ref(input: &str, command: RefCommand) -> Result<ReadRef> {
         match messages {
             None => reference.subagent = Some(thread_handle(thread)),
             Some(messages) => {
-                if let Some((message, call)) = parse_call_address(messages) {
+                if let Some((message, calls)) = parse_call_address(messages) {
+                    if calls.first > calls.last {
+                        return Err(AgentError::invalid_ref(
+                            part,
+                            "call range start must not be after end",
+                        )
+                        .into());
+                    }
                     reference.range = Some(ThreadRange::one(thread, message));
-                    reference.call = Some(CallRange::one(call));
+                    reference.call = Some(calls);
                 } else {
                     reference.range = Some(parse_thread_range(thread, messages)?);
                 }
@@ -636,10 +652,10 @@ fn parse_thread_range(thread: Thread, input: &str) -> Result<ThreadRange> {
     })
 }
 
-/// The message and call numbers of a call's address, `m1006.15`; `None`
-/// for any other text.
-fn parse_call_address(part: &str) -> Option<(usize, usize)> {
-    let (message, call) = part.strip_prefix('m')?.split_once('.')?;
+/// The message number and the calls of a call's address, `m1006.15`, or of
+/// a range of calls, `m1006.4..15`; `None` for any other text.
+fn parse_call_address(part: &str) -> Option<(usize, CallRange)> {
+    let (message, calls) = part.strip_prefix('m')?.split_once('.')?;
     let number = |digits: &str| {
         digits
             .bytes()
@@ -648,7 +664,14 @@ fn parse_call_address(part: &str) -> Option<(usize, usize)> {
             .flatten()
             .filter(|&number| number > 0)
     };
-    Some((number(message)?, number(call)?))
+    let calls = match calls.split_once("..") {
+        Some((first, last)) => CallRange {
+            first: number(first)?,
+            last: number(last)?,
+        },
+        None => CallRange::one(number(calls)?),
+    };
+    Some((number(message)?, calls))
 }
 
 /// True for a part after the conversation ref that reads as a message ref,
@@ -2091,6 +2114,50 @@ mod tests {
                 Some(CallRange::one(15))
             )
         );
+    }
+
+    #[test]
+    fn call_range_names_its_message_and_calls() {
+        for (reference, thread) in [
+            ("ch_12345678:m7.2..4", Thread::Parent),
+            ("ch_12345678:s3:m7.2..4", Thread::Subagent(3)),
+        ] {
+            let parsed = parse_read_ref(reference).unwrap();
+
+            assert_eq!(
+                (parsed.range, parsed.call),
+                (
+                    Some(ThreadRange::one(thread, 7)),
+                    Some(CallRange { first: 2, last: 4 })
+                ),
+                "{reference}"
+            );
+            assert_eq!(
+                parsed.address().as_deref(),
+                reference.strip_prefix("ch_12345678:")
+            );
+        }
+        assert_eq!(
+            parse_read_ref("ch_12345678:m7.2..2")
+                .unwrap()
+                .address()
+                .as_deref(),
+            Some("m7.2"),
+            "a range of one call names it as its address does"
+        );
+        for (reference, detail) in [
+            (
+                "ch_12345678:m7.4..2",
+                "call range start must not be after end",
+            ),
+            ("ch_12345678:m7.2..m7.4", "invalid message ref; expected mN"),
+        ] {
+            assert_eq!(
+                agent_error_kind_and_detail(parse_read_ref(reference).unwrap_err()),
+                (AgentErrorKind::InvalidRef, detail.to_owned()),
+                "{reference}"
+            );
+        }
     }
 
     #[test]

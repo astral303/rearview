@@ -489,8 +489,43 @@ fn call_address_leaves_out_rest_of_its_message() {
     );
 }
 
-/// The output of each command differs from the output of the command beside
-/// it: the names of those that differ.
+/// A range of one call reads, outlines and searches what the call's address
+/// does.
+#[test]
+fn range_of_one_call_names_what_the_call_names() {
+    let session = ClaudeSession::new();
+    session.assert_prints(&[(
+        "read REF:m2.1..1",
+        "protocol agent-read cut=none chars=20000 policy=text+tools+tool-results over-budget=none \
+         tz=-04:00\n\
+         CONVERSATION\n\
+         day 2026-09-01\n\
+         m2.1 06:00:02 result=m3\n\
+         | Bash: ls TOOL_CALL_SENTINEL\n\
+         m3 06:00:03 call=m2.1\n\
+         | TOOL_RESULT_SENTINEL\n\
+         | plugin.json\n",
+    )]);
+    let differing = differing_outputs(
+        &session,
+        &[
+            ("outline REF:m2.1..1", "outline REF:m2.1"),
+            (
+                "within REF:s2:m2.1..1 Subagent --mode lexical",
+                "within REF:s2:m2.1 Subagent --mode lexical",
+            ),
+            (
+                "read REF:m2.1..1 --match TOOL",
+                "read REF:m2.1 --match TOOL",
+            ),
+        ],
+    );
+    assert!(differing.is_empty(), "{}", differing.join("\n\n"));
+}
+
+/// A message for each of `pairs` that differs, with both outputs. A pair
+/// differs when its first command prints another output than the second, or
+/// an error.
 fn differing_outputs(session: &ClaudeSession, pairs: &[(&str, &str)]) -> Vec<String> {
     pairs
         .iter()

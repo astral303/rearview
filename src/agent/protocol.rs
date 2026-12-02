@@ -1494,9 +1494,23 @@ pub fn format_read_with_warnings(
                 .copied()
                 .filter(|message| is_in_window(message, options.window)),
         ));
-        if let ReadPriority::Tail(count) = &priority {
-            selected = tail_messages(request, selected, index, *count, &shape);
-        }
+        let last_calls;
+        let request = match (&priority, request.call) {
+            // A tail counts a call and its results as one.
+            (ReadPriority::Tail(count), Some(calls)) => {
+                last_calls = ReadRequest {
+                    call: Some(calls.last_calls(count.get())),
+                    ..request.clone()
+                };
+                selected = requested_messages(&last_calls, index)?;
+                &last_calls
+            }
+            (ReadPriority::Tail(count), None) => {
+                selected = tail_messages(request, selected, index, *count, &shape);
+                request
+            }
+            _ => request,
+        };
         let mut request_entries = read_entries(request, selected, index, &shape)?;
         match slice {
             Some(ReadSlice::Match { texts, context }) => {
@@ -1883,8 +1897,8 @@ fn outline_records_text(records: &[OutlineRecord], offset: FixedOffset) -> Strin
 
 /// The outline at the smallest segment size, from `OUTLINE_MIN_SEGMENT_SIZE`
 /// up, that fits `budget`. `None` when one segment holding every visible
-/// message does not fit, or, in a session of 20 or fewer visible messages,
-/// when one record per message does not fit.
+/// message does not fit, or, when [`OutlineMessages::records`] prints the
+/// same records at every size, when those records do not fit.
 fn fitted_outline(
     messages: &OutlineMessages<'_>,
     budget: usize,
@@ -1987,6 +2001,9 @@ struct OutlineMessages<'a> {
     /// True for an outline of the session's own messages; false for a
     /// sub-agent's.
     of_own_messages: bool,
+    /// True for an outline of a call's address: it prints the record of each
+    /// call and of each result, whatever their count.
+    of_addressed_calls: bool,
     /// The offset the header's `tz=` names: that of the outline's first time
     /// and of its first `day` record, or of the session's first time when
     /// the outline doesn't show a time.
@@ -2082,6 +2099,7 @@ impl<'a> OutlineMessages<'a> {
             addresses: &index.addresses,
             segment_starts,
             of_own_messages,
+            of_addressed_calls: request.call.is_some(),
             requested: requested_runs,
             chars_before,
             times: RangeSpans::new(visible.iter().map(|message| message.times).collect()),
@@ -2152,13 +2170,14 @@ impl<'a> OutlineMessages<'a> {
         self.snippets[index].get_or_init(|| snippet(&self.visible[index].content.text))
     }
 
-    /// One record per message in a short session; otherwise one per
-    /// `segment_size` messages. An outline of the session's own messages
-    /// ends each segment at a group's end: a segment holds whole groups, at
-    /// most `segment_size` messages, or one group longer than that.
+    /// One record per message in a short session, or per call and result
+    /// in an outline of a call's address; otherwise one per `segment_size`
+    /// messages. An outline of the session's own messages ends each segment
+    /// at a group's end: a segment contains whole groups, at most
+    /// `segment_size` messages, or one group longer than that.
     fn records(&self, segment_size: usize) -> Vec<OutlineRecord> {
         let count = self.len();
-        if count <= OUTLINE_SHORT_MESSAGE_LIMIT {
+        if count <= OUTLINE_SHORT_MESSAGE_LIMIT || self.of_addressed_calls {
             return (0..count)
                 .flat_map(|index| self.message_records(index))
                 .collect();
@@ -2623,8 +2642,7 @@ fn subagent_messages<'a>(
 
 /// `selected` from its `count`th-last shown message of the counted thread
 /// onwards; all of `selected` when fewer than `count` of them show. A read
-/// of a sub-agent counts its messages, any other read the session's own. A
-/// call and its results count as one.
+/// of a sub-agent counts its messages, any other read the session's own.
 fn tail_messages<'a>(
     request: &ReadRequest<'a>,
     mut selected: Vec<&'a AgentMessage>,
@@ -2632,9 +2650,6 @@ fn tail_messages<'a>(
     count: NonZeroUsize,
     shape: &ReadShape<'_>,
 ) -> Vec<&'a AgentMessage> {
-    if request.call.is_some() {
-        return selected;
-    }
     let start = selected
         .iter()
         .enumerate()
@@ -10868,6 +10883,118 @@ mod tests {
                 && output.contains("\nm2 call=m1.1 slice=match=o context=0 matches=1 anchor=ma_")
                 && output.contains("\nm3 call=m1.1 slice=match=o context=0 matches=1 anchor=ma_"),
             "{output}"
+        );
+    }
+
+    /// A read hiding the results of m1's two calls names them `calls=m1.1..2`,
+    /// and that address reads both calls with their results, and outlines
+    /// them.
+    #[test]
+    fn printed_range_of_calls_reads_each_call_with_its_result() {
+        let transcript = two_calls_and_their_results();
+        let hidden = read_typed_ref(&transcript, "m2..m3", None, options());
+        let calls = hidden
+            .lines()
+            .find_map(|line| crate::agent::test_support::atom(line, "calls"))
+            .unwrap_or_else(|| panic!("the read names the calls of its hidden results:\n{hidden}"));
+
+        let read = read_typed_ref(&transcript, calls, None, options());
+        let outline = outline_typed_ref(&transcript, calls, options()).unwrap();
+
+        assert_eq!(calls, "m1.1..2");
+        assert!(
+            read.ends_with(
+                "\nm1.1 result=m2\n| Bash: cd src\n|   cargo test\n\
+                 m1.2 result=m3\n| Bash: cargo clippy\n\
+                 m2 call=m1.1\n| ok\nm3 call=m1.2\n| clean\n"
+            ),
+            "{read}"
+        );
+        assert!(
+            outline.ends_with(
+                "\nm1.1 result=m2 chars=25 | Bash: cd src cargo test\n\
+                 m1.2 result=m3 chars=18 | Bash: cargo clippy\n\
+                 m2 call=m1.1 tool=Bash chars=2 | ok\n\
+                 m3 call=m1.2 tool=Bash chars=5 | clean\n"
+            ),
+            "{outline}"
+        );
+    }
+
+    /// m1 runs `count` calls, and each later message contains one call's
+    /// result, as Claude Code writes them: m2 the result of m1.1.
+    fn calls_with_results_in_messages_of_their_own(count: usize) -> AgentTranscript {
+        use AgentMessageRole::{Assistant, User};
+        let calls = (1..=count)
+            .map(|number| {
+                call_with_id(
+                    &number.to_string(),
+                    "Bash",
+                    &format!("echo {number}"),
+                    source(Assistant),
+                )
+            })
+            .collect();
+        let results = (1..=count).map(|number| {
+            message(
+                number + 1,
+                User,
+                vec![result_for(&number.to_string(), "ok", source(User))],
+            )
+        });
+        transcript(
+            std::iter::once(message(1, Assistant, calls))
+                .chain(results)
+                .collect(),
+        )
+    }
+
+    #[test]
+    fn outline_of_calls_prints_each_call_and_result_past_short_outline_limit() {
+        let count = OUTLINE_SHORT_MESSAGE_LIMIT + 1;
+        let transcript = calls_with_results_in_messages_of_their_own(count);
+
+        let outline = outline_typed_ref(&transcript, &format!("m1.1..{count}"), options()).unwrap();
+
+        let expected = (1..=count)
+            .map(|number| format!("m1.{number}"))
+            .chain((2..=count + 1).map(|number| format!("m{number}")))
+            .collect::<Vec<_>>();
+        assert_eq!(
+            addresses(&outline),
+            expected,
+            "the outline prints the record of each call and of each result:\n{outline}"
+        );
+        assert!(
+            !outline.lines().any(|line| line.starts_with("seg ")),
+            "the outline doesn't print seg records:\n{outline}"
+        );
+    }
+
+    #[test]
+    fn tail_of_call_range_reads_its_last_calls_with_their_results() {
+        let transcript = calls_with_results_in_messages_of_their_own(3);
+        let resolved = resolved("session.jsonl");
+        let read_of = |calls| ReadRequest {
+            range: Some(MessageRange::single(1)),
+            call: Some(calls),
+            shortened_to: None,
+            widened_from_call: false,
+            ..whole_session_request(&resolved, &transcript)
+        };
+
+        let last_two = read_tails(&[read_of(CallRange { first: 1, last: 3 })], 2, options());
+        let one_call = read_tails(&[read_of(CallRange::one(2))], 1, options());
+
+        assert_eq!(
+            addresses(&last_two),
+            ["m1.2", "m1.3", "m3", "m4"],
+            "--tail 2 reads the range's last two calls and their results:\n{last_two}"
+        );
+        assert_eq!(
+            addresses(&one_call),
+            ["m1.2", "m3"],
+            "--tail 1 reads one call and its result:\n{one_call}"
         );
     }
 

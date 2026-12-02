@@ -156,9 +156,10 @@ the protocol adds it here, in the same pull request:
   nearest useful answer and reports what it did:
   - Every command that accepts a ref accepts every address a command
     prints, and applies to the messages at that address.
-  - A call's address, `m7.2`, names the call and its results on every
-    command: `outline` prints a record for each, `within` searches them and
-    `--match` slices them. The rest of the call's message is outside it.
+  - A call's address, `m7.2`, or a range of calls, `m7.2..4`, names the
+    calls and their results on every command: `outline` prints a record for
+    each, `within` searches them and `--match` slices them. The rest of the
+    calls' message is outside it.
   - A flag has one meaning on every command. A command accepts a flag that
     changes nothing for it.
   - Where grep or another common tool has a name and a behaviour for a
