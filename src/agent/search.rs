@@ -2105,6 +2105,17 @@ fn origin_rank(hit: &AgentOutputHit) -> (usize, u8) {
 }
 
 fn sort_output_hits(hits: &mut [AgentOutputHit]) {
+    sort_output_hits_breaking_session_ties(hits, |a, b| {
+        a.conversation_ref.cmp(&b.conversation_ref)
+    });
+}
+
+/// `hits` in output order; `session_order` orders two hits of different
+/// sessions that tie on every other key.
+fn sort_output_hits_breaking_session_ties(
+    hits: &mut [AgentOutputHit],
+    session_order: impl Fn(&AgentOutputHit, &AgentOutputHit) -> Ordering,
+) {
     hits.sort_by(|a, b| {
         score_bucket(b.score)
             .cmp(&score_bucket(a.score))
@@ -2116,7 +2127,7 @@ fn sort_output_hits(hits: &mut [AgentOutputHit]) {
                     .unwrap_or(Ordering::Equal)
             })
             .then_with(|| source_rank(a.source).cmp(&source_rank(b.source)))
-            .then_with(|| a.conversation_ref.cmp(&b.conversation_ref))
+            .then_with(|| session_order(a, b))
             .then_with(|| a.hit_range.start.cmp(&b.hit_range.start))
     });
 }
