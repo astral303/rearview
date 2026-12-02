@@ -255,6 +255,24 @@ pub fn extract_call_text<'a>(
     Ok(output)
 }
 
+/// The text the call at `input` carried, without the tool's label
+/// ([`tool_format::carried_text`]).
+pub fn extract_invocation_text<'a>(
+    entry_at: impl Fn(usize) -> Option<&'a LogEntry>,
+    input: BlockLocation,
+) -> Result<String, String> {
+    let (name, tool, input) = call_at(&entry_at, input)?;
+    Ok(tool_format::carried_text(name, tool, input))
+}
+
+/// The full text of the result at `result`, as [`extract_call_text`] has it.
+pub fn extract_result_text<'a>(
+    entry_at: impl Fn(usize) -> Option<&'a LogEntry>,
+    result: BlockLocation,
+) -> Result<String, String> {
+    result_text_at(&entry_at, result)
+}
+
 /// The name, tool and input of the call at `input`.
 fn call_at<'a>(
     entry_at: &impl Fn(usize) -> Option<&'a LogEntry>,

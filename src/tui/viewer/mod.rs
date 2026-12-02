@@ -230,6 +230,14 @@ impl CallRange {
         std::iter::once(&self.input).chain(self.result.as_ref())
     }
 
+    /// `None` for the result of a call without one.
+    pub fn area(&self, part: CallPart) -> Option<&CallArea> {
+        match part {
+            CallPart::Invocation => Some(&self.input),
+            CallPart::Result => self.result.as_ref(),
+        }
+    }
+
     /// Other calls' rows may sit here; empty without a result.
     pub fn input_to_result_gap(&self) -> std::ops::Range<usize> {
         let end = self
@@ -257,6 +265,15 @@ impl CallRange {
         self.areas()
             .any(|area| area.start_line < rows.end && area.end_line > rows.start)
     }
+}
+
+/// A part of a tool call, focused and copied on its own.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CallPart {
+    /// The call's header and body rows.
+    Invocation,
+    /// The rows of the result answering the call.
+    Result,
 }
 
 /// The rows one tool-output id was rendered to, `end_line` exclusive.

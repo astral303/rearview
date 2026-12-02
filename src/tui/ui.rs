@@ -885,7 +885,8 @@ enum GutterMark {
     Focused,
     /// A row between the focused call's input and its result.
     FocusedGap,
-    /// A row of the focused message outside its focused call or block.
+    /// A row of the focused message outside its focused call, part of a
+    /// call or block.
     RestOfMessage,
 }
 
@@ -903,7 +904,8 @@ enum GutterMarks<'a> {
 enum FocusInsideMessage<'a> {
     WholeMessage,
     Call(&'a CallRange),
-    /// The rows of the focused block of the message's text, or list item.
+    /// The rows of the focused part of a call, block of the message's text,
+    /// or list item.
     FocusedRows(std::ops::Range<usize>),
 }
 
@@ -921,10 +923,11 @@ impl<'a> GutterMarks<'a> {
         let call = state
             .focused_call()
             .and_then(|call| state.call_ranges.get(call));
-        let inside = match (call, state.focused_text()) {
-            (Some(call), _) => FocusInsideMessage::Call(call),
-            (None, Some(text)) => FocusInsideMessage::FocusedRows(text.rows),
-            (None, None) => FocusInsideMessage::WholeMessage,
+        let inside = match (call, state.focused_call_part(), state.focused_text()) {
+            (_, Some((_, part)), _) => FocusInsideMessage::FocusedRows(part.rows()),
+            (Some(call), None, _) => FocusInsideMessage::Call(call),
+            (None, _, Some(text)) => FocusInsideMessage::FocusedRows(text.rows),
+            (None, _, None) => FocusInsideMessage::WholeMessage,
         };
         Self::Focus {
             message: message.rows(),
@@ -1974,11 +1977,11 @@ fn render_help_overlay(
             ("k / ↑".into(), "Scroll up"),
             ("Wheel".into(), "Scroll"),
             ("Click".into(), "Expand / collapse tool row"),
-            ("J / ]".into(), "Next message / call / block"),
-            ("K / [".into(), "Previous message / call / block"),
+            ("J / ]".into(), "Next message / call / part / block"),
+            ("K / [".into(), "Previous message / call / part / block"),
             ("Enter".into(), "Expand / collapse run or call"),
-            ("→".into(), "Expand run or call; enter blocks"),
-            ("←".into(), "Collapse / leave call, run or block"),
+            ("→".into(), "Expand run or call; enter call or blocks"),
+            ("←".into(), "Collapse / leave part, call, run or block"),
             ("d / Ctrl+D".into(), "Half page down"),
             ("u / Ctrl+U".into(), "Half page up"),
             ("g / Home".into(), "Jump to top"),
@@ -1990,7 +1993,7 @@ fn render_help_overlay(
             ("T".into(), "Toggle thinking"),
             ("i".into(), "Toggle timing"),
             ("e".into(), "Export to file"),
-            ("y".into(), "Copy message / call / block, or menu"),
+            ("y".into(), "Copy message / call / part / block, or menu"),
             ("p".into(), "Show file path"),
             ("Y".into(), "Copy path"),
             ("I".into(), "Copy session ID"),
@@ -2986,6 +2989,81 @@ mod tests {
                 "line {line}: the rows `▌` marks have the focus background"
             );
         }
+    }
+
+    #[test]
+    fn gutter_marks_focused_invocation_or_result_alone() {
+        use crate::tui::viewer::CallPart;
+        use crossterm::event::{KeyCode, KeyModifiers};
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("run.jsonl");
+        std::fs::write(
+            &path,
+            concat!(
+                r#"{"type":"user","message":{"role":"user","content":"run it"}}"#,
+                "\n",
+                r#"{"type":"assistant","message":{"role":"assistant","content":[{"type":"tool_use","id":"toolu_1","name":"Bash","input":{"command":"one\ntwo"}},{"type":"tool_use","id":"toolu_2","name":"Read","input":{"file_path":"src/lib.rs"}}]}}"#,
+                "\n",
+                r#"{"type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_1","content":"ok\ndone"}]}}"#,
+                "\n",
+            ),
+        )
+        .unwrap();
+        let mut app = viewer_on_cached_session(&path, 80);
+        for code in [KeyCode::Char('J'), KeyCode::Right] {
+            app.handle_key(code, KeyModifiers::empty(), 17);
+            crate::tui::app::test_waits::finish_view_render(&mut app, 17);
+        }
+        // The run's rows: its heading, the Bash call's two rows, the Read's
+        // row with a blank on either side, the Bash result's two rows.
+        let marks_of_run = |app: &App| {
+            let state = view_state(app);
+            let mut terminal = Terminal::new(TestBackend::new(80, 17)).unwrap();
+            terminal
+                .draw(|frame| render_view_content(frame, state, frame.area(), app.clock().now()))
+                .unwrap();
+            let rows = state.message_ranges[1].rows();
+            assert_eq!(rows.len(), 8, "the run's rows: {rows:?}");
+            rows.map(|line| {
+                let row = row_text(&terminal, line as u16);
+                let mark = row.chars().next().unwrap();
+                assert_eq!(
+                    content_background(&terminal, line as u16),
+                    background_of_mark(mark),
+                    "line {line}: the rows with the `▌` mark have the focus background"
+                );
+                let expected_color = match mark {
+                    '▌' => th().accent,
+                    _ => th().text_muted,
+                };
+                assert_eq!(
+                    cell_fg(&terminal, 0, line as u16),
+                    rgb(expected_color),
+                    "line {line}: the `▌` mark is the accent colour, the `▏` mark muted"
+                );
+                mark
+            })
+            .collect::<String>()
+        };
+
+        app.handle_key(KeyCode::Right, KeyModifiers::empty(), 17);
+        assert_eq!(
+            view_state(&app).focused_call_part().map(|(part, _)| part),
+            Some(CallPart::Invocation)
+        );
+        assert_eq!(
+            marks_of_run(&app),
+            "▏▌▌▏▏▏▏▏",
+            "the invocation's rows are marked, the rest of the run dimly"
+        );
+
+        app.handle_key(KeyCode::Char('J'), KeyModifiers::empty(), 17);
+        assert_eq!(
+            marks_of_run(&app),
+            "▏▏▏▏▏▏▌▌",
+            "the result's rows are marked, the rest of the run and the gap dimly"
+        );
     }
 
     /// The background of row `y`'s content area, its first and last cells

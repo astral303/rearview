@@ -28,6 +28,7 @@ use std::sync::mpsc;
 use std::time::Duration;
 
 mod actions_state;
+mod call_part_focus;
 mod dialog_state;
 mod exact_literal;
 mod input_controller;
@@ -1419,6 +1420,9 @@ mod shown_name_tests;
 
 #[cfg(test)]
 mod text_block_tests;
+
+#[cfg(test)]
+mod call_part_tests;
 
 #[cfg(test)]
 pub(crate) mod delete_tests;

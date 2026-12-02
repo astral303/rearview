@@ -325,7 +325,7 @@ pub(super) fn record_copied_text(text: &str) -> Result<ClipboardDestination, Str
 
 /// Run `action` and return what the app copied during it. Every test on this
 /// thread shares the one buffer, so each read starts by clearing it.
-fn copied_during(app: &mut App, action: impl FnOnce(&mut App)) -> Vec<String> {
+pub(super) fn copied_during(app: &mut App, action: impl FnOnce(&mut App)) -> Vec<String> {
     COPIED_TEXT.with(|copied| copied.borrow_mut().clear());
     action(app);
     COPIED_TEXT.with(|copied| std::mem::take(&mut *copied.borrow_mut()))
@@ -1504,7 +1504,7 @@ fn enter_while_typing_search_commits_it() {
     assert_eq!(expanded_tool_count(&app), 0);
 }
 
-fn search_view_for(app: &mut App, query: &str) {
+pub(super) fn search_view_for(app: &mut App, query: &str) {
     press(app, KeyCode::Char('/'));
     for c in query.chars() {
         press(app, KeyCode::Char(c));
