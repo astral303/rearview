@@ -10,7 +10,7 @@ use crate::agent::record_writer::{
     OverBudgetRecord, RecordSize, RecordWriter, continue_read_record, conversation_record,
     handles_field, message_record_start, read_record,
 };
-use crate::agent::refs::{MessageRange, ResolvedConversation, ThreadRange};
+use crate::agent::refs::{CallRange, MessageRange, ResolvedConversation, ThreadRange};
 use crate::agent::sanitize::sanitize_agent_text;
 use crate::agent::subagents::{Handle, SubagentHandles, SubagentTag, Subagents};
 use crate::agent::time_span::{
@@ -156,9 +156,9 @@ pub struct ReadRequest<'a> {
     /// and its reports too. With `range` (`REF:s3:m2..m5`), its messages in
     /// that range.
     pub subagent: Option<Handle>,
-    /// The number of the call read alone, in the message `range` names,
-    /// with the messages holding its result.
-    pub call: Option<usize>,
+    /// The calls read alone, in the message `range` names, with the
+    /// messages holding their results.
+    pub call: Option<CallRange>,
     /// The thread's last message, when the ref's range ended past it and
     /// was shortened to it: `last=` in the header.
     pub shortened_to: Option<ThreadRange>,
@@ -226,8 +226,8 @@ impl ReadRequest<'_> {
         }
     }
 
-    /// The number of the call read alone when `message` contains it.
-    fn call_in(&self, message: &AgentMessage) -> Option<usize> {
+    /// The calls read alone when `message` contains them.
+    fn call_in(&self, message: &AgentMessage) -> Option<CallRange> {
         self.call
             .filter(|_| self.called_message() == Some(message.ordinal))
     }
@@ -356,18 +356,20 @@ impl<'a> RenderedMessage<'a> {
         }
     }
 
-    /// Show the message's call `number` alone, with its result when the
-    /// message holds it, for a read of that call. Their lines keep the
+    /// Show the message's `calls` alone, with their results when the
+    /// message holds them, for a read of those calls. Their lines keep the
     /// message's numbers, so an omission names the lines `--lines` reads.
-    fn keep_call_alone(&mut self, number: usize) {
+    fn keep_calls_alone(&mut self, calls: CallRange) {
         let content = &self.content;
         debug_assert!(
             matches!(content.numbering, LineNumbering::Own),
             "a call read alone shows the call's whole text, without a slice"
         );
         let is_kept = |owner| match owner {
-            BlockOwner::Call(call) => content.calls[call].address.number == number,
-            BlockOwner::Result(result) => content.results[result].call.address.number == number,
+            BlockOwner::Call(call) => calls.contains(content.calls[call].address.number),
+            BlockOwner::Result(result) => {
+                calls.contains(content.results[result].call.address.number)
+            }
             BlockOwner::Message => false,
         };
         let line_numbers = content
@@ -377,21 +379,21 @@ impl<'a> RenderedMessage<'a> {
             .flat_map(|block| block.first_line + 1..=block.first_line + block.lines)
             .map(Some)
             .collect();
-        let calls = content
+        let kept_calls = content
             .calls
             .iter()
-            .filter(|call| call.address.number == number)
+            .filter(|call| calls.contains(call.address.number))
             .cloned()
             .collect();
         let results = content
             .results
             .iter()
-            .filter(|result| result.call.address.number == number)
+            .filter(|result| calls.contains(result.call.address.number))
             .cloned()
             .collect();
         self.content = MessageContent::new(
             String::new(),
-            calls,
+            kept_calls,
             results,
             LineNumbering::Part(line_numbers),
         );
@@ -2351,11 +2353,11 @@ fn requested_messages<'a>(
     request: &ReadRequest<'a>,
     index: &TranscriptIndex<'_>,
 ) -> Result<Vec<&'a AgentMessage>> {
-    if let Some(number) = request.call {
+    if let Some(calls) = request.call {
         let ordinal = request.called_message().ok_or_else(|| {
             AgentError::out_of_range(None, "the call's message is not in the transcript")
         })?;
-        return call_messages(request.transcript, index, ordinal, number);
+        return call_messages(request.transcript, index, ordinal, calls);
     }
     match (request.subagent, request.range) {
         (Some(handle), None) => subagent_messages(request.transcript, &index.subagents, handle),
@@ -2377,13 +2379,13 @@ pub fn requested_ordinals(request: &ReadRequest<'_>) -> Result<BTreeSet<usize>> 
         .collect())
 }
 
-/// The message holding call `number` of message `ordinal`, and the messages
-/// holding its result. A call the message does not hold is `out-of-range`.
+/// Message `ordinal`, holding `calls`, and the messages holding their
+/// results. A call the message does not hold is `out-of-range`.
 fn call_messages<'a>(
     transcript: &'a AgentTranscript,
     index: &TranscriptIndex<'_>,
     ordinal: usize,
-    number: usize,
+    calls: CallRange,
 ) -> Result<Vec<&'a AgentMessage>> {
     let addresses = &index.addresses;
     let message = selected_messages(transcript, Some(MessageRange::single(ordinal)))
@@ -2398,21 +2400,24 @@ fn call_messages<'a>(
                 ),
             )
         })?;
-    let calls = numbered_calls(message).collect::<Vec<_>>();
-    let call = number.checked_sub(1).and_then(|index| calls.get(index));
-    let Some((_, AgentMessagePart::ToolUse { id, .. })) = call else {
-        return Err(AgentError::out_of_range(
-            None,
-            format!(
-                "call {} exceeds message {}'s {} calls",
-                addresses.call(CallAddress { ordinal, number }),
-                addresses.message(ordinal),
-                calls.len()
-            ),
-        )
-        .into());
-    };
-    let results = index.links.results_of(message, id);
+    let numbered = numbered_calls(message).collect::<Vec<_>>();
+    let mut results = Vec::new();
+    for number in calls.numbers() {
+        let call = number.checked_sub(1).and_then(|index| numbered.get(index));
+        let Some((_, AgentMessagePart::ToolUse { id, .. })) = call else {
+            return Err(AgentError::out_of_range(
+                None,
+                format!(
+                    "call {} exceeds message {}'s {} calls",
+                    addresses.call(CallAddress { ordinal, number }),
+                    addresses.message(ordinal),
+                    numbered.len()
+                ),
+            )
+            .into());
+        };
+        results.extend(index.links.results_of(message, id));
+    }
     Ok(transcript
         .messages
         .iter()
@@ -2676,8 +2681,8 @@ fn read_entries<'a>(
                 rendered.name_subagents(&index.subagents);
                 let mut rendered = apply_read_slice(rendered, shape.slice)?;
                 let hidden = match request.call_in(message) {
-                    Some(number) => {
-                        rendered.keep_call_alone(number);
+                    Some(calls) => {
+                        rendered.keep_calls_alone(calls);
                         HiddenParts::default()
                     }
                     None => {
@@ -10552,7 +10557,7 @@ mod tests {
         let resolved = resolved("session.jsonl");
         let request = ReadRequest {
             range: Some(MessageRange::single(ordinal)),
-            call: Some(number),
+            call: Some(CallRange::one(number)),
             shortened_to: None,
             widened_from_call: false,
             ..whole_session_request(&resolved, transcript)
@@ -10800,7 +10805,7 @@ mod tests {
         let resolved = resolved("session.jsonl");
         let first_call_of = |ordinal| ReadRequest {
             range: Some(MessageRange::single(ordinal)),
-            call: Some(1),
+            call: Some(CallRange::one(1)),
             shortened_to: None,
             widened_from_call: false,
             ..whole_session_request(&resolved, &transcript)
@@ -10872,7 +10877,7 @@ mod tests {
             };
             let second_call = ReadRequest {
                 range: Some(MessageRange::single(3)),
-                call: Some(1),
+                call: Some(CallRange::one(1)),
                 shortened_to: None,
                 widened_from_call: false,
                 ..whole_session_request(&resolved, &transcript)
@@ -10902,7 +10907,7 @@ mod tests {
             let resolved = resolved("session.jsonl");
             let first_call = ReadRequest {
                 range: Some(MessageRange::single(1)),
-                call: Some(1),
+                call: Some(CallRange::one(1)),
                 shortened_to: None,
                 widened_from_call: false,
                 ..whole_session_request(&resolved, &transcript)
@@ -10993,7 +10998,7 @@ mod tests {
         let edit_alone = format_read(
             &[ReadRequest {
                 range: Some(MessageRange::single(1)),
-                call: Some(1),
+                call: Some(CallRange::one(1)),
                 shortened_to: None,
                 widened_from_call: false,
                 ..whole_session_request(&resolved, &transcript)

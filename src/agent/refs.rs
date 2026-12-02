@@ -372,15 +372,41 @@ impl std::fmt::Display for ThreadRange {
     }
 }
 
+/// Calls of one message a call's address names, by their numbers in the
+/// message, both ends included: `.2` of `m7.2`.
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub struct CallRange {
+    pub first: usize,
+    pub last: usize,
+}
+
+impl CallRange {
+    /// Call `number` alone.
+    pub fn one(number: usize) -> Self {
+        Self {
+            first: number,
+            last: number,
+        }
+    }
+
+    pub fn contains(self, number: usize) -> bool {
+        (self.first..=self.last).contains(&number)
+    }
+
+    /// The numbers of the calls, in order.
+    pub fn numbers(self) -> std::ops::RangeInclusive<usize> {
+        self.first..=self.last
+    }
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ReadRef {
     pub conversation: String,
     pub range: Option<ThreadRange>,
     /// `REF:sN`: the handle of the sub-agent to read alone.
     pub subagent: Option<usize>,
-    /// `REF:mN.K`: the number of the call to read alone, in the message
-    /// `range` names.
-    pub call: Option<usize>,
+    /// `REF:mN.K`: the calls to read alone, in the message `range` names.
+    pub call: Option<CallRange>,
     /// The range the ref named, when `-B`, `-A` or `-C` widened `range`
     /// around it.
     pub widened_from: Option<ThreadRange>,
@@ -563,7 +589,7 @@ fn parse_ref(input: &str, command: RefCommand) -> Result<ReadRef> {
                         ));
                     }
                     reference.range = Some(ThreadRange::one(thread, message));
-                    reference.call = Some(call);
+                    reference.call = Some(CallRange::one(call));
                 } else {
                     reference.range = Some(parse_thread_range(thread, messages)?);
                 }
@@ -1790,7 +1816,7 @@ mod tests {
         let call = parse_read_ref("ch_12345678:s3:m5.2").unwrap();
         assert_eq!(
             (call.range, call.call),
-            (Some(ThreadRange::one(thread, 5)), Some(2))
+            (Some(ThreadRange::one(thread, 5)), Some(CallRange::one(2)))
         );
     }
 
@@ -2079,7 +2105,10 @@ mod tests {
 
         assert_eq!(
             (reference.range, reference.call),
-            (Some(ThreadRange::one(Thread::Parent, 1006)), Some(15))
+            (
+                Some(ThreadRange::one(Thread::Parent, 1006)),
+                Some(CallRange::one(15))
+            )
         );
     }
 
