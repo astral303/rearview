@@ -100,7 +100,7 @@ fn item_text(item: &Value) -> Option<String> {
 /// passed it.
 fn command_results_text(text: &str) -> Option<String> {
     let value: OrderedJson = serde_json::from_str(text).ok()?;
-    let reading = Reading::of(&value, 1)?;
+    let reading = Reading::of(&value, &[])?;
     reading.has_command_result.then(|| reading.text())
 }
 
@@ -120,32 +120,40 @@ struct Reading {
 }
 
 impl Reading {
-    /// `value`, at `nesting` levels deep, as text. `None` for a value that
-    /// isn't, or contains anything but, a command result, an object of label
-    /// scalars, an object of label scalars beside one command result, or an
-    /// array of those.
-    fn of(value: &OrderedJson, nesting: usize) -> Option<Self> {
+    /// `value` as text. `indices` are its indices in the arrays around it,
+    /// such as `[0, 1]` for `[0][1]`; its depth is one more than their
+    /// count. `None` for a value that isn't, or contains anything but, a
+    /// command result, an object of label scalars, an object of label
+    /// scalars beside one command result, or an array of those.
+    fn of(value: &OrderedJson, indices: &[usize]) -> Option<Self> {
+        let nesting = indices.len() + 1;
         if nesting > MAX_NESTING {
             return None;
         }
         match value {
             OrderedJson::Array(elements) if !elements.is_empty() => {
-                Self::of_array(elements, nesting)
+                Self::of_array(elements, indices)
             }
             OrderedJson::Object(fields) if !fields.is_empty() => Self::of_object(fields, nesting),
             _ => None,
         }
     }
 
-    /// Each element's reading in order, under its own label line or `[N]`,
-    /// its index.
-    fn of_array(elements: &[OrderedJson], nesting: usize) -> Option<Self> {
+    /// Each element's reading in order, under the line
+    /// [`Self::under_position`] writes. An element that is an array reads
+    /// its own elements in place, without a line of its own.
+    fn of_array(elements: &[OrderedJson], indices: &[usize]) -> Option<Self> {
         let mut body = String::new();
         let mut has_command_result = false;
         for (index, element) in elements.iter().enumerate() {
-            let reading = Self::of(element, nesting + 1)?;
+            let element_indices = [indices, &[index]].concat();
+            let reading = Self::of(element, &element_indices)?;
             has_command_result |= reading.has_command_result;
-            append_output_note(&mut body, &reading.under_label(|| format!("[{index}]")));
+            let text = match element {
+                OrderedJson::Array(_) => reading.text(),
+                _ => reading.under_position(&element_indices),
+            };
+            append_output_note(&mut body, &text);
         }
         Some(Self {
             label: None,
@@ -188,10 +196,23 @@ impl Reading {
         }
     }
 
-    /// The label line, or `fallback`'s line for a value without one, then
-    /// the body.
-    fn under_label(self, fallback: impl FnOnce() -> String) -> String {
-        body_below(self.label.unwrap_or_else(fallback), &self.body)
+    /// The body below a line naming the array element at `indices`: its
+    /// position, such as `[0][1]`, for an element without a label line; its
+    /// label line in a top-level array; otherwise the position, ` · `, then
+    /// the label line.
+    fn under_position(self, indices: &[usize]) -> String {
+        let position = || {
+            indices
+                .iter()
+                .map(|index| format!("[{index}]"))
+                .collect::<String>()
+        };
+        let line = match self.label {
+            None => position(),
+            Some(label) if indices.len() == 1 => label,
+            Some(label) => format!("{} · {label}", position()),
+        };
+        body_below(line, &self.body)
     }
 
     /// The label line, if any, then the body.
@@ -720,20 +741,81 @@ mod tests {
     }
 
     #[test]
+    fn array_in_array_reads_each_result_under_one_line_of_its_positions() {
+        let item = format!("[[{RESULT}],[{RESULT},{OTHER_RESULT}]]");
+
+        assert_eq!(
+            reads_as(&item),
+            format!("[0][0]\n{RESULT_LINES}\n[1][0]\n{RESULT_LINES}\n[1][1]\n{OTHER_RESULT_LINES}")
+        );
+    }
+
+    #[test]
+    fn array_in_array_beside_result_reads_its_results_under_their_positions() {
+        let item = format!("[{RESULT},[{OTHER_RESULT}]]");
+
+        assert_eq!(
+            reads_as(&item),
+            format!("[0]\n{RESULT_LINES}\n[1][0]\n{OTHER_RESULT_LINES}")
+        );
+    }
+
+    #[test]
+    fn array_in_wrapper_object_stays_as_json() {
+        assert_stays_as_json(&format!(r#"{{"i":0,"result":[{RESULT}]}}"#));
+    }
+
+    #[test]
     fn item_nested_deeper_than_four_levels_stays_as_json() {
         assert_eq!(
             reads_as(&format!("[[[{RESULT}]]]")),
-            format!("[0]\n[0]\n[0]\n{RESULT_LINES}")
+            format!("[0][0][0]\n{RESULT_LINES}")
         );
         assert_stays_as_json(&format!("[[[[{RESULT}]]]]"));
     }
 
     #[test]
-    fn wrapped_result_nested_deeper_than_four_levels_stays_as_json() {
+    fn wrapped_result_in_array_in_array_reads_as_position_and_label_line() {
         assert_eq!(
             reads_as(&format!(r#"[[{{"i":0,"result":{RESULT}}}]]"#)),
-            format!("[0]\ni: 0\n{RESULT_LINES}")
+            format!("[0][0] · i: 0\n{RESULT_LINES}")
         );
+    }
+
+    #[test]
+    fn settled_promises_in_two_arrays_read_as_position_and_status() {
+        let item = format!(
+            r#"[[{{"status":"fulfilled","value":{RESULT}}}],[{{"status":"fulfilled","value":{OTHER_RESULT}}}]]"#
+        );
+
+        assert_eq!(
+            reads_as(&item),
+            format!("[0][0] · fulfilled\n{RESULT_LINES}\n[1][0] · fulfilled\n{OTHER_RESULT_LINES}")
+        );
+    }
+
+    #[test]
+    fn wrapped_and_bare_results_in_array_in_array_read_under_their_positions() {
+        let item = format!(r#"[[{{"i":0,"result":{RESULT}}},{OTHER_RESULT}]]"#);
+
+        assert_eq!(
+            reads_as(&item),
+            format!("[0][0] · i: 0\n{RESULT_LINES}\n[0][1]\n{OTHER_RESULT_LINES}")
+        );
+    }
+
+    #[test]
+    fn scalar_object_in_array_in_array_reads_as_position_and_label_line() {
+        let item = format!(r#"[[{{"skipped":true}}],{RESULT}]"#);
+
+        assert_eq!(
+            reads_as(&item),
+            format!("[0][0] · skipped: true\n[1]\n{RESULT_LINES}")
+        );
+    }
+
+    #[test]
+    fn wrapped_result_nested_deeper_than_four_levels_stays_as_json() {
         assert_stays_as_json(&format!(r#"[[[{{"i":0,"result":{RESULT}}}]]]"#));
     }
 
