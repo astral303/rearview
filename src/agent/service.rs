@@ -4504,7 +4504,7 @@ fn read_request<'a>(
         subagent: read_ref.subagent.or(range.and_then(|range| range.subagent)),
         call: read_ref.call,
         shortened_to: shortened_end(read_ref, transcript, range.as_ref())?,
-        widened_from_call: read_ref.widened_from_call,
+        context_around_calls: read_ref.context_around_calls,
     })
 }
 
@@ -6882,9 +6882,10 @@ mod tests {
     /// For every agent's every-record session: `read` and `outline` with
     /// `-B`, `-A` or `-C` and without `--match` print what the command
     /// reading their ref widened by those messages of its thread prints, with
-    /// the ref as `--hit` for a read. A call's ref widens around its message
-    /// with `--tools` and `--tool-results`. A whole session and a whole
-    /// sub-agent read as without the flags.
+    /// the ref as `--hit` for a read. On a call's ref, they print each record
+    /// they print without the flags, and a read with `-C 2` prints a record
+    /// it doesn't print with `-C 0`. A whole session and a whole sub-agent
+    /// read as without the flags.
     #[test]
     fn every_agents_context_flags_read_and_outline_their_widened_ref() {
         let mut wrong = Vec::new();
@@ -6959,11 +6960,26 @@ mod tests {
                 .find(|address| address.starts_with('m') && address.contains('.'))
                 .map(|address| format!(":{address}"));
             if let Some(call) = call.as_deref() {
-                let message = call.split_once('.').unwrap().0;
-                cases.push((
-                    vec!["read", call, "-C", "2"],
-                    vec!["read", message, "-C", "2", "--tools", "--tool-results"],
-                ));
+                for verb in ["read", "outline"] {
+                    let alone = run(&command(&[verb, call]));
+                    let widened = run(&command(&[verb, call, "-C", "2"]));
+                    let left_out = agent::test_support::records_left_out(&alone, &widened);
+                    if !left_out.is_empty() || widened.contains("protocol agent-error ") {
+                        wrong.push(format!(
+                            "{source:?} {verb} {call} -C 2 prints each record of {verb} \
+                             {call}:\n{}\n{widened}",
+                            left_out.join("\n")
+                        ));
+                    }
+                }
+                let whole = run(&command(&["read", call, "-C", "0"]));
+                let widened = run(&command(&["read", call, "-C", "2"]));
+                if agent::test_support::records_left_out(&widened, &whole).is_empty() {
+                    wrong.push(format!(
+                        "{source:?} read {call} -C 2 prints a record -C 0 doesn't print:\n\
+                         {widened}"
+                    ));
+                }
             }
             let every_flag = ["--tools", "--tool-results", "--thinking", "--subagents"];
             let alone = run(&command(&[&["read", ":m3"][..], &every_flag].concat()));

@@ -452,16 +452,19 @@ pub struct AgentReadArgs {
     pub match_texts: Vec<String>,
     /// With --match, content lines before and after each match, 3 by
     /// default; without it, messages of each ref's thread before and after
-    /// the ref, and a read of one ref keeps that ref first as the --hit. -B
-    /// and -A set one side
+    /// the ref, and a read of one ref keeps that ref first as the --hit. On
+    /// a call's ref, they count before the call's message and after the last
+    /// message containing a result. -B and -A set one side
     #[arg(short = 'C', long, value_name = "N", conflicts_with = "lines")]
     pub context: Option<usize>,
     /// With --match, content lines before each match; without it, messages
-    /// of each ref's thread before the ref; --context by default
+    /// of each ref's thread before the ref, or before a call's message;
+    /// --context by default
     #[arg(short = 'B', long, value_name = "N", conflicts_with = "lines")]
     pub before_context: Option<usize>,
     /// With --match, content lines after each match; without it, messages
-    /// of each ref's thread after the ref; --context by default
+    /// of each ref's thread after the ref, or after the last message
+    /// containing a call's result; --context by default
     #[arg(short = 'A', long, value_name = "N", conflicts_with = "lines")]
     pub after_context: Option<usize>,
     /// Report time per stage, what was read, and peak memory on stderr
@@ -493,15 +496,16 @@ pub struct AgentOutlineArgs {
     )]
     pub tail: Option<NonZeroUsize>,
     /// Messages of the ref's thread before and after its messages that the
-    /// outline covers; -B and -A set one side
+    /// outline covers; on a call's ref, before the call's message and after
+    /// the last message containing a result. -B and -A set one side
     #[arg(short = 'C', long, value_name = "N")]
     pub context: Option<usize>,
-    /// Messages of the ref's thread before its messages; --context by
-    /// default
+    /// Messages of the ref's thread before its messages, or before a call's
+    /// message; --context by default
     #[arg(short = 'B', long, value_name = "N")]
     pub before_context: Option<usize>,
-    /// Messages of the ref's thread after its messages; --context by
-    /// default
+    /// Messages of the ref's thread after its messages, or after the last
+    /// message containing a call's result; --context by default
     #[arg(short = 'A', long, value_name = "N")]
     pub after_context: Option<usize>,
     #[command(flatten)]

@@ -157,7 +157,7 @@ fn read(session: &AgentSession, options: ProtocolOptions) -> String {
             subagent: None,
             call: None,
             shortened_to: None,
-            widened_from_call: false,
+            context_around_calls: None,
         }],
         None,
         None,
@@ -216,7 +216,7 @@ impl LoadedSession {
                 subagent: read_ref.subagent.or(range.and_then(|range| range.subagent)),
                 call: read_ref.call,
                 shortened_to: range.and_then(|range| range.shortened_to),
-                widened_from_call: false,
+                context_around_calls: None,
             }],
             None,
             slice,
@@ -507,7 +507,7 @@ fn read_subagent(session: &AgentSession, handle: usize) -> String {
             subagent: Some(handle),
             call: None,
             shortened_to: None,
-            widened_from_call: false,
+            context_around_calls: None,
         }],
         None,
         None,
@@ -582,7 +582,7 @@ fn segments_not_read_back(session: &AgentSession) -> (Vec<String>, usize) {
             subagent: Some(number),
             call: None,
             shortened_to: None,
-            widened_from_call: false,
+            context_around_calls: None,
         };
         for (address, covered) in crate::agent::protocol::outline_segments(&request, 2) {
             segments += 1;
@@ -784,7 +784,7 @@ fn markers_a_read_of_their_message_doesnt_match(session: &AgentSession) -> Vec<S
                     subagent: None,
                     call: None,
                     shortened_to: None,
-                    widened_from_call: false,
+                    context_around_calls: None,
                 }],
                 None,
                 Some(&ReadSlice::Match {

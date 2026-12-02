@@ -178,9 +178,13 @@ the protocol adds it here, in the same pull request:
     feature, use both: a hit, its context, `-A`, `-B` and `-C`, inclusive
     ranges. One spelling has one meaning.
   - `-B`, `-A` and `-C` count lines around a `--match` match and messages
-    around a hit or a ref. On a call's ref, they count messages around the
-    call's message. A count of messages, such as `--tail`, counts a call
-    and its results as one.
+    around a hit or a ref. A count of messages, such as `--tail`, counts a
+    call and its results as one. On a call's ref, a context flag doesn't
+    remove any record the read prints without it: the read covers the
+    call's message whole, the messages to the last one containing a result
+    of the call, and the counted messages before and after them. The call
+    and its results print whole, whatever the visibility flags; the rest
+    prints by the visibility flags.
   - Two spellings that read as equal are equal (least surprise): `m7` and
     `m7..m7` read the same messages, and `m7..` reads to the last message.
   - A recipe names a flag's value by the flag's name (nothing to memorise):

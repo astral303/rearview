@@ -253,6 +253,31 @@ pub fn atom<'a>(line: &'a str, name: &str) -> Option<&'a str> {
         .find_map(|field| field.strip_prefix(name)?.strip_prefix('='))
 }
 
+/// Each record of `output`, an agent command's, that `other` doesn't print,
+/// with its content lines. The header line doesn't count.
+pub fn records_left_out(output: &str, other: &str) -> Vec<String> {
+    let other = records_with_content(other);
+    records_with_content(output)
+        .into_iter()
+        .filter(|record| !other.contains(record))
+        .collect()
+}
+
+/// The records below `output`'s header, each with its content lines.
+fn records_with_content(output: &str) -> Vec<String> {
+    let mut records: Vec<String> = Vec::new();
+    for line in output.lines().skip(1) {
+        match records.last_mut() {
+            Some(record) if line.starts_with('|') => {
+                record.push('\n');
+                record.push_str(line);
+            }
+            _ => records.push(line.to_owned()),
+        }
+    }
+    records
+}
+
 /// `atom` with each `%XX` replaced by its byte.
 pub fn percent_decoded(atom: &str) -> String {
     let mut bytes = Vec::new();
