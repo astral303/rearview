@@ -72,7 +72,7 @@ fn hit_priority(
     let range = resolved.range;
     if !hit_requests
         .iter()
-        .any(|request| request.range.is_none_or(|read| read.contains(&range)))
+        .any(|request| reads_every_message(request, range))
     {
         return outside();
     }
@@ -81,6 +81,26 @@ fn hit_priority(
         range,
         subagent: resolved.subagent,
     })
+}
+
+/// True when `request` reads every message of `range`. A read of calls
+/// reads their message and the messages containing their results.
+fn reads_every_message(
+    request: &agent::protocol::ReadRequest<'_>,
+    range: agent::refs::MessageRange,
+) -> bool {
+    if request.call.is_none() {
+        return request.range.is_none_or(|read| read.contains(&range));
+    }
+    let Ok(read) = agent::protocol::requested_ordinals(request) else {
+        return false;
+    };
+    request
+        .transcript
+        .messages
+        .iter()
+        .filter(|message| range.start <= message.ordinal && message.ordinal <= range.end)
+        .all(|message| read.contains(&message.ordinal))
 }
 
 const DEFAULT_OUTPUT_CHARS: usize = 6000;
@@ -2340,6 +2360,12 @@ impl AgentService {
             _ => request.query.clone(),
         };
         let ordinals = agent::search::within_messages(request, transcript);
+        let searches_text = |ordinal, text: &str| {
+            request
+                .address
+                .as_ref()
+                .is_none_or(|address| address.searches_text(transcript, ordinal, text))
+        };
         let read = self.read_copy_when_unlocked(|| {
             history::sqlite_cache::read_copy_without_waiting(
                 self.environment.cache_base(),
@@ -2349,6 +2375,7 @@ impl AgentService {
                         held,
                         &ordinals,
                         search::lexical::stops::StopQuery::parse(&query),
+                        &searches_text,
                     )
                 },
             )
@@ -2364,20 +2391,20 @@ pub(crate) fn within_address(
     resolved: &agent::refs::ResolvedConversation,
     transcript: &agent::transcript::AgentTranscript,
 ) -> Result<Option<agent::search::WithinAddress>> {
-    let ref_suffix = match (within_ref.range, within_ref.subagent) {
-        (Some(range), _) => range.to_string(),
-        (None, Some(handle)) => format!("s{handle}"),
-        (None, None) => return Ok(None),
+    let Some(ref_suffix) = within_ref.address() else {
+        return Ok(None);
     };
     let range = within_ref
         .range
         .map(|range| agent::address::MessageAddresses::of_transcript(transcript).resolve(range))
         .transpose()?;
     let request = read_request(within_ref, resolved, transcript, range)?;
+    let (messages, called) = agent::protocol::requested_ordinals_and_called_parts(&request)?;
     Ok(Some(agent::search::WithinAddress {
         ref_suffix,
-        messages: agent::protocol::requested_ordinals(&request)?,
+        messages,
         last: request.shortened_to,
+        called,
     }))
 }
 
@@ -4324,7 +4351,13 @@ impl AgentService {
         } = self.open_targets::<CheckedOutline>(args, keys)?;
         let (transcript, range) = perf
             .time(Stage::Transcript, || {
-                self.load_transcript_for_range(targets.of_target(&resolved.key), outline_ref.range)
+                let target = targets.of_target(&resolved.key);
+                // A call's results can be in any later message.
+                if outline_ref.call.is_some() {
+                    self.load_transcript_resolving(target, outline_ref.range)
+                } else {
+                    self.load_transcript_for_range(target, outline_ref.range)
+                }
             })
             .map_err(|error| target_error(error, &resolved))?;
         let mut warnings = discovery_warnings;
@@ -4529,13 +4562,6 @@ impl ParsedReadRefs {
         {
             return Err(AppError::ConfigError(
                 "--lines requires exactly one single-message ref such as ch_...:m7".to_string(),
-            ));
-        }
-        if !args.match_texts.is_empty()
-            && let Some(message_ref) = refs.iter().find_map(agent::refs::ReadRef::call_message_ref)
-        {
-            return Err(AppError::ConfigError(
-                agent::refs::whole_message_searcher_rejects_call("--match", &message_ref),
             ));
         }
         let hit = args
@@ -8903,7 +8929,6 @@ mod tests {
                 &["outline", &format!("{CHANGED_SESSION}:x9")],
                 &["within", "ch_12", "x"],
                 &["within", &format!("{CHANGED_SESSION}:x9"), "x"],
-                &["within", &format!("{CHANGED_SESSION}:m1.1"), "x"],
             ],
         );
 
@@ -8959,7 +8984,6 @@ mod tests {
             &[
                 &["read", CHANGED_SESSION, OTHER_SESSION, "--anchor", "ma_1"],
                 &["read", CHANGED_SESSION, "--lines", "1..2"],
-                &["read", &format!("{CHANGED_SESSION}:m1.1"), "--match", "x"],
             ],
         );
 

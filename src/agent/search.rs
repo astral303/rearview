@@ -5,8 +5,8 @@ use crate::agent::diagnostic::{
 use crate::agent::ordered_scan::{ScanStep, scan_in_order};
 use crate::agent::perf::{SearchReads, time_retrieval};
 use crate::agent::protocol::{
-    budget_atom, cut_short, decimal_digits, flags_showing, full_atom, protocol_snippet,
-    smallest_budget_fitting, title_for_conversation,
+    CalledParts, budget_atom, cut_short, decimal_digits, flags_showing, full_atom,
+    protocol_snippet, smallest_budget_fitting, title_for_conversation,
 };
 use crate::agent::refs::{AgentConversationKey, MessageRange, ResolvedConversation, ThreadRange};
 use crate::agent::retrieval::{
@@ -15,7 +15,7 @@ use crate::agent::retrieval::{
     retrieve_agent_hits_for_target,
 };
 use crate::agent::time_span::{TimeSpan, output_offset, time_atoms, tz_atom};
-use crate::agent::transcript::{AgentMessage, AgentTranscript};
+use crate::agent::transcript::{AgentMessage, AgentTranscript, agent_part_text};
 use crate::clock::Zone;
 use crate::error::{AppError, Result};
 use crate::history::Conversation;
@@ -124,10 +124,13 @@ pub struct WithinAddress {
     /// The thread's last message, when the address's range ended past it
     /// and was shortened to it: `last=` in the header.
     pub last: Option<ThreadRange>,
+    /// For a call's address, the parts of the calls' message it searches.
+    pub called: Option<CalledParts>,
 }
 
 impl WithinAddress {
-    /// `transcript` with its messages at the address alone.
+    /// `transcript` with its messages at the address alone, the calls'
+    /// message with the parts the address names.
     fn transcript_at(&self, transcript: &AgentTranscript) -> AgentTranscript {
         AgentTranscript {
             path: transcript.path.clone(),
@@ -135,13 +138,41 @@ impl WithinAddress {
                 .messages
                 .iter()
                 .filter(|message| self.messages.contains(&message.ordinal))
-                .cloned()
+                .map(|message| match &self.called {
+                    Some(called) if called.ordinal == message.ordinal => AgentMessage {
+                        parts: called.parts_of(message).cloned().collect(),
+                        ..message.clone()
+                    },
+                    _ => message.clone(),
+                })
                 .collect(),
             malformed_lines: transcript.malformed_lines.clone(),
             summary: transcript.summary.clone(),
             custom_title: transcript.custom_title.clone(),
             preview: transcript.preview.clone(),
         }
+    }
+
+    /// True when the search reads `text`, a text of message `ordinal` of
+    /// `transcript`: a text of the calls' message is one of the parts the
+    /// address names, ignoring whitespace.
+    pub fn searches_text(&self, transcript: &AgentTranscript, ordinal: usize, text: &str) -> bool {
+        let Some(called) = self
+            .called
+            .as_ref()
+            .filter(|called| called.ordinal == ordinal)
+        else {
+            return true;
+        };
+        let words = |text: &str| text.split_whitespace().collect::<Vec<_>>().join(" ");
+        let text = words(text);
+        transcript
+            .messages
+            .iter()
+            .filter(|message| message.ordinal == ordinal)
+            .flat_map(|message| called.parts_of(message))
+            .filter_map(agent_part_text)
+            .any(|part| words(&part) == text)
     }
 
     /// `hit`'s passage narrowed to its first and last message at the
@@ -892,7 +923,16 @@ pub fn run_within_search_with_lines(
         budget: request.budget,
         coverage: None,
     };
-    attach_transcript_metadata(&mut output, resolved, searched);
+    // A call's address searches part of the calls' message; a hit there
+    // names the whole message's anchor and times.
+    attach_transcript_metadata(
+        &mut output,
+        resolved,
+        TranscriptPlaces {
+            transcript,
+            ..searched
+        },
+    );
     let reference = resolved.reference.canonical();
     output.target = Some(AgentConversationMetadata {
         project_id: resolved.key.project_id(),
@@ -2769,6 +2809,7 @@ pub(crate) mod tests {
             ref_suffix: ref_suffix.to_owned(),
             messages: ordinals.into_iter().collect(),
             last: None,
+            called: None,
         })
     }
 
@@ -2807,6 +2848,68 @@ pub(crate) mod tests {
         assert!(
             rendered.contains(&format!("read ref={reference}:m2..m3 hit=m3 ")),
             "the recipe names the session's own ref: {rendered}"
+        );
+    }
+
+    /// m1 contains a text, a user shell command's call and the call's result,
+    /// as Codex and Kimi Code write a shell command's call and result in one
+    /// message: `within` of the call finds the result's text, and doesn't
+    /// find the message's text outside the call.
+    #[test]
+    fn within_call_searches_result_in_calls_message_and_leaves_out_its_text() {
+        use crate::agent::test_support::source;
+        use crate::agent::transcript::AgentMessagePart;
+        use crate::log_entry::Tool;
+        let conv = conversation(&format!("{TEST_UUID}.jsonl"), "title");
+        let resolved = resolved(&format!("{TEST_UUID}.jsonl"));
+        let mut shell = message(
+            1,
+            AgentMessageRole::User,
+            "outsidemarker before the command",
+        );
+        shell.parts.extend([
+            AgentMessagePart::ToolUse {
+                id: "shell".to_owned(),
+                name: "Bash".to_owned(),
+                tool: Tool::Shell,
+                input: serde_json::json!({"command": "ls plans"}),
+                source: source(AgentMessageRole::User),
+            },
+            AgentMessagePart::ToolResult {
+                tool_use_id: "shell".to_owned(),
+                content: Some(serde_json::json!("resultmarker.md")),
+                source: source(AgentMessageRole::User),
+            },
+        ]);
+        let transcript = transcript(vec![shell]);
+        let within_ref = crate::agent::refs::parse_within_ref("ch_123456789abc:m1.1").unwrap();
+        let address =
+            crate::agent::service::within_address(&within_ref, &resolved, &transcript).unwrap();
+        let within = |query| {
+            let request = AgentWithinRequest {
+                address: address.clone(),
+                ..request(query, Some(SearchMode::Lexical))
+            };
+            format_agent_output(&run_within_search(
+                &request,
+                &conv,
+                &resolved,
+                &transcript,
+                &[],
+            ))
+        };
+
+        let result = within("resultmarker");
+        let outside = within("outsidemarker");
+
+        assert!(
+            result.contains(" hits=1 ")
+                && result.contains(" hit=m1 | Bash: ls plans resultmarker.md\n"),
+            "the result's text is a hit: {result}"
+        );
+        assert!(
+            outside.contains(" hits=0 "),
+            "the message's text outside the call isn't a hit: {outside}"
         );
     }
 

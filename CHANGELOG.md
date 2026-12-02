@@ -397,12 +397,15 @@
   or `<ref>:m7..m40`. It now searches the messages `agent read` of the
   address shows with every visibility flag, and its `conversation` record
   names it: `ref=<ref>:s3`.
-  - A call's address, such as `<ref>:m7.2`, fails with an error naming its
-    message, `<ref>:m7`.
+  - A call's address, such as `<ref>:m7.2`, searches the call's lines and its
+    results, not the rest of its message.
   - A semantic hit's preview can start before the address.
-- Fix `agent read --match` rejecting a range, a sub-agent, a whole session or
-  several refs. It now prints each message with a matching line as a read of
-  that message alone prints it.
+- Fix `agent read --match` rejecting a range, a call, a sub-agent, a whole
+  session or several refs. It now prints each message with a matching line
+  as a read of that message alone prints it.
+  - On a call's address, such as `<ref>:m7.2`, it slices the call and its
+    results.
+  - The call's lines keep their message's numbers.
   - The header counts the messages with a matching line, such as
     `matched-messages=2`, on every `--match` read.
   - Hidden messages that match print as `hidden` records, and the header
@@ -427,11 +430,15 @@
     `out-of-range`.
 - Fix `agent read <ref>:m2.1 --tail 1` printing a call's result without the
   call. `--tail` now counts a call and its result as one.
+- Fix `agent outline` rejecting a call's address, such as `<ref>:m2.1`. It
+  now prints a record for the call and one for each of its results.
 - Fix `agent outline` of hidden messages alone, such as a tool result at
   `<ref>:m3`, printing its header alone. It now prints their `hidden` records
   and a `read` record.
 - Fix `agent read <ref>:m2..m3 --hit m9` failing with `out-of-range`. It now
   reads the range and prints `hit-outside=m9` in the header.
+  - A hit on a message containing a call's result is now inside a read of
+    the call, such as `agent read <ref>:m2.1 --hit m3`.
 
 #### Claude Code
 

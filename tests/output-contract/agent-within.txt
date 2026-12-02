@@ -45,8 +45,10 @@ read ref=ch_581699c40efc:m45..m47 hit=m46 tools=true tool-results=false thinking
 hit project=pr_21cafa6a9e25db55 uuid=5c0f1a2b-3d4e-4f60-8172-93a4b5c6d7e8 ref=ch_581699c40efc anchors=ma_1443666d4e96d4f1 source=lexical origin=said score=4.066667 hit=m42 at=2026-09-01T06:33:19 | Show the window
 read ref=ch_581699c40efc:m41..m43 hit=m42 tools=false tool-results=false thinking=false subagents=false
 $ rearview agent within ch_581699c40efc:m2.1 answer
---- stderr, exit 1
-protocol agent-error kind=invalid-ref ref=m2.1 detail=within%20searches%20whole%20messages%3B%20use%20the%20call%27s%20message%2C%20ch_581699c40efc:m2
+--- stdout
+protocol agent-within mode=lexical cut=none chars=6000 policy=per-hit hits=0 tz=-04:00
+query text=answer hits=0
+conversation project=pr_21cafa6a9e25db55 uuid=5c0f1a2b-3d4e-4f60-8172-93a4b5c6d7e8 ref=ch_581699c40efc:m2.1
 $ rearview agent within ch_0b26e45343df answer
 --- stdout
 protocol agent-within mode=lexical cut=none chars=6000 policy=per-hit hits=2 tz=-04:00 warnings=1 warning-records=1
@@ -125,7 +127,7 @@ read ref=ch_0b26e45343df:m29..m31 hit=m30 tools=true tool-results=false thinking
 protocol agent-warning kind=malformed-transcript ref=ch_0b26e45343df detail=skipped%201%20malformed%20JSONL%20record%28s%29%20at%20lines%2014
 $ rearview agent within ch_0b26e45343df:m2.1 answer
 --- stderr, exit 1
-protocol agent-error kind=invalid-ref ref=m2.1 detail=within%20searches%20whole%20messages%3B%20use%20the%20call%27s%20message%2C%20ch_0b26e45343df:m2
+protocol agent-error kind=out-of-range ref=ch_0b26e45343df detail=call%20m2.1%20exceeds%20message%20m2%27s%200%20calls
 $ rearview agent within ch_0b26e45343df:s1 answer
 --- stdout
 protocol agent-within mode=lexical cut=none chars=6000 policy=per-hit hits=1 tz=-04:00 warnings=1 warning-records=1
@@ -231,7 +233,7 @@ read ref=ch_74aec3f6df49:m65..m67 hit=m66 tools=false tool-results=false thinkin
 protocol agent-warning kind=malformed-transcript ref=ch_74aec3f6df49 detail=skipped%201%20malformed%20JSONL%20record%28s%29%20at%20lines%2017
 $ rearview agent within ch_74aec3f6df49:m2.1 answer
 --- stderr, exit 1
-protocol agent-error kind=invalid-ref ref=m2.1 detail=within%20searches%20whole%20messages%3B%20use%20the%20call%27s%20message%2C%20ch_74aec3f6df49:m2
+protocol agent-error kind=out-of-range ref=ch_74aec3f6df49 detail=call%20m2.1%20exceeds%20message%20m2%27s%200%20calls
 $ rearview agent within ch_74aec3f6df49:s1 answer
 --- stdout
 protocol agent-within mode=lexical cut=none chars=6000 policy=per-hit hits=1 tz=-04:00 warnings=1 warning-records=1
@@ -320,7 +322,7 @@ hit project=pr_ff736763805b1bd0 uuid=omp_session_custom_id ref=ch_974c3840e189 a
 read ref=ch_974c3840e189:m24..m26 hit=m25 tools=true tool-results=false thinking=false subagents=false
 $ rearview agent within ch_974c3840e189:m2.1 answer
 --- stderr, exit 1
-protocol agent-error kind=invalid-ref ref=m2.1 detail=within%20searches%20whole%20messages%3B%20use%20the%20call%27s%20message%2C%20ch_974c3840e189:m2
+protocol agent-error kind=out-of-range ref=ch_974c3840e189 detail=call%20m2.1%20exceeds%20message%20m2%27s%200%20calls
 $ rearview agent within ch_efbbec792ccc answer
 --- stdout
 protocol agent-within mode=lexical cut=none chars=6000 policy=per-hit hits=1 tz=-04:00
@@ -380,8 +382,10 @@ read ref=ch_efbbec792ccc:m15..m17 hit=m16 tools=true tool-results=false thinking
 hit project=pr_bee3e188a306f039 uuid=ses_standard ref=ch_efbbec792ccc anchors=ma_4c9aa37924dfb042 source=tool origin=wrote score=4.009434 hit=m22 at=2025-08-12T08:05:00 | write: /tmp/opencode-project/RELEASE.md · WRITTEN_CONTENT_SENTINEL: the dated release steps
 read ref=ch_efbbec792ccc:m21..m23 hit=m22 tools=true tool-results=false thinking=false subagents=false
 $ rearview agent within ch_efbbec792ccc:m2.1 answer
---- stderr, exit 1
-protocol agent-error kind=invalid-ref ref=m2.1 detail=within%20searches%20whole%20messages%3B%20use%20the%20call%27s%20message%2C%20ch_efbbec792ccc:m2
+--- stdout
+protocol agent-within mode=lexical cut=none chars=6000 policy=per-hit hits=0 tz=-04:00
+query text=answer hits=0
+conversation project=pr_bee3e188a306f039 uuid=ses_standard ref=ch_efbbec792ccc:m2.1
 $ rearview agent within ch_f04d3718e406 answer
 --- stdout
 protocol agent-within mode=lexical cut=none chars=6000 policy=per-hit hits=1 tz=-05:00
@@ -446,8 +450,10 @@ read ref=ch_f04d3718e406:m16..m18 hit=m17 tools=true tool-results=false thinking
 hit project=pr_a9bea395f21dc494 uuid=01912345-6789-7abc-8def-0123456789ab ref=ch_f04d3718e406 anchors=ma_14eaf91a1036f010 source=tool origin=wrote score=4.011905 hit=m20 at=2024-02-29T19:21:01 | write: RELEASE.md · WRITTEN_CONTENT_SENTINEL: the dated release steps
 read ref=ch_f04d3718e406:m19..m21 hit=m20 tools=true tool-results=false thinking=false subagents=false
 $ rearview agent within ch_f04d3718e406:m2.1 answer
---- stderr, exit 1
-protocol agent-error kind=invalid-ref ref=m2.1 detail=within%20searches%20whole%20messages%3B%20use%20the%20call%27s%20message%2C%20ch_f04d3718e406:m2
+--- stdout
+protocol agent-within mode=lexical cut=none chars=6000 policy=per-hit hits=0 tz=-05:00
+query text=answer hits=0
+conversation project=pr_a9bea395f21dc494 uuid=01912345-6789-7abc-8def-0123456789ab ref=ch_f04d3718e406:m2.1
 $ rearview agent within ch_982349c13ee4 answer
 --- stdout
 protocol agent-within mode=lexical cut=none chars=6000 policy=per-hit hits=2 tz=-05:00
@@ -519,7 +525,7 @@ hit project=pr_189d5258b8d193e6 uuid=019a0000-0000-7000-8000-000000000001 ref=ch
 read ref=ch_982349c13ee4:m21..m23 hit=m22 tools=true tool-results=false thinking=false subagents=false
 $ rearview agent within ch_982349c13ee4:m2.1 answer
 --- stderr, exit 1
-protocol agent-error kind=invalid-ref ref=m2.1 detail=within%20searches%20whole%20messages%3B%20use%20the%20call%27s%20message%2C%20ch_982349c13ee4:m2
+protocol agent-error kind=out-of-range ref=ch_982349c13ee4 detail=call%20m2.1%20exceeds%20message%20m2%27s%200%20calls
 $ rearview agent within ch_982349c13ee4:s1 answer
 --- stdout
 protocol agent-within mode=lexical cut=none chars=6000 policy=per-hit hits=1 tz=-05:00

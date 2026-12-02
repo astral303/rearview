@@ -75,9 +75,15 @@ pub struct HitLines {
 
 impl HitLines {
     /// The lines of `query`'s stops in the texts of `held`'s messages
-    /// numbered `ordinals`, in ascending order.
-    fn read(held: &HeldCopy<'_>, ordinals: &[usize], query: StopQuery) -> Result<Self> {
-        let (texts, places) = SessionSearchTexts::read_messages(held, ordinals)?;
+    /// numbered `ordinals`, in ascending order, those `keeps_text` keeps
+    /// ([`SessionSearchTexts::read_messages`]).
+    fn read(
+        held: &HeldCopy<'_>,
+        ordinals: &[usize],
+        query: StopQuery,
+        keeps_text: &dyn Fn(usize, &str) -> bool,
+    ) -> Result<Self> {
+        let (texts, places) = SessionSearchTexts::read_messages(held, ordinals, keeps_text)?;
         let stops = query
             .finder()
             .stops_in(&texts, &|| true)
@@ -251,14 +257,15 @@ pub(crate) fn read_hit_lines(
     query: StopQuery,
     limit: usize,
 ) -> Result<(Vec<usize>, HitLines)> {
-    let mut lines = HitLines::read(held, &hits.ordinals, query)?;
+    let every_text = |_, _: &str| true;
+    let mut lines = HitLines::read(held, &hits.ordinals, query, &every_text)?;
     if lines.has_lines_with_every_term() {
         return Ok((hits.ordinals.clone(), lines));
     }
     let mut least = lines.term_count().saturating_sub(1).min(hits.most_terms());
     while least > 0 {
         let query = lines.into_query();
-        lines = HitLines::read(held, &hits.with_at_least(least), query)?;
+        lines = HitLines::read(held, &hits.with_at_least(least), query, &every_text)?;
         if lines.most_terms() >= least {
             break;
         }
@@ -290,11 +297,13 @@ pub(crate) fn read_answered_calls(
 }
 
 /// The lines of the copy `held`'s messages numbered `ordinals`, in
-/// ascending order: those of `agent within`'s messages.
+/// ascending order, in the texts `keeps_text` keeps: those of `agent
+/// within`'s messages.
 pub(crate) fn read_lines_of_messages(
     held: &HeldCopy<'_>,
     ordinals: &[usize],
     query: StopQuery,
+    keeps_text: &dyn Fn(usize, &str) -> bool,
 ) -> Result<HitLines> {
-    HitLines::read(held, ordinals, query)
+    HitLines::read(held, ordinals, query, keeps_text)
 }

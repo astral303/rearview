@@ -229,11 +229,17 @@ impl<'e> RecordWriter<'e> {
         }
     }
 
-    /// Write a call's record and `lines`, `copy` of the call, below it. A
-    /// call not truncated prints `same=` in place of its lines when it
-    /// repeats a call above it showing at least as much and the atom is the
-    /// shorter.
-    pub fn write_call_record(&mut self, record: &CallRecord<'e>, lines: &[&str], copy: CallCopy) {
+    /// Write a call's record, ending with `trailing_atoms`, and `lines`,
+    /// `copy` of the call, below it. A call not truncated prints `same=` in
+    /// place of its lines when it repeats a call above it showing at least
+    /// as much and the atom is the shorter.
+    pub fn write_call_record(
+        &mut self,
+        record: &CallRecord<'e>,
+        lines: &[&str],
+        copy: CallCopy,
+        trailing_atoms: &str,
+    ) {
         let time = self.write_day_record(record.time);
         let addresses = self.addresses();
         let first_copy = match self.shown_mut() {
@@ -247,7 +253,7 @@ impl<'e> RecordWriter<'e> {
             .map(|first| format!(" same={}", addresses.call(first)))
             .filter(|same| is_shorter_than_content(same, lines));
         self.output.push_str(&format!(
-            "{}{}\n",
+            "{}{}{trailing_atoms}\n",
             call_record_start(record, addresses, &time),
             same.as_deref().unwrap_or_default()
         ));
@@ -256,14 +262,19 @@ impl<'e> RecordWriter<'e> {
         }
     }
 
-    /// Write the record of a result in its call's own message and `lines`
-    /// below it. It carries `tool=` when the output does not print the
-    /// call's record above it.
-    pub fn write_call_result_record(&mut self, record: &CallResultRecord<'_>, lines: &[&str]) {
+    /// Write the record of a result in its call's own message, ending with
+    /// `trailing_atoms`, and `lines` below it. It carries `tool=` when the
+    /// output does not print the call's record above it.
+    pub fn write_call_result_record(
+        &mut self,
+        record: &CallResultRecord<'_>,
+        lines: &[&str],
+        trailing_atoms: &str,
+    ) {
         let time = self.write_day_record(record.time);
         let names_tool = !self.has_call_record(record.call.address);
         self.output.push_str(&format!(
-            "{}\n",
+            "{}{trailing_atoms}\n",
             call_result_record_start(record, self.addresses(), &time, names_tool)
         ));
         self.write_content_lines(lines);

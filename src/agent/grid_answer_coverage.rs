@@ -5,7 +5,7 @@
 //! (`-04:00`).
 
 use crate::agent::service::AgentService;
-use crate::agent::test_support::{agent_command, percent_decoded};
+use crate::agent::test_support::{agent_command, atom, percent_decoded};
 use crate::cache_file::test_support::TemporaryCacheDirectory;
 use crate::clock::{TestClock, Zone};
 use crate::history;
@@ -355,6 +355,204 @@ fn context_on_call_and_message_refs_shows_calls_around_call_alone() {
          | plugin.json\n\
          m14..m16 hidden 06:02:03 tools=3 tool-results=2\n",
     )]);
+}
+
+/// A call's address names the call and its result: an outline prints a
+/// record for each, `within` searches the call's lines and its result, and
+/// a `--match` read slices them, numbering the call's lines as its message
+/// numbers them.
+#[test]
+fn call_address_names_call_and_its_result_on_outline_within_and_match() {
+    let session = ClaudeSession::new();
+    session.assert_prints(&[
+        (
+            "outline REF:m2.1",
+            "protocol agent-outline cut=none chars=20000 policy=text+tools+tool-results \
+             messages=49 subagents=3 subagent-messages=5 at=2026-09-01T06:00:00 \
+             to=2026-09-01T06:34:01 tz=-04:00\n\
+             CONVERSATION\n\
+             day 2026-09-01\n\
+             m2.1 06:00:02 result=m3 chars=27 | Bash: ls TOOL_CALL_SENTINEL\n\
+             m3 06:00:03 call=m2.1 tool=Bash chars=32 | TOOL_RESULT_SENTINEL plugin.json\n",
+        ),
+        (
+            "within REF:m2.1 TOOL --mode lexical",
+            "protocol agent-within mode=lexical cut=none chars=6000 policy=per-hit hits=2 \
+             tz=-04:00\n\
+             query text=TOOL hits=2\n\
+             CONVERSATION:m2.1\n\
+             title project=pr_21cafa6a9e25db55 uuid=5c0f1a2b-3d4e-4f60-8172-93a4b5c6d7e8 \
+             ref=REF : USER_TEXT_SENTINEL: check the plugin's files and how it starts ... \
+             ASSISTANT_TEXT_SENTINEL: listing the files first. ... Agent \"Background check\" \
+             finished\n\
+             hit project=pr_21cafa6a9e25db55 uuid=5c0f1a2b-3d4e-4f60-8172-93a4b5c6d7e8 ref=REF \
+             anchors=ma_9118b1c616e424d6 source=tool origin=ran score=4.037037 hit=m2 \
+             at=2026-09-01T06:00:02 | Bash: ls TOOL_CALL_SENTINEL\n\
+             read ref=REF:m1..m3 hit=m2 tools=true tool-results=false thinking=false \
+             subagents=false\n\
+             hit project=pr_21cafa6a9e25db55 uuid=5c0f1a2b-3d4e-4f60-8172-93a4b5c6d7e8 ref=REF \
+             anchors=ma_b64d652b4fc9ffef source=tool origin=output score=4.031250 hit=m3 \
+             at=2026-09-01T06:00:03 | Bash: ls TOOL_CALL_SENTINEL · TOOL_RESULT_SENTINEL\n\
+             read ref=REF:m2..m4 hit=m3 tools=false tool-results=true thinking=false \
+             subagents=false\n",
+        ),
+        (
+            "read REF:m2.1 --match TOOL",
+            "protocol agent-read cut=none chars=20000 policy=text+tools+tool-results \
+             over-budget=none matched-messages=2 tz=-04:00\n\
+             CONVERSATION\n\
+             day 2026-09-01\n\
+             m2.1 06:00:02 result=m3 slice=match=TOOL context=3 matches=1\n\
+             | >2: Bash: ls TOOL_CALL_SENTINEL\n\
+             m3 06:00:03 call=m2.1 slice=match=TOOL context=3 matches=1 \
+             anchor=ma_b64d652b4fc9ffef\n\
+             | >1: TOOL_RESULT_SENTINEL\n\
+             |  2: plugin.json\n",
+        ),
+    ]);
+}
+
+/// Each call address a read prints in `calls=` reads, outlines and searches
+/// the call and its result on `read`, `outline` and `within`.
+#[test]
+fn printed_call_addresses_run_on_every_command() {
+    let session = ClaudeSession::new();
+    let read = session.run("read REF:m2..m8");
+    let calls = read
+        .lines()
+        .filter_map(|record| atom(record, "calls"))
+        .flat_map(|calls| calls.split(','))
+        .map(str::to_owned)
+        .collect::<Vec<_>>();
+    assert!(calls.len() >= 3, "the read names its hidden calls:\n{read}");
+    let mut failing = Vec::new();
+    for call in &calls {
+        let result = format!("call={call}");
+        for command in [
+            format!("read REF:{call}"),
+            format!("outline REF:{call}"),
+            format!("within REF:{call} plugin --mode lexical"),
+        ] {
+            let output = session.run(&command);
+            let names_result = command.starts_with("within") || output.contains(&result);
+            if output.contains("agent-error") || !names_result {
+                failing.push(format!("{command}:\n{output}"));
+            }
+        }
+    }
+    assert!(
+        failing.is_empty(),
+        "each command shows the call's result:\n{}",
+        failing.join("\n")
+    );
+}
+
+/// A call's result in the call's own message, a Claude Code attachment, is
+/// a hit of `within` of the call, with its line and `origin=`.
+#[test]
+fn within_of_call_finds_result_in_calls_own_message() {
+    let session = ClaudeSession::new();
+    session.assert_prints(&[(
+        "within REF:m14.1 DIRECTORY_LISTING_SENTINEL --mode lexical",
+        "protocol agent-within mode=lexical cut=none chars=6000 policy=per-hit hits=1 \
+         tz=-04:00\n\
+         query text=DIRECTORY_LISTING_SENTINEL hits=1\n\
+         CONVERSATION:m14.1\n\
+         title project=pr_21cafa6a9e25db55 uuid=5c0f1a2b-3d4e-4f60-8172-93a4b5c6d7e8 \
+         ref=REF : USER_TEXT_SENTINEL: check the plugin's files and how it starts ... \
+         ASSISTANT_TEXT_SENTINEL: listing the files first. ... Agent \"Background check\" \
+         finished\n\
+         hit project=pr_21cafa6a9e25db55 uuid=5c0f1a2b-3d4e-4f60-8172-93a4b5c6d7e8 ref=REF \
+         anchors=ma_cd3e593aaa38e102 source=tool origin=read score=7.038462 hit=m14 \
+         at=2026-09-01T06:02:03 | List dir: plans · DIRECTORY_LISTING_SENTINEL.md\n\
+         read ref=REF:m13..m15 hit=m14 tools=true tool-results=true thinking=false \
+         subagents=false\n",
+    )]);
+}
+
+/// A match in a call's message outside the call is not a hit of `within`
+/// of the call, and a `--match` read of the call doesn't show it.
+#[test]
+fn call_address_leaves_out_rest_of_its_message() {
+    let session = ClaudeSession::new();
+    let within = session.run("within REF:m2.1 ASSISTANT_TEXT_SENTINEL --mode lexical");
+    assert!(
+        within.starts_with(
+            "protocol agent-within mode=lexical cut=none chars=6000 policy=per-hit hits=0 "
+        ),
+        "within of the call doesn't find its message's text:\n{within}"
+    );
+    let read = session.run("read REF:m2.1 --match ASSISTANT_TEXT_SENTINEL");
+    assert!(
+        read.contains(" matched-messages=0 ") && !read.contains("ASSISTANT_TEXT_SENTINEL: "),
+        "a --match read of the call doesn't show its message's text:\n{read}"
+    );
+}
+
+/// The output of each command differs from the output of the command beside
+/// it: the names of those that differ.
+fn differing_outputs(session: &ClaudeSession, pairs: &[(&str, &str)]) -> Vec<String> {
+    pairs
+        .iter()
+        .filter_map(|(command, equivalent)| {
+            let (output, expected) = (session.run(command), session.run(equivalent));
+            (output != expected || output.contains("agent-error")).then(|| {
+                format!("{command} prints what {equivalent} prints:\n{output}\n{expected}")
+            })
+        })
+        .collect()
+}
+
+/// On a sub-agent's call, an outline prints the call's record and its
+/// result's.
+#[test]
+fn outline_of_sub_agents_call_prints_call_and_its_result() {
+    let session = ClaudeSession::new();
+    session.assert_prints(&[(
+        "outline REF:s2:m2.1",
+        "protocol agent-outline cut=none chars=20000 policy=text+tools+tool-results+subagents \
+         messages=49 subagents=3 subagent-messages=5 at=2026-09-01T06:00:00 \
+         to=2026-09-01T06:34:01 tz=-04:00\n\
+         CONVERSATION\n\
+         subagent s2 type=Explore launch=m6 span=s2:m1..m3 report=m7 : Check how the plugin starts\n\
+         day 2026-09-01\n\
+         s2:m2.1 06:00:16 result=s2:m3 chars=105 | tool SubagentHandback input_keys=message \
+         UNDELIVERED_REPORT_SENTINEL: the plugin\n\
+         s2:m3 06:00:16 call=s2:m2.1 tool=SubagentHandback chars=135 | \
+         {\"success\":false,\"message\":\"Nothing was sent: SubagentHandback is not active for\n",
+    )]);
+}
+
+/// On a call's address, `-C` outlines the messages around the call's
+/// message with the call's flags.
+#[test]
+fn context_on_call_address_outlines_messages_around_its_message() {
+    let session = ClaudeSession::new();
+    let differing = differing_outputs(
+        &session,
+        &[(
+            "outline REF:m2.1 -C 1",
+            "outline REF:m1..m3 --tools --tool-results",
+        )],
+    );
+    assert!(differing.is_empty(), "{}", differing.join("\n\n"));
+}
+
+/// A `--hit` on a call's result is inside a read of the call.
+#[test]
+fn hit_on_calls_result_is_inside_read_of_call() {
+    let session = ClaudeSession::new();
+    let differing = differing_outputs(
+        &session,
+        &[
+            ("read REF:m2.1 --hit m3", "read REF:m2.1"),
+            (
+                "read REF:m2.1 --match TOOL --hit m3",
+                "read REF:m2.1 --match TOOL",
+            ),
+        ],
+    );
+    assert!(differing.is_empty(), "{}", differing.join("\n\n"));
 }
 
 /// An outline of an address whose messages are all hidden prints the

@@ -399,6 +399,16 @@ impl CallRange {
     }
 }
 
+impl std::fmt::Display for CallRange {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(formatter, ".{}", self.first)?;
+        if self.last != self.first {
+            write!(formatter, "..{}", self.last)?;
+        }
+        Ok(())
+    }
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ReadRef {
     pub conversation: String,
@@ -466,19 +476,16 @@ impl ReadRef {
         })
     }
 
-    /// `ch_…:m7`, the ref of the message of a call's ref `ch_…:m7.2`; `None`
-    /// for any other ref.
-    pub fn call_message_ref(&self) -> Option<String> {
-        self.call?;
-        Some(format!("{}:{}", self.conversation, self.range?))
+    /// `m7..m9`, `m7.2`, `s3:m2` or `s3`: the address after the conversation
+    /// ref; `None` for a whole session.
+    pub fn address(&self) -> Option<String> {
+        match (self.range, self.call, self.subagent) {
+            (Some(range), Some(calls), _) => Some(format!("{range}{calls}")),
+            (Some(range), None, _) => Some(range.to_string()),
+            (None, _, Some(handle)) => Some(format!("s{handle}")),
+            (None, _, None) => None,
+        }
     }
-}
-
-/// The detail of the error for a call's address given to `searcher`, a
-/// command or flag that searches whole messages: it names the call's
-/// message, `message_ref`.
-pub fn whole_message_searcher_rejects_call(searcher: &str, message_ref: &str) -> String {
-    format!("{searcher} searches whole messages; use the call's message, {message_ref}")
 }
 
 /// `path` without a Windows drive, `C:`, at its start.
@@ -520,26 +527,9 @@ impl RefCommand {
                 "after the conversation ref, use mN, mA..mB, mA.., mN.K for one call, sN, or sN:mN, sN:mA..mB, sN:mA.., sN:mN.K for a sub-agent's messages; pass an ma_ anchor with --anchor"
             }
             Self::Outline | Self::Within => {
-                "after the conversation ref, use mN, mA..mB, mA.., sN, or sN:mN, sN:mA..mB, sN:mA.. for a sub-agent's messages"
+                "after the conversation ref, use mN, mA..mB, mA.., mN.K for one call, sN, or sN:mN, sN:mA..mB, sN:mA.., sN:mN.K for a sub-agent's messages"
             }
         }
-    }
-
-    /// True when the command reads one call, `REF:mN.K`.
-    fn takes_a_call(self) -> bool {
-        self == Self::Read
-    }
-
-    /// The error for `part`, the address of a call after `conversation`, in
-    /// message `message` of its thread.
-    fn call_rejected(self, conversation: &str, part: &str, message: ThreadRange) -> AppError {
-        let detail = match self {
-            Self::Within => {
-                whole_message_searcher_rejects_call("within", &format!("{conversation}:{message}"))
-            }
-            Self::Read | Self::Outline => self.forms().to_owned(),
-        };
-        AgentError::invalid_ref(part, detail).into()
     }
 }
 
@@ -549,14 +539,12 @@ pub fn parse_read_ref(input: &str) -> Result<ReadRef> {
     parse_ref(input, RefCommand::Read)
 }
 
-/// An `agent outline` ref: a conversation, then `:mN`, `:mA..mB`, `:mA..`,
-/// `:sN`, or one of the message forms after `:sN` but a call.
+/// An `agent outline` ref: the forms of an `agent read` ref.
 pub fn parse_outline_ref(input: &str) -> Result<ReadRef> {
     parse_ref(input, RefCommand::Outline)
 }
 
-/// An `agent within` ref: the forms of an `agent outline` ref. A call's
-/// address is `invalid-ref`; the error names the call's message.
+/// An `agent within` ref: the forms of an `agent read` ref.
 pub fn parse_within_ref(input: &str) -> Result<ReadRef> {
     parse_ref(input, RefCommand::Within)
 }
@@ -581,13 +569,6 @@ fn parse_ref(input: &str, command: RefCommand) -> Result<ReadRef> {
             None => reference.subagent = Some(thread_handle(thread)),
             Some(messages) => {
                 if let Some((message, call)) = parse_call_address(messages) {
-                    if !command.takes_a_call() {
-                        return Err(command.call_rejected(
-                            conversation,
-                            part,
-                            ThreadRange::one(thread, message),
-                        ));
-                    }
                     reference.range = Some(ThreadRange::one(thread, message));
                     reference.call = Some(CallRange::one(call));
                 } else {
@@ -2114,12 +2095,7 @@ mod tests {
 
     #[test]
     fn outline_ref_outline_doesnt_accept_names_forms_it_accepts() {
-        for reference in [
-            "ch_12345678:REF:s3",
-            "ch_12345678:m3.1",
-            "ch_12345678:/s3",
-            r"ch_12345678:\s3",
-        ] {
+        for reference in ["ch_12345678:REF:s3", "ch_12345678:/s3", r"ch_12345678:\s3"] {
             let error = parse_outline_ref(reference).unwrap_err();
 
             assert_eq!(
@@ -2174,24 +2150,20 @@ mod tests {
     }
 
     #[test]
-    fn within_ref_of_call_names_its_message() {
-        for (reference, message) in [
-            ("ch_12345678:m7.2", "ch_12345678:m7"),
-            ("ch_12345678:s3:m2.1", "ch_12345678:s3:m2"),
-        ] {
-            let (kind, detail) =
-                agent_error_kind_and_detail(parse_within_ref(reference).unwrap_err());
-
+    fn outline_and_within_refs_of_call_name_it_as_read_does() {
+        for reference in ["ch_12345678:m7.2", "ch_12345678:s3:m2.1"] {
+            let read = parse_read_ref(reference).unwrap();
+            for parsed in [parse_outline_ref(reference), parse_within_ref(reference)] {
+                let parsed = parsed.unwrap();
+                assert_eq!(
+                    (parsed.range, parsed.call, parsed.address()),
+                    (read.range, read.call, read.address()),
+                    "{reference} names the call it names on read"
+                );
+            }
             assert_eq!(
-                kind,
-                AgentErrorKind::InvalidRef,
-                "within rejects the call {reference} as invalid-ref"
-            );
-            assert!(
-                detail.ends_with(&format!(
-                    "within searches whole messages; use the call's message, {message}"
-                )),
-                "the error for {reference} names {message}: {detail}"
+                read.address().as_deref(),
+                reference.strip_prefix("ch_12345678:")
             );
         }
     }
