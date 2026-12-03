@@ -3001,18 +3001,15 @@ mod tests {
 
     mod resumed_reads {
         use super::*;
-        use crate::history::format::lines::record_splits;
-        use crate::history::provider::transcript_reads::resume;
+        use crate::history::provider::claude::tests::EVERY_RECORD_DIRECTORY;
+        use crate::history::provider::transcript_reads::split_tests::{
+            LineSplits, SplitOutcomes, WholeTranscript, assert_resumes_at_every_split,
+        };
 
         /// A transcript as the reader reads it whole, a sub-agent's entries
-        /// shaped as the reader shapes its window's.
-        struct Read {
-            entries: Vec<(RecordLine, LogEntry)>,
-            malformed_lines: Vec<MalformedLine>,
-            read: TranscriptRead,
-        }
-
-        fn read_whole(path: &Path) -> Read {
+        /// shaped as the reader shapes its window's, with each malformed
+        /// line's detail.
+        fn read_whole(path: &Path) -> Option<WholeTranscript<MalformedLine>> {
             let (transcript, read) = read_whole_transcript(
                 path,
                 ParallelThreshold::DEFAULT,
@@ -3024,54 +3021,11 @@ mod tests {
             } else {
                 transcript.entries
             };
-            Read {
+            Some(WholeTranscript {
                 entries,
                 malformed_lines: transcript.malformed_lines,
                 read,
-            }
-        }
-
-        /// `entries` as text a test compares.
-        fn listed(entries: &[(RecordLine, LogEntry)]) -> Vec<String> {
-            entries
-                .iter()
-                .map(|(record, entry)| format!("{} {entry:?}", record.line))
-                .collect()
-        }
-
-        /// Asserts that `prefix`, a read of a transcript's beginning, up to
-        /// the window's first line, and then `window`, the read resumed from
-        /// it over the whole transcript, hold what `full`, one read of the
-        /// whole transcript, holds, and that `window` leaves the same
-        /// [`TranscriptRead`] as `full`.
-        fn assert_window_completes(name: &str, prefix: &Read, window: &ResumedWindow, full: &Read) {
-            let kept = prefix
-                .entries
-                .iter()
-                .filter(|(record, _)| record.line < window.start_line)
-                .chain(&window.entries)
-                .cloned()
-                .collect::<Vec<_>>();
-            assert_eq!(
-                listed(&kept),
-                listed(&full.entries),
-                "{name}: the prefix and the window hold the full read's entries"
-            );
-            let malformed = prefix
-                .malformed_lines
-                .iter()
-                .filter(|line| line.line_number < window.start_line)
-                .chain(&window.malformed_lines)
-                .cloned()
-                .collect::<Vec<_>>();
-            assert_eq!(
-                malformed, full.malformed_lines,
-                "{name}: the prefix and the window hold the full read's malformed lines"
-            );
-            assert_eq!(
-                window.read, full.read,
-                "{name}: the window leaves the full read's `TranscriptRead`"
-            );
+            })
         }
 
         /// A session's hooked call and a sub-agent's hand-back call, each
@@ -3117,11 +3071,16 @@ mod tests {
             transcripts
         }
 
+        /// The Claude fixtures apart from the every-record session, which
+        /// `resumed_read_at_every_split_of_every_record_session_equals_whole_read`
+        /// splits, and three generated transcripts.
         #[test]
-        fn prefix_and_resumed_read_equal_full_read_at_every_split_of_every_claude_fixture() {
+        fn prefix_and_resumed_read_equal_full_read_at_every_split_of_claude_fixtures() {
             let directory = tempfile::tempdir().unwrap();
             let fixtures = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/claude");
             let mut transcripts = copy_transcripts(&fixtures, directory.path());
+            transcripts
+                .retain(|path| !path.starts_with(directory.path().join(EVERY_RECORD_DIRECTORY)));
             let generated = directory.path().join("generated.jsonl");
             std::fs::write(&generated, long_transcript(60)).unwrap();
             let hooked = directory.path().join("hooked.jsonl");
@@ -3139,31 +3098,16 @@ mod tests {
                 "sub-agent transcripts are among those read"
             );
             let reader = Source::Claude.provider().storage().transcript_reader();
+            let mut outcomes = SplitOutcomes::default();
             for path in transcripts {
-                let bytes = std::fs::read(&path).unwrap();
-                let full = read_whole(&path);
-                for split in record_splits(&bytes) {
-                    let name = format!("{} at {split}", path.display());
-                    std::fs::write(&path, &bytes[..split]).unwrap();
-                    let prefix = read_whole(&path);
-                    std::fs::write(&path, &bytes).unwrap();
-
-                    match resume(reader, crate::history::FOR_FIXTURES, &path, &prefix.read).unwrap()
-                    {
-                        Resumption::Window(window) => assert_window_completes(
-                            &format!("{name} from line {}", window.start_line),
-                            &prefix,
-                            &window,
-                            &full,
-                        ),
-                        other => assert!(
-                            matches!(other, Resumption::FullRead)
-                                && prefix.read.identity.is_empty(),
-                            "{name}: only a transcript without a first line ending reads whole: {other:?}"
-                        ),
-                    }
-                }
+                outcomes +=
+                    assert_resumes_at_every_split(&LineSplits::of(&path), reader, &read_whole);
             }
+
+            assert_eq!(
+                outcomes.changes_earlier_entry, 0,
+                "a later record of a fixture doesn't change an entry before its split: {outcomes:?}"
+            );
         }
     }
 }

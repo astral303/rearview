@@ -308,6 +308,11 @@ pub(super) mod tests {
             vec![(pi_loader::AGENT_DIR_VARIABLE, home.into())]
         }
 
+        /// The session's log moves to another branch.
+        fn every_record_session_changes_earlier_entry(&self) -> bool {
+            true
+        }
+
         fn every_record_session(&self) -> AgentSession {
             let (session, storage) = fixture_with_lines(
                 &Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/pi/v3-branched.jsonl"),

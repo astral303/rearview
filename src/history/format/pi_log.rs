@@ -2398,9 +2398,10 @@ mod tests {
 
     mod resumed_reads {
         use super::*;
-        use crate::history::format::lines::record_splits;
-        use crate::history::provider::contract_tests::every_record_sessions;
         use crate::history::provider::transcript_reads::resume;
+        use crate::history::provider::transcript_reads::split_tests::{
+            LineSplits, SplitOutcomes, WholeTranscript, assert_resumes_at_every_split,
+        };
 
         fn read_whole(format: &PiLogFormat, path: &Path) -> Option<SessionProjection> {
             format
@@ -2414,46 +2415,6 @@ mod tests {
                 .iter()
                 .map(|(record, entry)| format!("{} {entry:?}", record.line))
                 .collect()
-        }
-
-        /// Asserts that `prefix`, a read of a log's beginning, up to the
-        /// window's first line, and then `window`, the read resumed from it
-        /// over the whole log, hold what `full`, one read of the whole log,
-        /// holds, and that `window` leaves the same [`TranscriptRead`] as
-        /// `full`.
-        fn assert_window_completes(
-            name: &str,
-            prefix: &SessionProjection,
-            window: &ResumedWindow,
-            full: &SessionProjection,
-        ) {
-            let kept = prefix
-                .entries
-                .iter()
-                .filter(|(record, _)| record.line < window.start_line)
-                .chain(&window.entries)
-                .cloned()
-                .collect::<Vec<_>>();
-            assert_eq!(
-                listed(&kept),
-                listed(&full.entries),
-                "{name}: the prefix and the window hold the full read's entries"
-            );
-            let malformed = prefix
-                .malformed_lines
-                .iter()
-                .filter(|line| **line < window.start_line)
-                .copied()
-                .chain(window.malformed_lines.iter().map(|line| line.line_number))
-                .collect::<Vec<_>>();
-            assert_eq!(
-                malformed, full.malformed_lines,
-                "{name}: the prefix and the window hold the full read's malformed lines"
-            );
-            assert_eq!(
-                window.read, full.transcript_read,
-                "{name}: the window leaves the full read's `TranscriptRead`"
-            );
         }
 
         /// A Pi log whose second branch leaves the first, with a malformed
@@ -2472,9 +2433,8 @@ mod tests {
                 + "\n"
         }
 
-        /// Every Pi and OMP fixture, the every-record sessions' logs and a
-        /// branching log with malformed lines, each copied under `directory`
-        /// with the reader that reads it.
+        /// Every Pi and OMP fixture and a branching log with malformed lines,
+        /// each copied under `directory` with the reader that reads it.
         fn logs(directory: &Path) -> Vec<(&'static PiLogFormat, PathBuf)> {
             let mut logs: Vec<(&'static PiLogFormat, PathBuf)> = Vec::new();
             let mut copy = |format, path: &Path| {
@@ -2482,17 +2442,6 @@ mod tests {
                 std::fs::copy(path, &copy).unwrap();
                 logs.push((format, copy));
             };
-            // Each every-record session keeps its logs while it lives.
-            for session in every_record_sessions() {
-                let format = match session.row.source {
-                    Source::Pi => &PI_LOG,
-                    Source::Omp => &OMP_LOG,
-                    _ => continue,
-                };
-                for path in std::iter::once(&session.row.path).chain(&session.row.subagents) {
-                    copy(format, path);
-                }
-            }
             for name in ["v1.jsonl", "v2.jsonl", "v3-branched.jsonl"] {
                 copy(&PI_LOG, &fixture(name));
             }
@@ -2507,55 +2456,18 @@ mod tests {
         #[test]
         fn prefix_and_resumed_read_equal_full_read_at_every_split_of_every_log() {
             let directory = tempfile::tempdir().unwrap();
-            let mut branch_switches = 0;
+            let mut outcomes = SplitOutcomes::default();
             for (format, path) in logs(directory.path()) {
-                let bytes = std::fs::read(&path).unwrap();
-                let full = read_whole(format, &path).unwrap();
-                for split in record_splits(&bytes) {
-                    let name = format!("{} at {split}", path.display());
-                    std::fs::write(&path, &bytes[..split]).unwrap();
-                    let prefix = read_whole(format, &path);
-                    std::fs::write(&path, &bytes).unwrap();
-                    let Some(prefix) = prefix else {
-                        continue;
-                    };
-
-                    match resume(
-                        format,
-                        crate::history::FOR_FIXTURES,
-                        &path,
-                        &prefix.transcript_read,
-                    )
-                    .unwrap()
-                    {
-                        Resumption::Window(window) => assert_window_completes(
-                            &format!("{name} from line {}", window.start_line),
-                            &prefix,
-                            &window,
-                            &full,
-                        ),
-                        Resumption::ChangesEarlierEntry => {
-                            let shown = listed(&full.entries);
-                            assert!(
-                                listed(&prefix.entries)
-                                    .iter()
-                                    .any(|entry| !shown.contains(entry)),
-                                "{name}: only a log whose new entries hide an entry the \
-                                 prefix shows reads whole"
-                            );
-                            branch_switches += 1;
-                        }
-                        Resumption::FullRead => assert_eq!(
-                            prefix.transcript_read,
-                            TranscriptRead::full_read(),
-                            "{name}: only a log with a header that doesn't have a line ending yet reads whole"
-                        ),
-                    }
-                }
+                outcomes += assert_resumes_at_every_split(
+                    &LineSplits::of(&path),
+                    format,
+                    &|path: &Path| read_whole(format, path).map(WholeTranscript::from),
+                );
             }
+
             assert!(
-                branch_switches > 0,
-                "at least one split before a branch switch reads whole"
+                outcomes.changes_earlier_entry > 0,
+                "at least one split before a branch switch reads whole: {outcomes:?}"
             );
         }
 

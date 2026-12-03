@@ -5556,16 +5556,19 @@ mod tests {
 
     mod resumed_reads {
         use super::*;
-        use crate::history::format::lines::record_splits;
-        use crate::history::provider::contract_tests::every_record_sessions;
         use crate::history::provider::transcript_reads::resume;
+        use crate::history::provider::transcript_reads::split_tests::{
+            LineSplits, SplitOutcomes, WholeTranscript, assert_resumes_at_every_split,
+            assert_window_completes, listed,
+        };
 
         fn reader() -> &'static dyn TranscriptReader {
             Source::Codex.provider().storage().transcript_reader()
         }
 
-        /// The thread ending in the rollout at `path`, read whole.
-        fn read_whole(path: &Path) -> SessionProjection {
+        /// The thread ending in the rollout at `path`, read whole; `None` when
+        /// the file isn't a rollout.
+        fn thread_projection(path: &Path) -> Option<SessionProjection> {
             parse_thread(
                 &crate::history::FOR_FIXTURES.admit(path),
                 path,
@@ -5573,8 +5576,12 @@ mod tests {
                 DroppedRecords::default(),
             )
             .unwrap()
-            .expect("a rollout")
-            .projection
+            .map(|thread| thread.projection)
+        }
+
+        /// The thread ending in the rollout at `path`, read whole.
+        fn read_whole(path: &Path) -> SessionProjection {
+            thread_projection(path).expect("a rollout")
         }
 
         /// The rollout at `path`, changed since `stored`, read on from it.
@@ -5591,54 +5598,6 @@ mod tests {
             }
         }
 
-        /// `entries` as text a test compares.
-        fn listed(entries: &[(RecordLine, LogEntry)]) -> Vec<String> {
-            entries
-                .iter()
-                .map(|(record, entry)| format!("{} {entry:?}", record.line))
-                .collect()
-        }
-
-        /// Asserts that `prefix`, a read of a rollout's beginning, up to the
-        /// window's first line, and then `window`, the read resumed from it
-        /// over the whole rollout, hold what `full`, one read of the whole
-        /// rollout, holds, and that `window` leaves the same
-        /// [`TranscriptRead`] as `full`.
-        fn assert_window_completes(
-            name: &str,
-            prefix: &SessionProjection,
-            window: &ResumedWindow,
-            full: &SessionProjection,
-        ) {
-            let kept = prefix
-                .entries
-                .iter()
-                .filter(|(record, _)| record.line < window.start_line)
-                .cloned()
-                .chain(window.entries.iter().cloned())
-                .collect::<Vec<_>>();
-            assert_eq!(
-                listed(&kept),
-                listed(&full.entries),
-                "{name}: the prefix and the window hold the full read's entries"
-            );
-            let malformed = prefix
-                .malformed_lines
-                .iter()
-                .filter(|line| **line < window.start_line)
-                .copied()
-                .chain(window.malformed_lines.iter().map(|line| line.line_number))
-                .collect::<Vec<_>>();
-            assert_eq!(
-                malformed, full.malformed_lines,
-                "{name}: the prefix and the window hold the full read's malformed lines"
-            );
-            assert_eq!(
-                window.read, full.transcript_read,
-                "{name}: the window leaves the full read's `TranscriptRead`"
-            );
-        }
-
         /// A rollout written at `path` as `bytes`, read whole.
         fn written_and_read(path: &Path, bytes: &[u8]) -> SessionProjection {
             std::fs::write(path, bytes).unwrap();
@@ -5647,53 +5606,28 @@ mod tests {
 
         #[test]
         fn prefix_and_resumed_read_equal_full_read_at_every_split_of_every_codex_fixture() {
-            let every_record = every_record_sessions()
-                .into_iter()
-                .find(|session| session.row.source == Source::Codex)
-                .unwrap();
-            let fixtures = [
+            let directory = tempfile::tempdir().unwrap();
+            let read_whole = |path: &Path| thread_projection(path).map(WholeTranscript::from);
+            let mut outcomes = SplitOutcomes::default();
+            for name in [
                 "rollout.jsonl",
                 "subagent.jsonl",
                 "subagent-migrated.jsonl",
                 "subagent-without-user-text.jsonl",
                 "guardian.jsonl",
-            ]
-            .map(fixture)
-            .into_iter()
-            .chain(std::iter::once(every_record.row.path.clone()))
-            .chain(every_record.row.subagents.iter().cloned());
-            let directory = tempfile::tempdir().unwrap();
-            let path = directory.path().join("rollout.jsonl");
-            for fixture in fixtures {
-                let bytes = std::fs::read(&fixture).unwrap();
-                let full = written_and_read(&path, &bytes);
-                for split in record_splits(&bytes) {
-                    let name = format!("{} at {split}", fixture.display());
-                    std::fs::write(&path, &bytes[..split]).unwrap();
-                    let Some(prefix) = parse_thread(
-                        &crate::history::FOR_FIXTURES.admit(&path),
-                        &path,
-                        ParallelThreshold::DEFAULT,
-                        DroppedRecords::default(),
-                    )
-                    .unwrap() else {
-                        continue;
-                    };
-                    let prefix = prefix.projection;
-                    std::fs::write(&path, &bytes).unwrap();
-
-                    match resumed(&path, &prefix.transcript_read) {
-                        Resumption::Window(window) => {
-                            assert_window_completes(&name, &prefix, &window, &full)
-                        }
-                        Resumption::FullRead | Resumption::ChangesEarlierEntry => assert_eq!(
-                            prefix.transcript_read,
-                            TranscriptRead::full_read(),
-                            "{name}: only a rollout with a header that doesn't have a line ending yet reads whole"
-                        ),
-                    }
-                }
+            ] {
+                let bytes = std::fs::read(fixture(name)).unwrap();
+                outcomes += assert_resumes_at_every_split(
+                    &LineSplits::with_bytes(&directory.path().join(name), bytes),
+                    reader(),
+                    &read_whole,
+                );
             }
+
+            assert_eq!(
+                outcomes.changes_earlier_entry, 0,
+                "a later record of a rollout doesn't change an entry before its split: {outcomes:?}"
+            );
         }
 
         fn rollout_bytes() -> Vec<u8> {
@@ -5843,7 +5777,14 @@ mod tests {
             let window = window(resumed(&path, &prefix.transcript_read));
 
             assert_eq!(window.start_line, 2);
-            assert_window_completes("sub-agent", &prefix, &window, &read_whole(&path));
+            assert_window_completes(
+                "sub-agent",
+                reader(),
+                &path,
+                &WholeTranscript::from(prefix),
+                &window,
+                &WholeTranscript::from(read_whole(&path)),
+            );
             assert!(
                 !listed(&window.entries)
                     .concat()

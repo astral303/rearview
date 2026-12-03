@@ -1,8 +1,10 @@
-//! A changed Codex session read on from its stored copy writes what a fresh
-//! write of its files holds. Each test stores the parse of the session's
-//! files as an earlier state left them, changes the files, reads the session
-//! on from the stored copy and writes that read, or the parse when the
-//! session is read whole.
+//! A changed session read on from its stored copy writes what a fresh write
+//! of its files contains. Each test stores the parse of the session's files
+//! as an earlier state left them, changes the files, reads the session on
+//! from the stored copy and writes that read, or the parse when the session
+//! is read whole. The tests here read Codex sessions, apart from
+//! `resumed_subagent_keeps_launching_call_for_every_agent_with_subagents`;
+//! each submodule reads one other agent's.
 
 mod claude;
 mod grok;
@@ -10,8 +12,10 @@ mod kimi;
 mod opencode;
 mod pi_log;
 
+use super::super::search_texts::writable;
 use super::*;
 use crate::clock::TestClock;
+use crate::history::provider::contract_tests::{EarlierRecords, registered_fixtures};
 use crate::history::provider::walk::test_support::{link_directory, unlink_directory};
 use crate::history::resumed::{ResumeContext, WholeRead, read_resumed};
 use crate::history::sqlite_cache::CachedSession;
@@ -699,6 +703,109 @@ fn rewritten_or_shrunk_own_transcript_is_read_whole() {
         session.update().outcome,
         Err(WholeRead::OwnRewritten),
         "a shrunk transcript is read whole"
+    );
+}
+
+/// The records a session of `entries`, a whole read's in session order, had
+/// before its last sub-agent record: that record's transcript up to the
+/// record before it, and the session's own transcript up to the record
+/// before its first entry after it.
+fn before_last_subagent_record(
+    entries: &[(RecordLine, LogEntry)],
+) -> BTreeMap<Option<Arc<Path>>, usize> {
+    let (position, (last_subagent_record, _)) = entries
+        .iter()
+        .enumerate()
+        .rfind(|(_, (record, _))| record.transcript.is_some() && record.line > 0)
+        .expect("a session with sub-agents has a sub-agent record");
+    let mut records_kept = BTreeMap::from([(
+        last_subagent_record.transcript.clone(),
+        last_subagent_record.line - 1,
+    )]);
+    if let Some((own_after, _)) = entries[position..]
+        .iter()
+        .find(|(record, _)| record.transcript.is_none() && record.line > 0)
+    {
+        records_kept.insert(None, own_after.line - 1);
+    }
+    records_kept
+}
+
+/// The every-record session of each agent whose `subagents` is Capable,
+/// stored as it was before its last sub-agent record, then read on from the
+/// stored copy once whole, stores what a fresh write stores, the launching
+/// call of each thread included. A storage that keeps its default
+/// `thread_linker` while its whole read links threads fails here.
+///
+/// Grok's comparison leaves out `transcript_reads.fold_state`. Grok adds a
+/// model entry at line 0 from `summary.json` until a `turn_completed` record
+/// names a model: a sub-agent stored before that record counts the entry in
+/// its stored fold's positions, and a whole read after it doesn't. Only the
+/// next stored fold reads those positions.
+#[test]
+fn resumed_subagent_keeps_launching_call_for_every_agent_with_subagents() {
+    let mut launching_calls = 0;
+    for fixture in registered_fixtures()
+        .into_iter()
+        .filter(|fixture| fixture.provider().subagents().is_capable())
+    {
+        let source = fixture.provider().source();
+        let (_home, session) = writable(fixture.every_record_session());
+        let root = root_of(&session);
+        let stub = stub_of(&session, 1);
+        assert!(
+            !stub.subagents.is_empty(),
+            "{}: the every-record session of an agent with sub-agents has one",
+            source.label()
+        );
+        let mut whole = parsed_record(source, &root, &stub);
+        let rewritable = fixture.rewritable_session(&stub);
+        let earlier = EarlierRecords {
+            records_kept: before_last_subagent_record(&entries_of(&mut whole).entries),
+            running_call: None,
+        };
+        rewritable.write_earlier(&earlier);
+        let mut cache = TemporaryCache::admitted();
+        cache.admit_storage(storage_of(source)).unwrap();
+        cache.write(&parsed_record(source, &root, &stub)).unwrap();
+        rewritable.write_whole_after(&earlier);
+        let updated = Fixture {
+            source,
+            root,
+            stub: stub_of(&session, 2),
+            _session: None,
+        };
+
+        let (update, record) = update_stored_changing_files(&mut cache, &updated, &|| {});
+
+        assert_eq!(
+            update.outcome,
+            Ok(()),
+            "{}: the session resumes from its stored copy",
+            source.label()
+        );
+        if source == Source::Grok {
+            assert_matches_fresh_write_without(
+                &cache,
+                &FreshWrite::of(&updated, &record),
+                &updated,
+                ("transcript_reads", "fold_state"),
+            );
+        } else {
+            assert_matches_fresh_write(&cache, &updated, &record);
+        }
+        launching_calls += cache
+            .connection
+            .query_row(
+                "SELECT COUNT(*) FROM threads WHERE launch_call IS NOT NULL",
+                [],
+                |row| row.get::<_, i64>(0),
+            )
+            .unwrap();
+    }
+    assert!(
+        launching_calls > 0,
+        "an every-record session's threads name a launching call"
     );
 }
 

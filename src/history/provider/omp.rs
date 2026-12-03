@@ -426,6 +426,11 @@ pub(super) mod tests {
             vec![(crate::history::pi_loader::AGENT_DIR_VARIABLE, home.into())]
         }
 
+        /// The session's log leaves the `abandoned` prompt's branch.
+        fn every_record_session_changes_earlier_entry(&self) -> bool {
+            true
+        }
+
         fn every_record_session(&self) -> AgentSession {
             let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/omp");
             let (session, storage) = fixture_with_lines(

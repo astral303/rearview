@@ -1549,9 +1549,10 @@ mod tests {
 
     mod resumed_reads {
         use super::*;
-        use crate::history::format::lines::record_splits;
-        use crate::history::provider::contract_tests::every_record_sessions;
         use crate::history::provider::transcript_reads::resume;
+        use crate::history::provider::transcript_reads::split_tests::{
+            LineSplits, SplitOutcomes, WholeTranscript, assert_resumes_at_every_split,
+        };
 
         fn reader() -> &'static dyn TranscriptReader {
             Source::Kimi.provider().storage().transcript_reader()
@@ -1561,54 +1562,6 @@ mod tests {
             KIMI_WIRE
                 .parse_transcript(crate::history::FOR_FIXTURES, path)
                 .unwrap()
-        }
-
-        /// `entries` as text a test compares.
-        fn listed(entries: &[(RecordLine, LogEntry)]) -> Vec<String> {
-            entries
-                .iter()
-                .map(|(record, entry)| format!("{} {entry:?}", record.line))
-                .collect()
-        }
-
-        /// Asserts that `prefix`, a read of a wire's beginning, up to the
-        /// window's first line, and then `window`, the read resumed from it
-        /// over the whole wire, hold what `full`, one read of the whole wire,
-        /// holds, and that `window` leaves the same [`TranscriptRead`] as
-        /// `full`.
-        fn assert_window_completes(
-            name: &str,
-            prefix: &SessionProjection,
-            window: &ResumedWindow,
-            full: &SessionProjection,
-        ) {
-            let kept = prefix
-                .entries
-                .iter()
-                .filter(|(record, _)| record.line < window.start_line)
-                .chain(&window.entries)
-                .cloned()
-                .collect::<Vec<_>>();
-            assert_eq!(
-                listed(&kept),
-                listed(&full.entries),
-                "{name}: the prefix and the window hold the full read's entries"
-            );
-            let malformed = prefix
-                .malformed_lines
-                .iter()
-                .filter(|line| **line < window.start_line)
-                .copied()
-                .chain(window.malformed_lines.iter().map(|line| line.line_number))
-                .collect::<Vec<_>>();
-            assert_eq!(
-                malformed, full.malformed_lines,
-                "{name}: the prefix and the window hold the full read's malformed lines"
-            );
-            assert_eq!(
-                window.read, full.transcript_read,
-                "{name}: the window leaves the full read's `TranscriptRead`"
-            );
         }
 
         fn appended(text: &str, origin: Value) -> String {
@@ -1668,18 +1621,13 @@ mod tests {
             let shell = home.path().join("shell/wire.jsonl");
             std::fs::create_dir_all(shell.parent().unwrap()).unwrap();
             std::fs::write(&shell, shell_commands()).unwrap();
-            let every_record = every_record_sessions()
+            let copies = ["wire.jsonl", "subagent-wire.jsonl"]
                 .into_iter()
-                .find(|session| session.row.source == Source::Kimi)
-                .unwrap();
-            let copies = std::iter::once(&every_record.row.path)
-                .chain(&every_record.row.subagents)
-                .chain([&fixture("wire.jsonl"), &fixture("subagent-wire.jsonl")])
                 .enumerate()
-                .map(|(index, path)| {
+                .map(|(index, name)| {
                     let copy = home.path().join(format!("copy-{index}/wire.jsonl"));
                     std::fs::create_dir_all(copy.parent().unwrap()).unwrap();
-                    std::fs::copy(path, &copy).unwrap();
+                    std::fs::copy(fixture(name), &copy).unwrap();
                     copy
                 })
                 .collect::<Vec<_>>();
@@ -1688,40 +1636,19 @@ mod tests {
                 .unwrap()
                 .with_file_name("agent-0")
                 .join("wire.jsonl");
+            let mut outcomes = SplitOutcomes::default();
             for path in copies.into_iter().chain([family, sub_agent, shell]) {
-                let bytes = std::fs::read(&path).unwrap();
-                let full = read_whole(&path).unwrap();
-                for split in record_splits(&bytes) {
-                    let name = format!("{} at {split}", path.display());
-                    std::fs::write(&path, &bytes[..split]).unwrap();
-                    let prefix = read_whole(&path);
-                    std::fs::write(&path, &bytes).unwrap();
-                    let Some(prefix) = prefix else {
-                        continue;
-                    };
-
-                    match resume(
-                        reader(),
-                        crate::history::FOR_FIXTURES,
-                        &path,
-                        &prefix.transcript_read,
-                    )
-                    .unwrap()
-                    {
-                        Resumption::Window(window) => assert_window_completes(
-                            &format!("{name} from line {}", window.start_line),
-                            &prefix,
-                            &window,
-                            &full,
-                        ),
-                        other => assert!(
-                            matches!(other, Resumption::FullRead)
-                                && prefix.transcript_read == TranscriptRead::full_read(),
-                            "{name}: only a wire with a metadata line that doesn't have a line ending yet reads whole: {other:?}"
-                        ),
-                    }
-                }
+                outcomes += assert_resumes_at_every_split(
+                    &LineSplits::of(&path),
+                    reader(),
+                    &|path: &Path| read_whole(path).map(WholeTranscript::from),
+                );
             }
+
+            assert_eq!(
+                outcomes.changes_earlier_entry, 0,
+                "a later record of a wire doesn't change an entry before its split: {outcomes:?}"
+            );
         }
 
         #[test]

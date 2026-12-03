@@ -10,6 +10,9 @@ use crate::history::{MalformedLine, ParsePermit};
 use crate::log_entry::LogEntry;
 use std::path::Path;
 
+#[cfg(test)]
+pub(crate) mod split_tests;
+
 /// The state a read of one transcript leaves for the next read, as the
 /// agent's reader encodes it. Every value is opaque to the session cache.
 #[derive(Clone, Debug, Eq, PartialEq)]
