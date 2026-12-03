@@ -724,8 +724,10 @@ pub(super) mod tests {
         AgentSession, EarlierRecords, ExpectedCommand, FixtureIds, IdCase, Marker, ProviderFixture,
         RecordTranscript, RewritableSession, copy_file,
     };
+    use crate::history::provider::transcript_reads::split_tests::SplitTranscript;
     use crate::history::provider::walk::SystemLister;
     use serde_json::json;
+    use std::collections::BTreeMap;
     use std::ffi::{OsStr as StdOsStr, OsString};
     use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -900,6 +902,58 @@ pub(super) mod tests {
                     [],
                 )
                 .unwrap();
+        }
+
+        /// Split before each part, and after the last.
+        fn split_transcript(&self, transcript: &RecordTranscript) -> Box<dyn SplitTranscript + '_> {
+            let parts: i64 = Connection::open(&self.database)
+                .unwrap()
+                .query_row(
+                    "SELECT COUNT(*) FROM part WHERE session_id = ?1",
+                    [self.session_id(transcript)],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            Box::new(DatabaseSplits {
+                session: self,
+                source: transcript.as_deref().unwrap_or(&self.locator).to_path_buf(),
+                transcript: transcript.clone(),
+                parts: parts as usize,
+            })
+        }
+    }
+
+    /// A session of [`RewritableDatabaseSession`]'s database, written with
+    /// each count of its parts.
+    struct DatabaseSplits<'a> {
+        session: &'a RewritableDatabaseSession,
+        source: PathBuf,
+        transcript: RecordTranscript,
+        parts: usize,
+    }
+
+    impl SplitTranscript for DatabaseSplits<'_> {
+        fn source(&self) -> &Path {
+            &self.source
+        }
+
+        fn split_count(&self) -> usize {
+            self.parts + 1
+        }
+
+        fn split_place(&self, split: usize) -> String {
+            format!("the first {split} parts")
+        }
+
+        fn write_split(&self, split: usize) {
+            self.session.write_earlier(&EarlierRecords {
+                records_kept: BTreeMap::from([(self.transcript.clone(), split)]),
+                running_call: None,
+            });
+        }
+
+        fn write_whole(&self) {
+            self.session.write_whole();
         }
     }
 

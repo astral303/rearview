@@ -29,7 +29,7 @@ use crate::error::{AppError, Result};
 use crate::log_entry::{LogEntry, SubagentIdentity};
 use dropped::DroppedRecords;
 #[cfg(test)]
-pub(crate) use lines::REWRITE_CHECK_BYTES;
+pub(crate) use lines::{REWRITE_CHECK_BYTES, record_splits};
 use rayon::prelude::*;
 use serde_json::{Map, Value};
 use std::path::{Path, PathBuf};

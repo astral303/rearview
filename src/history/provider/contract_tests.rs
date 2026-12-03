@@ -19,6 +19,9 @@
 //! each provider's [`ProviderFixture::every_record_session`] through
 //! [`every_record_sessions`]. It fails for a provider without a fixture.
 
+use super::transcript_reads::split_tests::{
+    LineSplits, SplitTranscript, WholeTranscript, assert_resumes_at_every_split,
+};
 use super::walk::test_support::{
     CountingCanonicaliser, OpeningCanonicalisations, ScriptedLister, assert_canonicalised,
 };
@@ -77,6 +80,7 @@ enum Contract {
     UnreadableDirectory,
     UnreadableSubagentDirectory,
     ForeignFileDelete,
+    ResumedReadSplits,
 }
 
 impl Contract {
@@ -115,7 +119,8 @@ impl Contract {
             | Self::RootSpelling
             | Self::ViewerReadConnections
             | Self::ViewerPassage
-            | Self::UnreadableDirectory => true,
+            | Self::UnreadableDirectory
+            | Self::ResumedReadSplits => true,
         }
     }
 }
@@ -398,6 +403,9 @@ pub(crate) trait RewritableSession: Send {
     fn write_earlier(&self, earlier: &EarlierRecords);
 
     fn write_whole(&self);
+
+    /// `transcript` written up to each of its records' boundaries, and whole.
+    fn split_transcript(&self, transcript: &RecordTranscript) -> Box<dyn SplitTranscript + '_>;
 }
 
 /// Transcripts of lines whose agent appends whole records: the session's
@@ -447,6 +455,12 @@ impl RewritableSession for LineTranscripts {
             std::fs::write(path, whole).unwrap();
         }
     }
+
+    /// Split at each line boundary, and inside each line.
+    fn split_transcript(&self, transcript: &RecordTranscript) -> Box<dyn SplitTranscript + '_> {
+        let (path, whole) = &self.0[transcript];
+        Box::new(LineSplits::with_bytes(path, whole.clone().into_bytes()))
+    }
 }
 
 /// One provider's sessions, written under a temporary home and read,
@@ -480,6 +494,13 @@ pub(crate) trait ProviderFixture: Sync {
     /// transcripts. The output contract reads it there.
     fn write_every_record_session(&self, _home: &Path, _session: &AgentSession) {
         self.cannot_run("write its every-record session where discovery finds it")
+    }
+
+    /// True when a later record of the every-record session changes or hides
+    /// an entry an earlier record shows, such as a log that moves to another
+    /// branch.
+    fn every_record_session_changes_earlier_entry(&self) -> bool {
+        false
     }
 
     /// Appends one complete turn after the last record of the session
@@ -2716,5 +2737,78 @@ fn file_provider_does_not_own_survives_its_delete() {
 
         assert!(fixture.delete_under(directory.path(), &foreign).is_err());
         assert!(foreign.exists());
+    });
+}
+
+/// Each transcript of the every-record session, read whole up to each of its
+/// splits ([`RewritableSession::split_transcript`]) and resumed through the
+/// provider's reader once whole, derives what one whole read derives. The own
+/// transcript reads whole as a session's does, a sub-agent's through the
+/// reader, as a resumed read reads a changed sub-agent's. Each transcript
+/// resumes at a split at least once. A split changes an earlier entry only in
+/// a session whose fixture declares
+/// [`ProviderFixture::every_record_session_changes_earlier_entry`].
+#[test]
+fn resumed_read_at_every_split_of_every_record_session_equals_whole_read() {
+    run_contract(Contract::ResumedReadSplits, |fixture| {
+        let home = tempfile::tempdir().unwrap();
+        let session = fixture.every_record_session();
+        fixture.write_every_record_session(home.path(), &session);
+        let [stub] = <[_; 1]>::try_from(fixture.discover_under(home.path()))
+            .unwrap_or_else(|stubs| panic!("one session in the home: {stubs:?}"));
+        let rewritable = fixture.rewritable_session(&stub);
+        let reader = fixture.storage().transcript_reader();
+        let format = fixture.provider().format();
+        let own_read_whole = |path: &Path| {
+            format
+                .parse_transcript(crate::history::FOR_FIXTURES, path)
+                .unwrap()
+                .map(WholeTranscript::from)
+        };
+        let subagent_read_whole = |path: &Path| {
+            reader
+                .read_whole(crate::history::FOR_FIXTURES, path)
+                .unwrap()
+                .map(WholeTranscript::from)
+        };
+
+        let mut transcripts = vec![(
+            assert_resumes_at_every_split(
+                &*rewritable.split_transcript(&None),
+                reader,
+                &own_read_whole,
+            ),
+            &stub.locator,
+        )];
+        for subagent in &stub.subagents {
+            transcripts.push((
+                assert_resumes_at_every_split(
+                    &*rewritable.split_transcript(&Some(Arc::from(subagent.as_path()))),
+                    reader,
+                    &subagent_read_whole,
+                ),
+                subagent,
+            ));
+        }
+
+        let changes_earlier_entry = fixture.every_record_session_changes_earlier_entry();
+        let mut splits_changing_earlier_entry = 0;
+        for (outcomes, path) in transcripts {
+            assert!(
+                outcomes.windows > 0,
+                "{} resumes at a split: {outcomes:?}",
+                path.display()
+            );
+            assert!(
+                changes_earlier_entry || outcomes.changes_earlier_entry == 0,
+                "{} doesn't change an earlier entry at any split: {outcomes:?}",
+                path.display()
+            );
+            splits_changing_earlier_entry += outcomes.changes_earlier_entry;
+        }
+        assert!(
+            !changes_earlier_entry || splits_changing_earlier_entry > 0,
+            "a later record of the every-record session changes an earlier entry"
+        );
     });
 }

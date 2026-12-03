@@ -1145,6 +1145,7 @@ missing.
    | `labels_are_unique` | Labels no other provider uses |
    | `every_registered_provider_has_one_fixture` | The fixture in `FIXTURES` in `provider/contract_tests.rs` |
    | A contract naming the provider | A fix, or a corrected capability declaration |
+   | `resumed_read_at_every_split_of_every_record_session_equals_whole_read` | A `TranscriptReader` whose read on from a stored read derives the entries, malformed lines, leading entries and next `TranscriptRead` a whole read derives |
    | `subagent_by_id_is_capable_only_where_subagents_and_session_id_lookup_are` | `subagent_by_id` declared Not Capable, or `subagents` and `session_id_lookup` declared Capable |
    | `providers_md_capability_table_is_up_to_date` | The table `mise run update-capability-table` writes |
    | `ref_namespaces_are_unique_across_providers` | Reference namespaces no other provider uses |
