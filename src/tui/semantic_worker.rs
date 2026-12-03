@@ -134,9 +134,9 @@ fn run_semantic_worker(
     };
 
     while let Ok(command) = cmd_rx.recv() {
-        let mut request = worker.corpus.apply_command(command, &cancellation_source);
+        let mut request = worker.corpus.apply_command(command);
         while let Ok(pending) = cmd_rx.try_recv() {
-            if let Some(search) = worker.corpus.apply_command(pending, &cancellation_source) {
+            if let Some(search) = worker.corpus.apply_command(pending) {
                 request = Some(search);
             }
         }
@@ -561,11 +561,7 @@ enum VersionState {
 }
 
 impl WorkerCorpus {
-    fn apply_command(
-        &mut self,
-        command: SemanticWorkerCommand,
-        cancellation: &SemanticCancellationToken,
-    ) -> Option<SemanticSearchRequest> {
+    fn apply_command(&mut self, command: SemanticWorkerCommand) -> Option<SemanticSearchRequest> {
         match command {
             SemanticWorkerCommand::UpdateCorpus {
                 corpus_version,
@@ -574,7 +570,6 @@ impl WorkerCorpus {
                 if corpus_version >= self.corpus_version {
                     self.corpus_version = corpus_version;
                     self.rows = conversations;
-                    cancellation.cancel();
                 }
                 self.take_ready_pending()
             }
@@ -587,7 +582,6 @@ impl WorkerCorpus {
                     self.scope_corpus_version = corpus_version;
                     self.scope_version = scope_version;
                     self.scope = indices;
-                    cancellation.cancel();
                 }
                 self.take_ready_pending()
             }
@@ -598,17 +592,14 @@ impl WorkerCorpus {
                 scope_version,
                 prewarm,
                 window,
-            } => {
-                cancellation.cancel();
-                Some(SemanticSearchRequest {
-                    generation,
-                    query,
-                    corpus_version,
-                    scope_version,
-                    prewarm,
-                    window,
-                })
-            }
+            } => Some(SemanticSearchRequest {
+                generation,
+                query,
+                corpus_version,
+                scope_version,
+                prewarm,
+                window,
+            }),
         }
     }
 
@@ -726,13 +717,10 @@ impl WorkerCorpus {
 #[cfg(test)]
 pub(crate) fn session_list_candidates(rows: &[Conversation]) -> Vec<SemanticIndexCandidate> {
     let mut corpus = WorkerCorpus::default();
-    corpus.apply_command(
-        SemanticWorkerCommand::UpdateCorpus {
-            corpus_version: 1,
-            conversations: Arc::new(rows.iter().cloned().map(Arc::new).collect()),
-        },
-        &SemanticCancellationToken::new(),
-    );
+    corpus.apply_command(SemanticWorkerCommand::UpdateCorpus {
+        corpus_version: 1,
+        conversations: Arc::new(rows.iter().cloned().map(Arc::new).collect()),
+    });
     corpus.loaded_corpus_candidates().candidates
 }
 
@@ -1033,25 +1021,18 @@ mod tests {
     #[test]
     fn worker_builds_distinct_full_corpus_and_scoped_candidates() {
         let mut worker = WorkerCorpus::default();
-        let cancellation = SemanticCancellationToken::new();
-        worker.apply_command(
-            SemanticWorkerCommand::UpdateCorpus {
-                corpus_version: 1,
-                conversations: corpus(vec![
-                    conversation("/projects/project-a/session-a.jsonl", vec!["hidden"]),
-                    conversation("/projects/project-a/session-b.jsonl", vec!["visible"]),
-                ]),
-            },
-            &cancellation,
-        );
-        worker.apply_command(
-            SemanticWorkerCommand::UpdateScope {
-                corpus_version: 1,
-                scope_version: 1,
-                indices: Arc::new(vec![1]),
-            },
-            &cancellation,
-        );
+        worker.apply_command(SemanticWorkerCommand::UpdateCorpus {
+            corpus_version: 1,
+            conversations: corpus(vec![
+                conversation("/projects/project-a/session-a.jsonl", vec!["hidden"]),
+                conversation("/projects/project-a/session-b.jsonl", vec!["visible"]),
+            ]),
+        });
+        worker.apply_command(SemanticWorkerCommand::UpdateScope {
+            corpus_version: 1,
+            scope_version: 1,
+            indices: Arc::new(vec![1]),
+        });
 
         let full_corpus = worker.full_corpus_candidates();
         let candidates = worker.semantic_candidates();
@@ -1066,13 +1047,10 @@ mod tests {
 
     /// `rows`, as the corpus of version `version`.
     fn update_corpus(worker: &mut WorkerCorpus, version: u64, rows: &[Conversation]) {
-        worker.apply_command(
-            SemanticWorkerCommand::UpdateCorpus {
-                corpus_version: version,
-                conversations: Arc::new(rows.iter().cloned().map(Arc::new).collect()),
-            },
-            &SemanticCancellationToken::new(),
-        );
+        worker.apply_command(SemanticWorkerCommand::UpdateCorpus {
+            corpus_version: version,
+            conversations: Arc::new(rows.iter().cloned().map(Arc::new).collect()),
+        });
     }
 
     fn question(text: &str) -> serde_json::Value {
@@ -1308,25 +1286,18 @@ mod tests {
     #[test]
     fn stale_search_is_not_current_after_scope_advances() {
         let mut worker = WorkerCorpus::default();
-        let cancellation = SemanticCancellationToken::new();
-        worker.apply_command(
-            SemanticWorkerCommand::UpdateCorpus {
-                corpus_version: 1,
-                conversations: corpus(vec![conversation(
-                    "/projects/project-a/session-a.jsonl",
-                    vec!["visible"],
-                )]),
-            },
-            &cancellation,
-        );
-        worker.apply_command(
-            SemanticWorkerCommand::UpdateScope {
-                corpus_version: 1,
-                scope_version: 2,
-                indices: Arc::new(vec![0]),
-            },
-            &cancellation,
-        );
+        worker.apply_command(SemanticWorkerCommand::UpdateCorpus {
+            corpus_version: 1,
+            conversations: corpus(vec![conversation(
+                "/projects/project-a/session-a.jsonl",
+                vec!["visible"],
+            )]),
+        });
+        worker.apply_command(SemanticWorkerCommand::UpdateScope {
+            corpus_version: 1,
+            scope_version: 2,
+            indices: Arc::new(vec![0]),
+        });
         let request = SemanticSearchRequest {
             generation: 1,
             query: ParsedQuery::parse("visible"),
