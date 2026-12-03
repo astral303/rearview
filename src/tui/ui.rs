@@ -14,9 +14,9 @@ use crate::search::query::{EXACT_HINT, QueryKind};
 use crate::search::{LexicalEvidence, ListLine, SearchOrigin};
 use crate::tui::actions_menu::{self, ActionAvailability, SessionAction};
 use crate::tui::app::{
-    App, AppMode, BarStatus, DialogMode, HeaderRow, ListSearchMode, LoadingState,
-    OpenSessionStatus, RowCounts, RowLine, SemanticResultMetadata, ViewSearchMode, ViewState,
-    another_rearview_label, list_lines_per_item,
+    App, AppMode, BarStatus, DialogMode, HeaderRow, LOADING_SESSION_LABEL, ListSearchMode,
+    LoadingState, RowCounts, RowLine, SemanticResultMetadata, ViewSearchMode, ViewState,
+    list_lines_per_item,
 };
 use crate::tui::theme::{self, Theme};
 use crate::tui::viewer::{
@@ -45,9 +45,6 @@ fn rgb(c: (u8, u8, u8)) -> Color {
 /// The search bar's cue to the key that lists the filters in force. One string
 /// so the width it is budgeted and the spans it renders as cannot disagree.
 const FILTER_CUE: &str = " · ^L filters";
-
-/// Duration before status messages auto-clear
-const STATUS_TTL: std::time::Duration = std::time::Duration::from_secs(3);
 
 /// Format model name for display (e.g., "claude-opus-4-5-20251101" → "opus-4.5")
 fn format_model_name(model: &str) -> String {
@@ -207,10 +204,10 @@ fn dim_area(frame: &mut Frame, area: Rect) {
         .set_style(area, Style::default().fg(rgb(th().dim_label)));
 }
 
-fn render_status_message(frame: &mut Frame, msg: &str, area: Rect) {
+fn render_status_message(frame: &mut Frame, msg: &str, color: Color, area: Rect) {
     let status_line = Line::from(vec![
         Span::raw("  "),
-        Span::styled(msg, Style::default().fg(Color::Yellow)),
+        Span::styled(msg, Style::default().fg(color)),
     ]);
     let status = Paragraph::new(status_line).style(Style::default().bg(rgb(th().status_bar_bg)));
     frame.render_widget(status, area);
@@ -223,21 +220,6 @@ fn render_activity_status(frame: &mut Frame, msg: &str, area: Rect) {
     ]);
     let status = Paragraph::new(status_line).style(Style::default().bg(rgb(th().status_bar_bg)));
     frame.render_widget(status, area);
-}
-
-/// The viewer's bottom bar while the session is missing from the cache,
-/// until its refresh finishes.
-const LOADING_SESSION_LABEL: &str = "Loading…";
-
-/// The label in place of the viewer's whole bottom bar for `status`, the
-/// open session's; `None` for an update, which the bar's mode cell shows
-/// ([`App::view_mode_cell_status_text`]).
-fn open_session_label(status: OpenSessionStatus) -> Option<&'static str> {
-    match status {
-        OpenSessionStatus::AnotherRearview(activity) => Some(another_rearview_label(activity)),
-        OpenSessionStatus::Loading => Some(LOADING_SESSION_LABEL),
-        OpenSessionStatus::Updating => None,
-    }
 }
 
 const ACTIONS_HELP: &str = "Resume, fork, delete or rename";
@@ -263,7 +245,7 @@ fn render_list_status_bar(frame: &mut Frame, app: &App, area: Rect) {
             return;
         }
         Some(BarStatus::Message(message)) => {
-            render_status_message(frame, &message, area);
+            render_status_message(frame, &message, Color::Yellow, area);
             return;
         }
         None => {}
@@ -1147,31 +1129,16 @@ fn top_row_day(state: &ViewState, today: NaiveDate, zone: Zone) -> Option<String
 }
 
 fn render_view_status_bar(frame: &mut Frame, app: &App, state: &ViewState, area: Rect) {
-    if let Some(status) = app.held_exit_status_text() {
-        render_activity_status(frame, &status, area);
-        return;
-    }
-    if let Some(label) = app.open_session_status().and_then(open_session_label) {
-        render_activity_status(frame, label, area);
-        return;
-    }
-
-    // Check for status message first
-    if let Some((msg, shown)) = app.status_message()
-        && app.clock().elapsed_since(*shown) < STATUS_TTL
-    {
-        let status_line = Line::from(vec![
-            Span::raw("  "),
-            Span::styled(msg, Style::default().fg(Color::Green)),
-        ]);
-        let status =
-            Paragraph::new(status_line).style(Style::default().bg(rgb(th().status_bar_bg)));
-        frame.render_widget(status, area);
-        return;
-    }
-    if let Some(activity) = app.another_rearview_activity() {
-        render_activity_status(frame, another_rearview_label(activity), area);
-        return;
+    match app.bar_status() {
+        Some(BarStatus::Activity(status)) => {
+            render_activity_status(frame, &status, area);
+            return;
+        }
+        Some(BarStatus::Message(message)) => {
+            render_status_message(frame, &message, Color::Green, area);
+            return;
+        }
+        None => {}
     }
 
     let scroll_pos = scroll_position(state, app.today(), app.clock().zone());
@@ -2816,8 +2783,8 @@ mod tests {
     };
     use crate::tui::actions_menu::MenuAvailability;
     use crate::tui::app::{
-        ANOTHER_REBUILD_LABEL, ANOTHER_REFRESH_LABEL, CountHighlight, ListScope, SemanticProgress,
-        SemanticResultKind, SemanticResultMetadata, TuiSearchOptions,
+        ANOTHER_REBUILD_LABEL, ANOTHER_REFRESH_LABEL, CountHighlight, ListScope, OpenSessionStatus,
+        SemanticProgress, SemanticResultKind, SemanticResultMetadata, TuiSearchOptions,
     };
     use crate::tui::semantic_worker::{SemanticSearchMessage, SemanticSearchResponse};
     use crate::tui::viewer::ToolDisplayMode;

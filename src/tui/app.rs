@@ -49,7 +49,7 @@ mod viewer_render;
 mod viewer_search;
 mod worker_thread;
 pub use bar_status::BarStatus;
-pub(crate) use bar_status::another_rearview_label;
+pub(crate) use bar_status::LOADING_SESSION_LABEL;
 #[cfg(test)]
 pub(crate) use bar_status::{ANOTHER_REBUILD_LABEL, ANOTHER_REFRESH_LABEL};
 pub use list_lines::{RowCounts, RowLine};
@@ -833,6 +833,9 @@ impl App {
         &self.app_mode
     }
 
+    /// Tests read the message the app recorded and when, also once its time
+    /// on the bar has passed or while another status covers it.
+    #[cfg(test)]
     pub fn status_message(&self) -> Option<&(String, Moment)> {
         self.status_message.as_ref()
     }
