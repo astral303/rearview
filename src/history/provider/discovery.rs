@@ -13,7 +13,8 @@ use std::sync::{Arc, OnceLock};
 pub struct RootEnvironment<'a> {
     variable: &'a dyn Fn(&str) -> Option<OsString>,
     home: Option<PathBuf>,
-    current_dir: Option<PathBuf>,
+    /// The current directory, or the error from reading it.
+    current_dir: std::io::Result<PathBuf>,
     temp_dir: Option<PathBuf>,
     /// The `CanonicalDirectories` this environment canonicalises directories
     /// through: the command's, when an
@@ -33,14 +34,14 @@ impl RootEnvironment<'static> {
         return Self::with_directories(
             &no_variable,
             Some(test_home::directory()),
-            std::env::current_dir().ok(),
+            std::env::current_dir(),
             Some(std::env::temp_dir()),
         );
         #[cfg(not(test))]
         Self::with_directories(
             &process_variable,
             home::home_dir(),
-            std::env::current_dir().ok(),
+            std::env::current_dir(),
             Some(std::env::temp_dir()),
         )
     }
@@ -81,6 +82,12 @@ impl<'a> RootEnvironment<'a> {
         home: Option<PathBuf>,
         current_dir: Option<PathBuf>,
     ) -> Self {
+        let current_dir = current_dir.ok_or_else(|| {
+            std::io::Error::new(
+                std::io::ErrorKind::NotFound,
+                "the test environment doesn't name a current directory",
+            )
+        });
         Self::with_directories(variable, home, current_dir, None)
     }
 
@@ -97,7 +104,7 @@ impl<'a> RootEnvironment<'a> {
     fn with_directories(
         variable: &'a dyn Fn(&str) -> Option<OsString>,
         home: Option<PathBuf>,
-        current_dir: Option<PathBuf>,
+        current_dir: std::io::Result<PathBuf>,
         temp_dir: Option<PathBuf>,
     ) -> Self {
         Self {
@@ -148,6 +155,11 @@ impl<'a> RootEnvironment<'a> {
     }
 
     pub fn current_dir(&self) -> Option<&Path> {
+        self.current_dir.as_deref().ok()
+    }
+
+    /// The current directory, or the error reading it.
+    pub fn current_dir_or_error(&self) -> Result<&Path, &std::io::Error> {
         self.current_dir.as_deref()
     }
 

@@ -55,6 +55,7 @@ impl Environment {
     /// `storages` in presentation order, the session cache under
     /// `cache_base` as the rearview `process` reaches it, `clock`, `lister`,
     /// and the process's working directory.
+    #[allow(clippy::disallowed_methods)]
     pub fn new(
         storages: Vec<&'static dyn SessionStorage>,
         cache_base: PathBuf,

@@ -94,12 +94,18 @@ fn project(config: &Path) -> PathBuf {
     project
 }
 
+/// Today's local date, `YYYY-MM-DD`, for a transcript inside the default time
+/// window of the binary under test.
+#[allow(
+    clippy::disallowed_methods,
+    reason = "the binary under test reads the system clock; a test clock doesn't reach another process"
+)]
+fn today() -> String {
+    chrono::Local::now().format("%Y-%m-%d").to_string()
+}
+
 fn write_transcript(path: &Path, needle: &str) {
-    write_transcript_at(
-        path,
-        needle,
-        &chrono::Local::now().format("%Y-%m-%d").to_string(),
-    );
+    write_transcript_at(path, needle, &today());
 }
 
 fn set_modified(path: &Path, date: &str) {
@@ -800,7 +806,7 @@ impl SessionsInFourAgents {
             pi_sessions: tempfile::tempdir().expect("pi sessions"),
             kimi_home: tempfile::tempdir().expect("kimi home"),
         };
-        let today = chrono::Local::now().format("%Y-%m-%d").to_string();
+        let today = today();
         write_transcript_at(
             &project(sessions.claude_config.path()).join(format!("{CLAUDE_MAIN_SESSION}.jsonl")),
             "active claude question",
@@ -1476,7 +1482,7 @@ fn agent_sessions_follows_configured_local_scope_unless_all_is_passed() {
     let working_directory = tempfile::tempdir().expect("working directory");
     let here = "0a000000-0000-4000-8000-000000000001";
     let elsewhere = "0a000000-0000-4000-8000-000000000002";
-    let today = chrono::Local::now().format("%Y-%m-%d").to_string();
+    let today = today();
     write_transcript_recorded_in(
         &project(claude_config.path()).join(format!("{here}.jsonl")),
         working_directory.path().to_str().expect("a UTF-8 path"),
@@ -2127,7 +2133,7 @@ fn write_session_recorded_in(
     let folder = config.join("projects").join(cwd.replace('/', "-"));
     std::fs::create_dir_all(&folder).expect("create project");
     let path = folder.join(format!("{uuid}.jsonl"));
-    let today = chrono::Local::now().format("%Y-%m-%d").to_string();
+    let today = today();
     write_transcript_recorded_in(&path, cwd, question, &today);
     let mut text = std::fs::read_to_string(&path).expect("read transcript");
     for record in records {
@@ -2501,7 +2507,7 @@ fn top_one_lists_session_matched_in_summary_when_it_ranks_first() {
 fn quoted_text_across_records_of_split_reply_doesnt_match() {
     let config = tempfile::tempdir().expect("config");
     let transcript = project(config.path()).join("12345678-1234-4234-9234-123456789abd.jsonl");
-    let date = chrono::Local::now().format("%Y-%m-%d").to_string();
+    let date = today();
     let record = |kind: &str, second: u32, message: serde_json::Value| {
         serde_json::json!({
             "type": kind,

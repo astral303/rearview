@@ -38,12 +38,16 @@ fn row<'a>(rows: &'a [Conversation], name: &str) -> &'a Conversation {
 /// `home`'s environment over an admitted session cache: a load caches what
 /// it reads.
 pub(super) fn caching_environment(home: &ClaudeHome) -> (TemporaryCacheDirectory, Environment) {
+    caching_environment_on(home, Arc::new(TestClock::default()))
+}
+
+/// [`caching_environment`] on `clock`.
+fn caching_environment_on(
+    home: &ClaudeHome,
+    clock: Arc<TestClock>,
+) -> (TemporaryCacheDirectory, Environment) {
     let cache = admitted_cache();
-    let environment = home.environment_with_cache(
-        cache.path(),
-        ProcessIdentity::default(),
-        Arc::new(TestClock::default()),
-    );
+    let environment = home.environment_with_cache(cache.path(), ProcessIdentity::default(), clock);
     (cache, environment)
 }
 
@@ -1210,18 +1214,31 @@ fn session_read_again_counts_as_updating_until_its_read_ends() {
     );
 }
 
+/// Restarts the generation counter of `copy`'s cache as `restart` names, then
+/// moves `clock` a millisecond on: a dropped counter then starts its next
+/// numbering a millisecond after the numbering it replaced.
+fn restart_generations_later(
+    copy: &CachedSession,
+    restart: crate::history::sqlite_cache::tests::GenerationsRestart,
+    clock: &TestClock,
+) {
+    crate::history::sqlite_cache::tests::restart_generations(copy, restart);
+    clock.advance(std::time::Duration::from_millis(1));
+}
+
 #[test]
 fn session_appended_after_generations_restart_holds_whole_reads_texts_and_stops_updating() {
-    use crate::history::sqlite_cache::tests::{GenerationsRestart, restart_generations};
+    use crate::history::sqlite_cache::tests::GenerationsRestart;
     for restart in [GenerationsRestart::SetBack, GenerationsRestart::Dropped] {
         let home = ClaudeHome::new();
         let a = home.write("a", 5, &["first question", "second question"]);
         home.write("b", 10, &["other"]);
-        let (_cache, environment) = caching_environment(&home);
+        let clock = Arc::new(TestClock::default());
+        let (_cache, environment) = caching_environment_on(&home, clock.clone());
         let first = cached_rows(&home, &environment);
         let mut texts = SearchTextsInMemory::default();
         read_missing(&mut texts, &first);
-        restart_generations(copy_of(&first, "a"), restart);
+        restart_generations_later(copy_of(&first, "a"), restart, &clock);
 
         home.append(&a, 6, "third question");
         let appended = cached_rows(&home, &environment);
@@ -1247,16 +1264,17 @@ fn session_appended_after_generations_restart_holds_whole_reads_texts_and_stops_
 
 #[test]
 fn every_row_changed_after_generations_restart_is_read_in_one_scan() {
-    use crate::history::sqlite_cache::tests::{GenerationsRestart, restart_generations};
+    use crate::history::sqlite_cache::tests::GenerationsRestart;
     for restart in [GenerationsRestart::SetBack, GenerationsRestart::Dropped] {
         let home = ClaudeHome::new();
         let a = home.write("a", 5, &["first question"]);
         let b = home.write("b", 10, &["other"]);
-        let (_cache, environment) = caching_environment(&home);
+        let clock = Arc::new(TestClock::default());
+        let (_cache, environment) = caching_environment_on(&home, clock.clone());
         let first = cached_rows(&home, &environment);
         let mut texts = SearchTextsInMemory::default();
         read_missing(&mut texts, &first);
-        restart_generations(copy_of(&first, "a"), restart);
+        restart_generations_later(copy_of(&first, "a"), restart, &clock);
 
         home.append(&a, 6, "second question");
         home.append(&b, 11, "another");

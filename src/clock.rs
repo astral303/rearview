@@ -226,6 +226,7 @@ impl SystemClock {
 }
 
 impl Clock for SystemClock {
+    #[allow(clippy::disallowed_methods)]
     fn wall(&self) -> DateTime<Utc> {
         Utc::now()
     }

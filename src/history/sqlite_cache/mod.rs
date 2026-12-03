@@ -84,6 +84,7 @@ pub(crate) use window::{InPlaceRow, StoredFile, StoredResume, StoredTurn, Window
 pub(crate) use write_error::WriteErrorClass;
 
 use crate::cli::DebugLevel;
+use crate::clock::Clock;
 use crate::debug;
 use crate::error::{AppError, Result};
 use crate::history::TranscriptEntries;
@@ -576,6 +577,12 @@ impl CacheWriter {
         Ok(writer)
     }
 
+    /// The clock of the owner's cache base: a numbering of generations
+    /// starts at its wall time.
+    fn clock(&self) -> Arc<dyn Clock> {
+        Arc::clone(self.owner.cache_base().clock())
+    }
+
     fn connect(owner: refresh::RefreshToken) -> Result<Self> {
         interactive::refuse_the_drawing_thread("open a session cache writer");
         let base = owner.cache_base();
@@ -811,6 +818,7 @@ impl CacheWriter {
             in_place,
             stored_in_place,
         } = WindowRows::of(update, entries, &in_place_entries, subagents);
+        let clock = self.clock();
         WriteBatch::run(&self.cache.connection, &self.owner, |batch| {
             let keys = &catalogue_keys(batch, &record.catalogue)?;
             let places = &keys.places;
@@ -834,8 +842,14 @@ impl CacheWriter {
                 update.generation,
                 update.checkpoint.sequence as i64,
             )?;
-            let generation =
-                write_catalogue_rows(batch, session, record, keys, record.catalogue.message_count)?;
+            let generation = write_catalogue_rows(
+                batch,
+                session,
+                record,
+                keys,
+                record.catalogue.message_count,
+                clock.as_ref(),
+            )?;
             for (path, launch_call) in &update.launch_calls {
                 let place = places.place_written(path)?;
                 batch
@@ -870,6 +884,7 @@ impl CacheWriter {
         entries: &TranscriptEntries,
     ) -> Result<Option<i64>> {
         let row = &record.catalogue;
+        let clock = self.clock();
         WriteBatch::run_or_roll_back(&self.cache.connection, &self.owner, |batch| {
             let keys = &catalogue_keys(batch, row)?;
             let session: Option<i64> = batch
@@ -886,8 +901,14 @@ impl CacheWriter {
             let Some(session) = session else {
                 return Ok(None);
             };
-            let generation =
-                write_catalogue_rows(batch, session, record, keys, Some(rows.message_count()))?;
+            let generation = write_catalogue_rows(
+                batch,
+                session,
+                record,
+                keys,
+                Some(rows.message_count()),
+                clock.as_ref(),
+            )?;
             entries::update(batch, session, &keys.places, rows)?;
             write_malformed_lines(batch, session, entries)?;
             Ok(Some(generation))
@@ -935,13 +956,14 @@ impl CacheWriter {
         rows: Option<&entries::SessionRows>,
     ) -> Result<(i64, catalogue::CatalogueKeys)> {
         let row = &record.catalogue;
+        let clock = self.clock();
         WriteBatch::run(&self.cache.connection, &self.owner, |batch| {
             let keys = catalogue_keys(batch, row)?;
             batch.execute(
                 "DELETE FROM sessions WHERE storage = ?1 AND root = ?2 AND cache_key = ?3",
                 params![row.storage, keys.root, row.cache_key],
             )?;
-            let generation = next_generation(batch)?;
+            let generation = next_generation(batch, clock.as_ref())?;
             let values = row.values(
                 catalogue::WRITING,
                 rows.map(entries::SessionRows::message_count)
@@ -1092,13 +1114,13 @@ fn is_storage_current(connection: &Connection, storage: SessionCache) -> Result<
 
 /// The next generation for a session row: one more than the last. Once a
 /// rebuild or a low-space deletion drops `meta`, starts a numbering at
-/// [`numbering_start`].
-fn next_generation(connection: &Connection) -> Result<i64> {
+/// [`numbering_start`] of `clock`.
+fn next_generation(connection: &Connection, clock: &dyn Clock) -> Result<i64> {
     Ok(connection.query_row(
         "INSERT INTO meta (key, value) VALUES ('last_generation', ?1) \
          ON CONFLICT (key) DO UPDATE SET value = CAST(value AS INTEGER) + 1 \
          RETURNING CAST(value AS INTEGER)",
-        [numbering_start().to_string()],
+        [numbering_start(clock).to_string()],
         |row| row.get(0),
     )?)
 }
@@ -1107,15 +1129,14 @@ fn next_generation(connection: &Connection) -> Result<i64> {
 /// The bits above name the numbering: the millisecond it started.
 const NUMBERING_WRITE_BITS: u32 = 20;
 
-/// The first generation of a numbering starting now. A reader holding a
-/// generation of an earlier numbering doesn't find it again: numberings
-/// started in different milliseconds don't share a generation, and a later
-/// numbering's generations are greater unless the clock went back.
-fn numbering_start() -> i64 {
-    let started = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |since| since.as_millis());
-    (i64::try_from(started).unwrap_or(0) << NUMBERING_WRITE_BITS) | 1
+/// The first generation of a numbering starting at `clock`'s wall time. A
+/// reader holding a generation of an earlier numbering doesn't find it
+/// again: numberings started in different milliseconds don't share a
+/// generation, and a later numbering's generations are greater unless the
+/// clock went back.
+fn numbering_start(clock: &dyn Clock) -> i64 {
+    let started = clock.wall().timestamp_millis().max(0);
+    (started << NUMBERING_WRITE_BITS) | 1
 }
 
 /// True when the generations `first` and `second` are of one numbering:
@@ -1162,17 +1183,19 @@ fn write_transcript_reads(
 /// `message_count`, and writes its files, their reads, its checkpoint, its
 /// parse errors and its sub-agent metadata parts. Removes the record of the
 /// row's last write as an append: a resumed write records its own after.
-/// Returns the generation it gave the row.
+/// Returns the generation it gave the row; a new numbering starts at
+/// `clock`'s wall time.
 fn write_catalogue_rows(
     connection: &Connection,
     session: i64,
     record: &SessionRecord,
     keys: &catalogue::CatalogueKeys,
     message_count: Option<i64>,
+    clock: &dyn Clock,
 ) -> Result<i64> {
     let row = &record.catalogue;
     session_appends::clear(connection, session)?;
-    let generation = next_generation(connection)?;
+    let generation = next_generation(connection, clock)?;
     let values = row.values(row.status.as_str(), message_count, None, generation);
     let mut statement = connection.prepare_cached(&catalogue::update_sql())?;
     for (offset, value) in values.iter().enumerate() {

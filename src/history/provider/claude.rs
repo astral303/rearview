@@ -620,15 +620,16 @@ struct LaunchDirectories {
 
 impl LaunchDirectories {
     fn of_process() -> Result<Self> {
-        let cwd = std::env::current_dir().map_err(|error| {
+        let environment = RootEnvironment::of_process();
+        let cwd = environment.current_dir_or_error().map_err(|error| {
             AppError::Io(std::io::Error::new(
                 std::io::ErrorKind::NotFound,
                 format!("Failed to get current directory: {error}"),
             ))
         })?;
         Ok(Self {
-            projects_root: projects_root()?.path,
-            cwd,
+            projects_root: projects_root_in(&environment)?.path,
+            cwd: cwd.to_path_buf(),
         })
     }
 }

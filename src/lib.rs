@@ -686,16 +686,14 @@ fn run_with(
 
     let use_local = args.local;
 
-    let current_dir = std::env::current_dir().ok();
-
     if args.show_dir.is_some() || args.show_all_dirs {
-        let Some(ref directory) = current_dir else {
+        let environment = history::provider::RootEnvironment::of_process();
+        let Some(directory) = environment.current_dir() else {
             return Err(AppError::Io(std::io::Error::new(
                 std::io::ErrorKind::NotFound,
                 "Failed to get current directory",
             )));
         };
-        let environment = history::provider::RootEnvironment::of_process();
         match args.show_dir {
             Some(agent) => println!(
                 "{}",
