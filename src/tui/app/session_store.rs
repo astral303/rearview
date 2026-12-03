@@ -113,6 +113,8 @@ impl FailedRefresh {
     }
 }
 
+pub(crate) type RefreshResult = std::result::Result<RefreshOutcome, RefreshFailure>;
+
 /// A list or session refresh that failed as a whole: its error, and each
 /// session a session refresh was to read, its transcripts stamped on the
 /// worker before the refresh waited for ownership.

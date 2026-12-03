@@ -1,15 +1,13 @@
-use super::app::{Action, App, AppMode, DirectFile, ListScope, RefreshFailure, TuiSearchOptions};
+use super::app::{Action, App, AppMode, DirectFile, ListScope, RefreshResult, TuiSearchOptions};
 use super::backend::ShowAfterMove;
-use super::list_change::ChangeKind;
-use super::supervisor::TaskSupervisor;
+use super::list_change::{ChangeKind, ListChangeOutcome};
+use super::supervisor::{JobMessage, JobRequest, TaskSupervisor};
 use super::ui;
 use crate::config::KeyBindings;
 use crate::error::{AppError, Result};
 use crate::history::load_meter::LoadMeter;
 use crate::history::sqlite_cache::WriteErrorClass;
-use crate::history::{
-    Conversation, Environment, LoaderMessage, RefreshOptions, RefreshOutcome, refresh_sessions,
-};
+use crate::history::{Conversation, Environment, LoaderMessage, RefreshOptions};
 use crate::tui::viewer::ToolDisplayMode;
 use crossterm::event::{
     self, DisableMouseCapture, EnableMouseCapture, Event, KeyEventKind, MouseButton, MouseEventKind,
@@ -304,12 +302,7 @@ impl Runtime {
         terminal: &mut Terminal<B>,
         poll: &mut dyn FnMut(Duration) -> Result<Vec<Event>>,
     ) -> Result<Tick> {
-        self.receive_load()?;
-        self.receive_refresh()?;
-        self.receive_change();
-        if let Some(read) = self.supervisor.finished_direct_file() {
-            self.app.finish_direct_file_read(read)?;
-        }
+        self.receive_job_messages()?;
         self.app.apply_finished_refresh();
         self.app.set_cache_wait(self.supervisor.waiting_for());
         self.app.check_awaited_refresh();
@@ -382,12 +375,25 @@ impl Runtime {
         Tick::Continue
     }
 
-    /// Hand the app the outcome of the rename or delete that finished, if
-    /// one did; record its failure while an exit is held.
-    fn receive_change(&mut self) {
-        let Some(outcome) = self.supervisor.finished_change() else {
-            return;
-        };
+    /// Hand the app every message the running job has sent.
+    /// Fails with the launch's fatal error, when the finished launch didn't
+    /// find any session, when a refresh found the cache's drive low on space,
+    /// or when the first read of the file opened directly fails.
+    fn receive_job_messages(&mut self) -> Result<()> {
+        while let Some(job_message) = self.supervisor.next_message() {
+            match job_message {
+                JobMessage::Launch(message) => self.receive_launch_message(message)?,
+                JobMessage::Refresh(outcome) => self.receive_refresh(outcome)?,
+                JobMessage::Change(outcome) => self.receive_change(outcome),
+                JobMessage::DirectFile(read) => self.app.finish_direct_file_read(read)?,
+            }
+        }
+        Ok(())
+    }
+
+    /// Hand the app the outcome of the rename or delete that finished; record
+    /// its failure while an exit is held.
+    fn receive_change(&mut self, outcome: ListChangeOutcome) {
         if let Some(held) = &mut self.held_exit
             && let Some(failure) = outcome.failure_report()
         {
@@ -418,11 +424,10 @@ impl Runtime {
         for failure in self.held_exit.iter().flat_map(|held| &held.failures) {
             writeln!(out, "{failure}")?;
         }
-        let ended_at_exit = self
-            .supervisor
-            .finished_change()
-            .filter(|outcome| !outcome.succeeded())
-            .map(|outcome| outcome.kind());
+        let ended_at_exit = match self.supervisor.next_message() {
+            Some(JobMessage::Change(outcome)) if !outcome.succeeded() => Some(outcome.kind()),
+            _ => None,
+        };
         let unfinished: Vec<ChangeKind> = self.unfinished_changes().chain(ended_at_exit).collect();
         for (kind, label) in [
             (ChangeKind::Delete, "Not deleted"),
@@ -457,37 +462,32 @@ impl Runtime {
         exit.map(|action| (action, conversations))
     }
 
-    /// Apply every message the launch has sent. Fails with the launch's
-    /// fatal error, or when the finished launch didn't find any session.
-    fn receive_load(&mut self) -> Result<()> {
-        while let Some(message) = self.supervisor.next_launch_message() {
-            match message {
-                LoaderMessage::Fatal(error) => return Err(error),
-                LoaderMessage::ProviderError => {}
-                LoaderMessage::Batch(conversations) => {
-                    self.app.append_conversations(conversations);
-                }
-                LoaderMessage::Progress(progress) => self.app.report_load_progress(progress),
-                LoaderMessage::Ignored(term) => self.app.add_active_filter(term),
-                LoaderMessage::SkippedSessions(sessions) => {
-                    self.app.add_skipped_sessions(sessions);
-                }
-                LoaderMessage::Changes(changes) => self.app.add_launch_changes(changes),
-                LoaderMessage::CacheWritesStopped(stale) => {
-                    self.app.refresh_what_the_launch_could_not_cache(stale);
-                }
-                LoaderMessage::Done => finish_loading(&mut self.app)?,
+    /// Apply one message of the launch. Fails with the launch's fatal error,
+    /// or when the finished launch didn't find any session.
+    fn receive_launch_message(&mut self, message: LoaderMessage) -> Result<()> {
+        match message {
+            LoaderMessage::Fatal(error) => return Err(error),
+            LoaderMessage::ProviderError => {}
+            LoaderMessage::Batch(conversations) => {
+                self.app.append_conversations(conversations);
             }
+            LoaderMessage::Progress(progress) => self.app.report_load_progress(progress),
+            LoaderMessage::Ignored(term) => self.app.add_active_filter(term),
+            LoaderMessage::SkippedSessions(sessions) => {
+                self.app.add_skipped_sessions(sessions);
+            }
+            LoaderMessage::Changes(changes) => self.app.add_launch_changes(changes),
+            LoaderMessage::CacheWritesStopped(stale) => {
+                self.app.refresh_what_the_launch_could_not_cache(stale);
+            }
+            LoaderMessage::Done => finish_loading(&mut self.app)?,
         }
         Ok(())
     }
 
     /// Hand a finished refresh to the app. Fails when the refresh found the
     /// cache's drive low on space: rearview stops.
-    fn receive_refresh(&mut self) -> Result<()> {
-        let Some(outcome) = self.supervisor.finished_refresh() else {
-            return Ok(());
-        };
+    fn receive_refresh(&mut self, outcome: RefreshResult) -> Result<()> {
         match outcome {
             Err(failure) if WriteErrorClass::of(&failure.error) == WriteErrorClass::LowSpace => {
                 Err(failure.error)
@@ -510,26 +510,25 @@ impl Runtime {
             return;
         }
         if let Some(change) = self.app.begin_list_change() {
-            self.supervisor.change(change);
+            self.supervisor.start_job(JobRequest::Change(change));
             return;
         }
         if self.held_exit.is_some() {
             return;
         }
-        if let Some(path) = self.app.begin_direct_file_read() {
-            self.supervisor
-                .read_direct_file(path, self.refresh_options.show_last);
+        let request = if let Some(path) = self.app.begin_direct_file_read() {
+            JobRequest::DirectFile {
+                path,
+                show_last: self.refresh_options.show_last,
+            }
         } else if let Some(known) = self.app.begin_requested_refresh() {
-            let options = self.refresh_options;
-            self.supervisor.refresh(move |environment, operation| {
-                refresh_sessions(environment, &known, options, operation)
-                    .map(|changes| RefreshOutcome::Changes(Box::new(changes)))
-                    .map_err(RefreshFailure::from)
-            });
+            JobRequest::list_refresh(known, self.refresh_options)
         } else if let Some(sessions) = self.app.begin_session_refresh() {
-            self.supervisor
-                .refresh(move |_, operation| sessions.refresh(operation));
-        }
+            JobRequest::session_refresh(sessions)
+        } else {
+            return;
+        };
+        self.supervisor.start_job(request);
     }
 
     /// The longest the next poll waits for input: briefly while work runs in

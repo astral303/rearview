@@ -46,6 +46,7 @@ mod view_state;
 mod viewer_render;
 mod viewer_search;
 pub use list_lines::{RowCounts, RowLine};
+pub(crate) use refresh_state::SessionRefresh;
 #[allow(unused_imports)]
 use search_state::{SemanticSearchState, SessionIdQuery};
 #[allow(unused_imports)]
@@ -53,7 +54,7 @@ use search_worker::{
     ResultLines, SearchCommand, SearchCommands, SearchResponse, SearchWorker, TextsHeld,
     spawn_search_worker,
 };
-pub(crate) use session_store::RefreshFailure;
+pub(crate) use session_store::{RefreshFailure, RefreshResult};
 #[allow(unused_imports)]
 pub use types::{
     Action, AppMode, CopyIdentity, CountHighlight, DialogMode, DirectFile, Focus, HeaderRow,

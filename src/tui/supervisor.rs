@@ -1,16 +1,18 @@
-//! The TUI's one background worker: the launch, list `Ctrl+R`, session
-//! refreshes, renames and deletes run on it one at a time, and their messages
-//! come back to the runtime through the supervisor.
+//! The TUI's one background worker: the launch, the list refresh (`Ctrl+R`),
+//! session refreshes, renames, deletes and the read of a file opened directly
+//! run on it one at a time, and their messages come back to the runtime
+//! through the supervisor.
 
-use super::app::RefreshFailure;
+use super::app::{RefreshFailure, RefreshResult, SessionRefresh};
 use super::list_change::{ChangeKind, ListChange, ListChangeOutcome};
 use crate::error::{AppError, Result};
 use crate::history::load_meter::LoadMeter;
 use crate::history::provider::{DirectFileRead, open_direct_file};
 use crate::history::sqlite_cache::{Coordinator, SHUTDOWN_RELEASE_WAIT};
 use crate::history::{
-    Cancellation, Environment, LoaderMessage, OperationScope, OtherRearview, Patience,
-    RefreshOptions, RefreshOutcome, WaitStatus, stream_all_conversations,
+    Cancellation, Environment, KnownSessions, LoaderMessage, OperationScope, OtherRearview,
+    Patience, RefreshOptions, RefreshOutcome, WaitStatus, refresh_sessions,
+    stream_all_conversations,
 };
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::PathBuf;
@@ -20,23 +22,137 @@ use std::time::Duration;
 
 type Job = Box<dyn FnOnce() + Send>;
 
-/// The worker thread, the running job's channel, and the waits jobs
-/// publish. The runtime hands it a job only when [`Self::can_take_job`].
+type RefreshBody = Box<dyn FnOnce(&Environment, &OperationScope) -> RefreshResult + Send>;
+
+/// A job with one outcome, run as one operation on the session cache that
+/// waits for refresh ownership as long as another rearview keeps it.
+pub(crate) enum JobRequest {
+    /// A list or session refresh. Its outcome fails with the low-space error
+    /// when [`OperationScope::finish`] reports low space.
+    Refresh(RefreshBody),
+    /// A rename or delete. Its outcome carries the error of a write that
+    /// stopped it, low space included.
+    Change(ListChange),
+    /// The read of the file at `path`, opened directly, with the preview
+    /// `show_last` selects. The read fails with the low-space error when
+    /// [`OperationScope::finish`] reports low space.
+    DirectFile { path: PathBuf, show_last: bool },
+}
+
+impl JobRequest {
+    /// The list refresh (`Ctrl+R`): the changes on disk since `known`,
+    /// discovered with `options`.
+    pub(crate) fn list_refresh(known: KnownSessions, options: RefreshOptions) -> Self {
+        Self::Refresh(Box::new(move |environment, operation| {
+            refresh_sessions(environment, &known, options, operation)
+                .map(|changes| RefreshOutcome::Changes(Box::new(changes)))
+                .map_err(RefreshFailure::from)
+        }))
+    }
+
+    pub(crate) fn session_refresh(sessions: SessionRefresh) -> Self {
+        Self::Refresh(Box::new(move |_, operation| sessions.refresh(operation)))
+    }
+
+    /// The outcome the job ends with when it stops without one.
+    fn stopped(&self) -> JobMessage {
+        match self {
+            Self::Refresh(_) => JobMessage::Refresh(Err(AppError::RefreshStopped.into())),
+            Self::Change(change) => JobMessage::Change(change.stopped()),
+            Self::DirectFile { .. } => JobMessage::DirectFile(Err(AppError::RefreshStopped)),
+        }
+    }
+
+    /// Run the job as `operation` on `environment`'s session cache, and end
+    /// the operation.
+    fn run(self, environment: &Environment, operation: OperationScope) -> JobMessage {
+        match self {
+            Self::Refresh(refresh) => {
+                let refreshed = refresh(environment, &operation);
+                let ended = operation.finish().fail_if_low_space();
+                JobMessage::Refresh(ended.map_err(RefreshFailure::from).and(refreshed))
+            }
+            Self::Change(change) => {
+                let changed = change.make(&operation, environment.clock().as_ref());
+                // Ignore the operation's end: the change's own outcome
+                // carries the error of a write that stopped it.
+                let _ = operation.finish();
+                JobMessage::Change(changed)
+            }
+            Self::DirectFile { path, show_last } => {
+                let opened = open_direct_file(environment, &path, show_last, &operation);
+                JobMessage::DirectFile(operation.finish().fail_if_low_space().and(opened))
+            }
+        }
+    }
+}
+
+/// A message of the job the worker runs. A job's last message is its
+/// outcome.
+pub(crate) enum JobMessage {
+    /// One of the launch's messages. The launch is over after
+    /// [`LoaderMessage::Done`] or a fatal error.
+    Launch(LoaderMessage),
+    Refresh(RefreshResult),
+    Change(ListChangeOutcome),
+    DirectFile(Result<DirectFileRead>),
+}
+
+impl JobMessage {
+    fn ends_job(&self) -> bool {
+        match self {
+            Self::Launch(message) => {
+                matches!(message, LoaderMessage::Done | LoaderMessage::Fatal(_))
+            }
+            Self::Refresh(_) | Self::Change(_) | Self::DirectFile(_) => true,
+        }
+    }
+}
+
+/// The job the worker runs, and the channel its messages come through.
+enum RunningJob {
+    /// A launch that stops without [`LoaderMessage::Done`] or a fatal error
+    /// ends with `Done`, so the list shows what it streamed.
+    Launch(Receiver<LoaderMessage>),
+    /// A job with one outcome, and the outcome it ends with when it stops
+    /// without one.
+    Request {
+        outcome: Receiver<JobMessage>,
+        stopped: Box<JobMessage>,
+    },
+}
+
+impl RunningJob {
+    fn stopped(self) -> JobMessage {
+        match self {
+            Self::Launch(_) => JobMessage::Launch(LoaderMessage::Done),
+            Self::Request { stopped, .. } => *stopped,
+        }
+    }
+}
+
+/// One job's operation on `environment`'s session cache: it waits for
+/// refresh ownership as long as another rearview keeps it, publishes its
+/// wait in `wait`, and stops once `cancellation` is cancelled.
+fn job_operation(
+    environment: &Environment,
+    wait: Arc<WaitStatus>,
+    cancellation: &Cancellation,
+) -> OperationScope {
+    OperationScope::new(environment.cache_base(), Patience::UntilAcquired, wait)
+        .cancelled_by(cancellation)
+}
+
+/// The worker thread, the running job, and the waits jobs publish. The
+/// runtime hands it a job only when [`Self::can_take_job`].
 pub(crate) struct TaskSupervisor {
     environment: Environment,
     /// `None` once shut down: the worker ends after its running job.
     worker: Option<Sender<Job>>,
-    /// The running launch's messages.
-    launch: Option<Receiver<LoaderMessage>>,
+    running: Option<RunningJob>,
     load_meter: Arc<LoadMeter>,
-    /// The running list or session refresh's outcome.
-    refresh: Option<Receiver<std::result::Result<RefreshOutcome, RefreshFailure>>>,
-    /// The running rename or delete's outcome, and its outcome should the
-    /// job stop without one.
-    change: Option<(Receiver<ListChangeOutcome>, ListChangeOutcome)>,
-    /// The running read of a file opened directly.
-    direct_file: Option<Receiver<Result<DirectFileRead>>>,
-    /// The wait a list or session refresh, a rename or a delete publishes.
+    /// The wait a list or session refresh, a rename, a delete or the read of
+    /// a file opened directly publishes.
     refresh_wait: Arc<WaitStatus>,
     /// Set at shutdown: the running job doesn't parse any more transcripts.
     cancellation: Cancellation,
@@ -61,25 +177,10 @@ impl TaskSupervisor {
         Self {
             environment,
             worker: Some(worker),
-            launch: None,
+            running: None,
             load_meter,
-            refresh: None,
-            change: None,
-            direct_file: None,
             refresh_wait: Arc::default(),
             cancellation: Cancellation::default(),
-        }
-    }
-
-    /// One job's operation on the session cache: it waits for refresh
-    /// ownership as long as another rearview keeps it, publishes its wait,
-    /// and stops at shutdown.
-    fn job_operation(&self) -> impl FnOnce(&Environment) -> OperationScope + Send + 'static {
-        let wait = Arc::clone(&self.refresh_wait);
-        let cancellation = self.cancellation.clone();
-        move |environment| {
-            OperationScope::new(environment.cache_base(), Patience::UntilAcquired, wait)
-                .cancelled_by(&cancellation)
         }
     }
 
@@ -95,82 +196,40 @@ impl TaskSupervisor {
 
     /// True while a job runs.
     pub(crate) fn is_running_a_job(&self) -> bool {
-        self.launch.is_some()
-            || self.refresh.is_some()
-            || self.change.is_some()
-            || self.direct_file.is_some()
+        self.running.is_some()
     }
 
     /// Run the launch, reading sessions with `options`. Its messages come
-    /// through [`Self::next_launch_message`].
+    /// through [`Self::next_message`].
     pub(crate) fn launch(&mut self, options: RefreshOptions) {
+        debug_assert!(
+            self.running.is_none(),
+            "the launch starts while no job runs"
+        );
         let (messages, received) = mpsc::channel();
         let environment = self.environment.clone();
         let meter = Arc::clone(&self.load_meter);
         let cancellation = self.cancellation.clone();
-        self.launch = Some(received);
+        self.running = Some(RunningJob::Launch(received));
         self.run(Box::new(move || {
             stream_all_conversations(&messages, &environment, options, &meter, &cancellation);
         }));
     }
 
-    /// Run `refresh` as one operation on the session cache that waits for
-    /// refresh ownership as long as another rearview keeps it. Its outcome
-    /// comes through [`Self::finished_refresh`], failed with the low-space
-    /// error of [`OperationScope::finish`].
-    pub(crate) fn refresh(
-        &mut self,
-        refresh: impl FnOnce(
-            &Environment,
-            &OperationScope,
-        ) -> std::result::Result<RefreshOutcome, RefreshFailure>
-        + Send
-        + 'static,
-    ) {
-        let (outcome, received) = mpsc::channel();
+    /// Run `request`. Its outcome comes through [`Self::next_message`].
+    pub(crate) fn start_job(&mut self, request: JobRequest) {
+        debug_assert!(self.running.is_none(), "a job starts while no job runs");
+        let (outcome_sender, received) = mpsc::channel();
         let environment = self.environment.clone();
-        let operation = self.job_operation();
-        self.refresh = Some(received);
+        let wait = Arc::clone(&self.refresh_wait);
+        let cancellation = self.cancellation.clone();
+        self.running = Some(RunningJob::Request {
+            outcome: received,
+            stopped: Box::new(request.stopped()),
+        });
         self.run(Box::new(move || {
-            let operation = operation(&environment);
-            let refreshed = refresh(&environment, &operation);
-            let ended = operation.finish().fail_if_low_space();
-            let _ = outcome.send(ended.map_err(RefreshFailure::from).and(refreshed));
-        }));
-    }
-
-    /// Make `change` as one operation on the session cache that waits for
-    /// refresh ownership as long as another rearview keeps it. Its outcome
-    /// comes through [`Self::finished_change`].
-    pub(crate) fn change(&mut self, change: ListChange) {
-        let (outcome, received) = mpsc::channel();
-        let environment = self.environment.clone();
-        let operation = self.job_operation();
-        self.change = Some((received, change.stopped()));
-        self.run(Box::new(move || {
-            let operation = operation(&environment);
-            let changed = change.make(&operation, environment.clock().as_ref());
-            // Ignore the operation's end: the change's own outcome carries
-            // the error of a write that stopped it, low space included.
-            let _ = operation.finish();
-            let _ = outcome.send(changed);
-        }));
-    }
-
-    /// Read the file at `path`, opened directly, with the preview `show_last`
-    /// selects, as one operation on the session cache that waits for refresh
-    /// ownership as long as another rearview keeps it. Its read comes through
-    /// [`Self::finished_direct_file`], failed with the low-space error of
-    /// [`OperationScope::finish`].
-    pub(crate) fn read_direct_file(&mut self, path: PathBuf, show_last: bool) {
-        let (read, received) = mpsc::channel();
-        let environment = self.environment.clone();
-        let operation = self.job_operation();
-        self.direct_file = Some(received);
-        self.run(Box::new(move || {
-            let operation = operation(&environment);
-            let opened = open_direct_file(&environment, &path, show_last, &operation);
-            let _ = read.send(operation.finish().fail_if_low_space().and(opened));
+            let operation = job_operation(&environment, wait, &cancellation);
+            let _ = outcome_sender.send(request.run(&environment, operation));
         }));
     }
 
@@ -182,76 +241,49 @@ impl TaskSupervisor {
         }
     }
 
-    /// The launch's next message; `None` while none waits or no launch runs.
-    /// The launch is over after [`LoaderMessage::Done`] or a fatal error. A
-    /// launch that stops without either ends with `Done`, so the list shows
-    /// what it streamed.
-    pub(crate) fn next_launch_message(&mut self) -> Option<LoaderMessage> {
-        let message = match self.launch.as_ref()?.try_recv() {
-            Ok(message) => message,
-            Err(TryRecvError::Empty) => return None,
-            Err(TryRecvError::Disconnected) => LoaderMessage::Done,
+    /// The running job's next message; `None` while none waits or no job
+    /// runs. A launch that stops early ends with [`LoaderMessage::Done`]; any
+    /// other job that stops without its outcome fails with
+    /// [`AppError::RefreshStopped`].
+    pub(crate) fn next_message(&mut self) -> Option<JobMessage> {
+        let running = self.running.take()?;
+        let received = match &running {
+            RunningJob::Launch(messages) => messages.try_recv().map(JobMessage::Launch),
+            RunningJob::Request { outcome, .. } => outcome.try_recv(),
         };
-        if matches!(message, LoaderMessage::Done | LoaderMessage::Fatal(_)) {
-            self.launch = None;
+        match received {
+            Ok(message) => {
+                if !message.ends_job() {
+                    self.running = Some(running);
+                }
+                Some(message)
+            }
+            Err(TryRecvError::Empty) => {
+                self.running = Some(running);
+                None
+            }
+            Err(TryRecvError::Disconnected) => Some(running.stopped()),
         }
-        Some(message)
-    }
-
-    /// The running refresh's outcome once it has one: a refresh that stopped
-    /// without one fails with [`AppError::RefreshStopped`].
-    pub(crate) fn finished_refresh(
-        &mut self,
-    ) -> Option<std::result::Result<RefreshOutcome, RefreshFailure>> {
-        let outcome = match self.refresh.as_ref()?.try_recv() {
-            Ok(outcome) => outcome,
-            Err(TryRecvError::Empty) => return None,
-            Err(TryRecvError::Disconnected) => Err(AppError::RefreshStopped.into()),
-        };
-        self.refresh = None;
-        Some(outcome)
     }
 
     /// The kind of the rename or delete the worker runs; `None` while it
     /// doesn't run one.
     pub(crate) fn running_change(&self) -> Option<ChangeKind> {
-        self.change.as_ref().map(|(_, stopped)| stopped.kind())
-    }
-
-    /// The running rename or delete's outcome once it has one: a job that
-    /// stopped without one fails with [`AppError::RefreshStopped`].
-    pub(crate) fn finished_change(&mut self) -> Option<ListChangeOutcome> {
-        let (received, _) = self.change.as_ref()?;
-        let finished = match received.try_recv() {
-            Ok(outcome) => Some(outcome),
-            Err(TryRecvError::Empty) => return None,
-            Err(TryRecvError::Disconnected) => None,
-        };
-        let (_, stopped) = self.change.take()?;
-        Some(finished.unwrap_or(stopped))
-    }
-
-    /// The running read of a file opened directly once it has one: a read
-    /// that stopped without one fails with [`AppError::RefreshStopped`].
-    pub(crate) fn finished_direct_file(&mut self) -> Option<Result<DirectFileRead>> {
-        let read = match self.direct_file.as_ref()?.try_recv() {
-            Ok(read) => read,
-            Err(TryRecvError::Empty) => return None,
-            Err(TryRecvError::Disconnected) => Err(AppError::RefreshStopped),
-        };
-        self.direct_file = None;
-        Some(read)
+        if let Some(RunningJob::Request { stopped, .. }) = &self.running
+            && let JobMessage::Change(change) = stopped.as_ref()
+        {
+            Some(change.kind())
+        } else {
+            None
+        }
     }
 
     /// The other rearview the running job waits for; `None` while it does
     /// not wait or no job runs.
     pub(crate) fn waiting_for(&self) -> Option<OtherRearview> {
-        if self.launch.is_some() {
-            self.load_meter.waiting_for()
-        } else if self.refresh.is_some() || self.change.is_some() || self.direct_file.is_some() {
-            self.refresh_wait.current()
-        } else {
-            None
+        match self.running.as_ref()? {
+            RunningJob::Launch(_) => self.load_meter.waiting_for(),
+            RunningJob::Request { .. } => self.refresh_wait.current(),
         }
     }
 
@@ -309,7 +341,9 @@ mod tests {
         let mut supervisor =
             TaskSupervisor::start(test_environment(Vec::new(), None), Arc::default());
 
-        supervisor.refresh(|_, _| panic!("the refresh job panics"));
+        supervisor.start_job(JobRequest::Refresh(Box::new(|_, _| {
+            panic!("the refresh job panics")
+        })));
 
         assert!(
             matches!(
@@ -321,8 +355,13 @@ mod tests {
             ),
             "the panicked refresh fails as one that stopped before finishing"
         );
-        assert!(supervisor.can_take_job());
-        supervisor.refresh(|_, _| Ok(RefreshOutcome::Cached(Vec::new())));
+        assert!(
+            supervisor.can_take_job(),
+            "the worker takes a job after the one that panicked"
+        );
+        supervisor.start_job(JobRequest::Refresh(Box::new(|_, _| {
+            Ok(RefreshOutcome::Cached(Vec::new()))
+        })));
         assert!(
             matches!(
                 finished_refresh_of(&mut supervisor),
@@ -332,13 +371,13 @@ mod tests {
         );
     }
 
-    fn finished_refresh_of(
-        supervisor: &mut TaskSupervisor,
-    ) -> std::result::Result<RefreshOutcome, RefreshFailure> {
+    fn finished_refresh_of(supervisor: &mut TaskSupervisor) -> RefreshResult {
         let started = Instant::now();
         loop {
-            if let Some(outcome) = supervisor.finished_refresh() {
-                return outcome;
+            match supervisor.next_message() {
+                Some(JobMessage::Refresh(outcome)) => return outcome,
+                Some(_) => panic!("the running job is a refresh"),
+                None => {}
             }
             assert!(started.elapsed() < JOB_LIMIT, "the refresh job ends");
             std::thread::sleep(Duration::from_millis(1));
