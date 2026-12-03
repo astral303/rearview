@@ -279,7 +279,8 @@ impl Runtime {
     /// One pass of the event loop, drawing on `terminal`. `poll` returns the
     /// terminal events that arrive within the time it is given. The pass
     /// that leaves the TUI, with an action or an error, shuts the background
-    /// worker down first.
+    /// worker down and stops the running request of each of the app's
+    /// worker threads.
     ///
     /// An exit chosen while confirmed renames or deletes have yet to run is
     /// held until they have run, in order; meanwhile the terminal's keys are
@@ -293,6 +294,7 @@ impl Runtime {
         let tick = self.run_one_pass(terminal, poll);
         if !matches!(tick, Ok(Tick::Continue)) {
             self.supervisor.shutdown();
+            self.app.stop_background_work();
         }
         tick
     }

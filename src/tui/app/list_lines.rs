@@ -212,6 +212,13 @@ impl App {
         }
     }
 
+    /// Stops the running count at its next check; its counts aren't shown.
+    pub(super) fn stop_selected_count(&self) {
+        if let Some(worker) = &self.row_lines.counts.worker {
+            worker.stop();
+        }
+    }
+
     /// Counts the selected result's stops on `worker` from now on. Test-only:
     /// a test of the counts' thread runs a count of its own.
     #[cfg(test)]

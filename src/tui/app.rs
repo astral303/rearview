@@ -757,6 +757,23 @@ impl App {
         }
     }
 
+    /// Stops the running request of the list's search and its lines, the
+    /// selected result's count, the viewer's search and render, and the
+    /// semantic search, each at its next check. Call it when the TUI exits:
+    /// the requests then stop before the exit report and the wait for the
+    /// cache's free-space checks. The threads run until the app drops.
+    pub(crate) fn stop_background_work(&mut self) {
+        self.search_generation.stop_awaiting();
+        self.stop_selected_count();
+        if let Some(worker) = &self.viewer_search {
+            worker.stop();
+        }
+        if let Some(worker) = &self.viewer_render {
+            worker.stop();
+        }
+        self.semantic_search.cancel_active_request();
+    }
+
     /// Consume the app and return its conversations
     pub fn into_conversations(self) -> Vec<Conversation> {
         self.conversations

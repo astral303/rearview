@@ -1659,6 +1659,52 @@ fn panic_on_counts_thread_resumes_where_counts_are_received() {
 }
 
 #[test]
+fn tick_that_leaves_tui_stops_running_count_before_runtime_finishes() {
+    use crate::tui::runtime::{Runtime, Tick};
+    const ARRIVAL_LIMIT: std::time::Duration = std::time::Duration::from_secs(10);
+    let home = ClaudeHome::new();
+    home.write_records("release-notes", &release_notes_session());
+    home.write_records("reading", &reading_release_notes_session());
+    let (_cache, mut app) = list_searching(&home, "assertNotIn Fix Version");
+    let (started_to_test, started) = mpsc::channel();
+    let (stopped_to_test, stopped) = mpsc::channel();
+    app.count_stops_with(super::stop_counts::StopCountsWorker::spawn_with(Box::new(
+        move |_, _, keep_going| {
+            let _ = started_to_test.send(());
+            while keep_going() {
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
+            let _ = stopped_to_test.send(());
+            None
+        },
+    )));
+    press(&mut app, KeyCode::Down);
+    app.update_selected_counts();
+    started
+        .recv_timeout(ARRIVAL_LIMIT)
+        .expect("the count starts");
+    let environment = app.environment.clone();
+    let mut runtime = Runtime::single_file(app, environment);
+    let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(100, 30)).unwrap();
+    let mut ctrl_c = Some(vec![crossterm::event::Event::Key(
+        crossterm::event::KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL),
+    )]);
+
+    let tick = runtime
+        .tick(&mut terminal, &mut |_| {
+            Ok(ctrl_c.take().unwrap_or_default())
+        })
+        .unwrap();
+
+    assert!(matches!(tick, Tick::Exit(_)), "Ctrl+C leaves the TUI");
+    assert_eq!(
+        stopped.recv_timeout(ARRIVAL_LIMIT),
+        Ok(()),
+        "the running count stops before the runtime finishes"
+    );
+}
+
+#[test]
 fn row_waiting_for_its_line_shows_spinner_in_its_label_slot_after_spinner_delay() {
     let home = ClaudeHome::new();
     home.write(

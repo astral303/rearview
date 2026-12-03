@@ -44,7 +44,7 @@ impl Drop for SemanticSearchState {
 impl SemanticSearchState {
     /// Cancels the semantic worker's active request. The worker keeps its
     /// model, loading or loaded, for the next request.
-    fn cancel_active_request(&self) {
+    pub(super) fn cancel_active_request(&self) {
         if let Some(cancellation) = &self.cancellation {
             cancellation.cancel();
         }
