@@ -3,6 +3,7 @@
 //! drawing thread keeps reading keys and drawing while it runs.
 
 use super::request_generation::{AwaitedRequest, RequestGeneration};
+use super::worker_thread::WorkerThread;
 use crate::tui::viewer::{
     ParsedConversation, RenderOptions, RenderedConversation, RenderedLine, RowsToRender,
     render_parsed_conversation_while, render_tail_while,
@@ -65,8 +66,7 @@ pub(super) struct ViewerRenderWorker {
     /// Rows the app no longer shows, one set for each render it took.
     released: mpsc::Sender<Arc<Vec<RenderedLine>>>,
     generation: RequestGeneration,
-    /// `None` once joined after a panic.
-    thread: Option<std::thread::JoinHandle<()>>,
+    thread: WorkerThread,
 }
 
 impl ViewerRenderWorker {
@@ -88,16 +88,15 @@ impl ViewerRenderWorker {
         let (rendered_tx, rendered) = mpsc::channel();
         let (released, to_free) = mpsc::channel();
         let (generation, awaited) = RequestGeneration::start();
-        let thread = std::thread::Builder::new()
-            .name("viewer-render".into())
-            .spawn(move || serve(&waiting, &rendered_tx, &to_free, &awaited, &render))
-            .expect("failed to spawn the viewer-render thread");
+        let thread = WorkerThread::spawn("viewer-render", move || {
+            serve(&waiting, &rendered_tx, &to_free, &awaited, &render);
+        });
         Self {
             requests,
             rendered,
             released,
             generation,
-            thread: Some(thread),
+            thread,
         }
     }
 
@@ -140,33 +139,7 @@ impl ViewerRenderWorker {
     /// The finished render waiting to be taken, waiting up to `wait` for
     /// one. A panic on the `viewer-render` thread resumes here.
     pub(super) fn take_rendered(&mut self, wait: Duration) -> Option<Rendered> {
-        let rendered = if wait.is_zero() {
-            match self.rendered.try_recv() {
-                Ok(rendered) => rendered,
-                Err(mpsc::TryRecvError::Empty) => return None,
-                Err(mpsc::TryRecvError::Disconnected) => self.resume_thread_panic(),
-            }
-        } else {
-            match self.rendered.recv_timeout(wait) {
-                Ok(rendered) => rendered,
-                Err(mpsc::RecvTimeoutError::Timeout) => return None,
-                Err(mpsc::RecvTimeoutError::Disconnected) => self.resume_thread_panic(),
-            }
-        };
-        Some(rendered)
-    }
-
-    /// The `viewer-render` thread ended: it ends early only by a panic,
-    /// which resumes on this thread.
-    fn resume_thread_panic(&mut self) -> ! {
-        let thread = self
-            .thread
-            .take()
-            .expect("the viewer-render thread is joined once");
-        match thread.join() {
-            Err(panic) => std::panic::resume_unwind(panic),
-            Ok(()) => panic!("the viewer-render thread ended while the app awaited it"),
-        }
+        self.thread.receive_within(&self.rendered, wait)
     }
 }
 
