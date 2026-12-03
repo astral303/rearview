@@ -404,7 +404,14 @@ pub(crate) trait RewritableSession: Send {
 
     fn write_whole(&self);
 
-    /// `transcript` written up to each of its records' boundaries, and whole.
+    /// Writes whole the transcripts `earlier` kept fewer records of, and
+    /// leaves the other transcripts' files untouched, as an agent does. The
+    /// default writes the session whole.
+    fn write_whole_after(&self, _earlier: &EarlierRecords) {
+        self.write_whole();
+    }
+
+    /// `transcript` written up to each of its splits, and whole.
     fn split_transcript(&self, transcript: &RecordTranscript) -> Box<dyn SplitTranscript + '_>;
 }
 
@@ -456,7 +463,18 @@ impl RewritableSession for LineTranscripts {
         }
     }
 
-    /// Split at each line boundary, and inside each line.
+    /// A resumed read finds a file rewritten when it has its stored size and
+    /// a new modification time.
+    fn write_whole_after(&self, earlier: &EarlierRecords) {
+        for (transcript, (path, whole)) in &self.0 {
+            if earlier.records_kept.contains_key(transcript) {
+                std::fs::write(path, whole).unwrap();
+            }
+        }
+    }
+
+    /// Split at each line boundary, inside each line and before each line
+    /// ending.
     fn split_transcript(&self, transcript: &RecordTranscript) -> Box<dyn SplitTranscript + '_> {
         let (path, whole) = &self.0[transcript];
         Box::new(LineSplits::with_bytes(path, whole.clone().into_bytes()))
