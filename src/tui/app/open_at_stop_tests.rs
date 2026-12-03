@@ -1595,6 +1595,37 @@ fn selected_results_counts_show_spinner_after_spinner_delay_until_they_arrive() 
 }
 
 #[test]
+fn counts_of_result_no_longer_selected_dont_show_on_the_selected_result() {
+    let home = ClaudeHome::new();
+    home.write_records("release-notes", &release_notes_session());
+    home.write_records("reading", &reading_release_notes_session());
+    let (_cache, mut app, held) = list_holding_finds(&home, "assertNotIn Fix Version");
+    let read = " ▌ read    43→ self.assertNotIn(\"Fix Version\", notes)";
+    let first_results_counts = held.take_counts();
+    press(&mut app, KeyCode::Down);
+    app.update_selected_counts();
+
+    held.hand_on(first_results_counts);
+    app.update_selected_counts();
+    let after_earlier_counts = drawn_list_rows_at(&app, 120);
+    held.hand_on_counts();
+    app.update_selected_counts();
+    let after_own_counts = drawn_list_rows_at(&app, 120);
+
+    assert!(
+        after_earlier_counts.iter().any(|row| row == read),
+        "the counts of the result selected before don't show on the selected result: \
+         {after_earlier_counts:#?}"
+    );
+    assert!(
+        after_own_counts
+            .iter()
+            .any(|row| row.starts_with(read) && row.ends_with("  read 1")),
+        "the selected result's own counts show: {after_own_counts:#?}"
+    );
+}
+
+#[test]
 fn row_waiting_for_its_line_shows_spinner_in_its_label_slot_after_spinner_delay() {
     let home = ClaudeHome::new();
     home.write(

@@ -280,10 +280,18 @@ impl HeldFinds {
 
     /// Hands on the next counts found.
     pub(super) fn hand_on_counts(&self) {
-        let counted = self
-            .counts
+        self.hand_on(self.take_counts());
+    }
+
+    /// The next counts found, kept from the app.
+    pub(super) fn take_counts(&self) -> super::stop_counts::Counted {
+        self.counts
             .recv_timeout(Self::ARRIVAL_LIMIT)
-            .expect("the counts' thread counts the stops");
+            .expect("the counts' thread counts the stops")
+    }
+
+    /// Hands `counted` on to the app.
+    pub(super) fn hand_on(&self, counted: super::stop_counts::Counted) {
         self.counts_to_app
             .send(counted)
             .expect("the app is listening");
