@@ -905,6 +905,24 @@ fn ctrl_o_while_list_loads_shows_select_is_unavailable_and_doesnt_type() {
 }
 
 #[test]
+fn ctrl_x_while_list_loads_opens_actions_menu_with_resume_available() {
+    let mut app = app_loading_with_row(PathBuf::from("plain.jsonl"));
+
+    press_with(&mut app, KeyCode::Char('x'), KeyModifiers::CONTROL);
+
+    assert!(app.is_actions_menu_open());
+    assert!(
+        app.is_action_available(SessionAction::Resume),
+        "Resume runs from the menu"
+    );
+    assert_eq!(
+        app.action_availability(SessionAction::Rename),
+        ActionAvailability::Waiting("list loading"),
+        "Rename waits for the load"
+    );
+}
+
+#[test]
 fn letter_o_while_list_loads_types_into_list_query() {
     let mut app = app_loading_with_row(PathBuf::from("plain.jsonl"));
 

@@ -759,6 +759,23 @@ fn every_action_on_session_being_deleted_is_unavailable_with_its_reason() {
 }
 
 #[test]
+fn rename_key_on_session_being_deleted_shows_nothing() {
+    let mut app = three_sessions();
+    confirm_delete_of_named(&mut app, "b");
+    app.selected = Some(1);
+    let status_before = app.status_message().cloned();
+
+    press(&mut app, KeyCode::F(2));
+
+    assert_eq!(
+        app.dialog_mode,
+        DialogMode::None,
+        "the name box doesn't open"
+    );
+    assert_eq!(app.status_message().cloned(), status_before);
+}
+
+#[test]
 fn rename_finishing_keeps_selection_and_menu_on_another_session() {
     let mut app = three_sessions();
     rename_and_close_name_box(&mut app, "b");

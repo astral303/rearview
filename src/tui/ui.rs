@@ -4207,14 +4207,43 @@ mod tests {
         assert!(!line.contains("lex boost"), "{line:?}");
     }
 
-    /// The color of `^R` in the list's status bar.
-    fn refresh_key_fg(app: &App) -> Color {
+    /// The colour of `key` in the list's status bar.
+    fn list_bar_key_fg(app: &App, key: &str) -> Color {
         let mut terminal = Terminal::new(TestBackend::new(120, 2)).unwrap();
         terminal
             .draw(|frame| render_list_status_bar(frame, app, frame.area()))
             .unwrap();
-        let (x, y) = cell_of(&terminal, REFRESH_KEY);
+        let (x, y) = cell_of(&terminal, key);
         cell_fg(&terminal, x, y)
+    }
+
+    /// The colour of `^R` in the list's status bar.
+    fn refresh_key_fg(app: &App) -> Color {
+        list_bar_key_fg(app, REFRESH_KEY)
+    }
+
+    #[test]
+    fn open_and_actions_keys_are_dimmed_while_list_loads() {
+        let loading = App::new_loading_with_options(
+            ToolDisplayMode::Truncated,
+            false,
+            KeyBindings::default(),
+            ListScope::default(),
+            TuiSearchOptions::default(),
+            test_environment(Vec::new(), None),
+        );
+        let loaded = lexical_list_app();
+
+        assert_eq!(
+            ["Enter", ACTIONS_KEY].map(|key| list_bar_key_fg(&loading, key)),
+            [rgb(th().dim_key); 2],
+            "dimmed while the list loads"
+        );
+        assert_eq!(
+            ["Enter", ACTIONS_KEY].map(|key| list_bar_key_fg(&loaded, key)),
+            [rgb(th().accent); 2],
+            "lit once it has loaded"
+        );
     }
 
     #[test]
@@ -4541,6 +4570,34 @@ mod tests {
         ));
 
         assert_eq!(rows, all_rows(&content_with(&app, false, None)));
+    }
+
+    /// The colour of `key` in the viewer's status bar.
+    fn viewer_bar_key_fg(app: &App, key: &str) -> Color {
+        let AppMode::View(state) = app.app_mode() else {
+            unreachable!()
+        };
+        let mut terminal = Terminal::new(TestBackend::new(160, 1)).unwrap();
+        terminal
+            .draw(|frame| render_view_status_bar(frame, app, state, frame.area()))
+            .unwrap();
+        let (x, y) = cell_of(&terminal, key);
+        cell_fg(&terminal, x, y)
+    }
+
+    #[test]
+    fn viewer_refresh_key_is_lit_while_its_refresh_is_requested() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = viewer_app(&dir);
+
+        app.handle_key(
+            crossterm::event::KeyCode::Char('r'),
+            crossterm::event::KeyModifiers::CONTROL,
+            10,
+        );
+
+        assert!(app.is_open_session_updating(), "the refresh is requested");
+        assert_eq!(viewer_bar_key_fg(&app, REFRESH_KEY), rgb(th().accent));
     }
 
     #[test]
