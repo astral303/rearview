@@ -625,7 +625,7 @@ fn list_search_misses(
                 searchable,
                 texts,
                 &query,
-                chrono::Local::now(),
+                crate::clock::TestClock::start_local(),
                 |_| true,
             )
             .unwrap()
@@ -671,7 +671,7 @@ fn other_reader_misses(
             &agent_texts,
             &query,
             RetrievalTerms::WordsAndLiterals,
-            chrono::Local::now(),
+            crate::clock::TestClock::start_local(),
             |_| true,
             crate::search::ScanScope::AllWorkspaces,
         )

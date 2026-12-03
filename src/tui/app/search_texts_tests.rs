@@ -5,7 +5,6 @@ use crate::history::sqlite_cache::CachedSession;
 use crate::history::{Conversation, Environment, ProcessIdentity};
 use crate::search::lexical::SessionSearchTexts;
 use crate::search::{CopiesToRead, ReadFailure, SearchTextsInMemory, SessionsWithoutTexts};
-use chrono::Local;
 use std::sync::Arc;
 
 /// Reads the texts of each copy of `rows` that `texts` does not hold, as the
@@ -26,7 +25,7 @@ fn read(cached: &CachedSession) -> Result<Arc<SessionSearchTexts>, ReadFailure> 
 
 fn found(rows: &[Conversation], texts: &SearchTextsInMemory, query: &str) -> Vec<String> {
     let searchable = crate::search::precompute_search_text(rows);
-    crate::search::search_with_texts(rows, &searchable, texts, query, Local::now())
+    crate::search::search_with_texts(rows, &searchable, texts, query, TestClock::start_local())
         .into_iter()
         .map(|index| rows[index].session_id.clone())
         .collect()
@@ -159,16 +158,18 @@ fn search_worker_applies_update_before_its_line_finds_end() {
     let search = over_rows.search("granite quarry seam");
     let waiting = std::cell::RefCell::new(Some(over_rows.update()));
 
-    let stopped_for = over_rows
-        .worker
-        .run(search, Local::now(), &|| waiting.borrow_mut().take());
+    let stopped_for = over_rows.worker.run(search, TestClock::start_local(), &|| {
+        waiting.borrow_mut().take()
+    });
     let ControlFlow::Continue(Some(update)) = stopped_for else {
         panic!("the finds stop for the waiting update");
     };
     let found_before_update = over_rows.found.try_iter().count();
     let mut pending = PendingWork::default();
     over_rows.worker.state.apply(update, &mut pending);
-    let _ = over_rows.worker.run(pending, Local::now(), &|| None);
+    let _ = over_rows
+        .worker
+        .run(pending, TestClock::start_local(), &|| None);
 
     let updates_applied = over_rows
         .texts_held
@@ -634,7 +635,7 @@ fn reread_holds_whole_reads_texts_after_each_change_of_the_session() {
                 crate::history::FOR_FIXTURES,
                 &parent,
                 title,
-                chrono::Utc::now(),
+                crate::clock::TestClock::start_wall(),
             )
             .unwrap();
     };
@@ -1367,7 +1368,7 @@ fn texts_read_run_last_search_again_only_while_the_app_awaits_it() {
         .into(),
         &mut searched,
     );
-    worker.search(searched.search.unwrap(), Local::now());
+    worker.search(searched.search.unwrap(), TestClock::start_local());
     let mut rerun_generation = || {
         let mut applied = PendingWork::default();
         worker.apply(WorkerInput::texts_read(Vec::new()), &mut applied);

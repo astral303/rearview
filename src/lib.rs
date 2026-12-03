@@ -1180,7 +1180,7 @@ mod agent_command_tests {
             path: PathBuf::from("session.jsonl"),
             session_id: "session".to_owned(),
             project_name: "project".to_owned(),
-            timestamp: chrono::Local::now(),
+            timestamp: crate::clock::TestClock::start_local(),
             preview: None,
             user_messages: 1,
         }
@@ -1260,13 +1260,14 @@ mod agent_command_tests {
         let semantic_cache = cache_file::test_support::test_cache_directory().join("semantic");
         std::fs::create_dir_all(&semantic_cache).unwrap();
         std::fs::write(semantic_cache.join("embeddings-v2.sqlite3"), "").unwrap();
-        let claude_folder = history::provider::RootEnvironment::of_process()
+        let process = history::provider::RootEnvironment::of_process();
+        let claude_folder = process
             .home()
             .unwrap()
             .join(".claude")
             .join("projects")
             .join(history::provider::claude::convert_path_to_project_dir_name(
-                &std::env::current_dir().unwrap(),
+                process.current_dir().unwrap(),
             ));
         std::fs::create_dir_all(&claude_folder).unwrap();
         std::fs::copy(&transcript, claude_folder.join("session.jsonl")).unwrap();
@@ -1764,7 +1765,7 @@ mod agent_command_tests {
                 .to_owned(),
             path,
             index: 0,
-            timestamp: chrono::Local::now(),
+            timestamp: crate::clock::TestClock::start_local(),
             preview: "session".to_string(),
             preview_first: "session".to_string(),
             preview_last: "session".to_string(),
@@ -2045,7 +2046,7 @@ mod agent_command_tests {
             &conversations,
             &texts,
             "\"subagent_unique_needle\"",
-            chrono::Local::now(),
+            crate::clock::TestClock::start_local(),
         );
         let request = agent::search::AgentSearchRequest {
             query: "\"subagent_unique_needle\"".to_string(),
@@ -2119,7 +2120,12 @@ mod agent_command_tests {
             &time_filter::TimeFilter::default(),
         );
         let query = "\"check_cache_first_needle\"";
-        let ranked = search::agent_search(&conversations, &texts, query, chrono::Local::now());
+        let ranked = search::agent_search(
+            &conversations,
+            &texts,
+            query,
+            crate::clock::TestClock::start_local(),
+        );
         let request = agent::search::AgentSearchRequest {
             query: query.to_string(),
             top: 1,

@@ -2309,7 +2309,14 @@ fn found_rows(app: &App, query: &str) -> Vec<usize> {
     let (conversations, searchable) = (&app.conversations, &app.searchable);
     std::thread::scope(|scope| {
         scope
-            .spawn(|| search::search(conversations, searchable, query, Local::now()))
+            .spawn(|| {
+                search::search(
+                    conversations,
+                    searchable,
+                    query,
+                    crate::clock::TestClock::start_local(),
+                )
+            })
             .join()
             .unwrap()
     })

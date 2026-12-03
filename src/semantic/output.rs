@@ -52,7 +52,6 @@ mod tests {
         SemanticChunkIdentity, SemanticExplanation, SemanticQuality, SemanticRationaleKind,
         SemanticScoreBreakdown,
     };
-    use chrono::Local;
     use std::path::PathBuf;
 
     fn hit(session: &str, snippet: &str) -> SemanticHit {
@@ -80,7 +79,7 @@ mod tests {
             session_id: "session-1".to_owned(),
             path: PathBuf::from("/projects/project-a/session-1.jsonl"),
             index: 0,
-            timestamp: Local::now(),
+            timestamp: crate::clock::TestClock::start_local(),
             preview: "preview title".to_string(),
             preview_first: "preview title".to_string(),
             preview_last: "preview title".to_string(),

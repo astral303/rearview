@@ -1794,7 +1794,7 @@ pub(crate) mod tests {
     fn claude_sessions_reference_is_filed_under_its_project_folder() {
         let mut conversation = crate::search::test_fixtures::one_message_conversation(
             "hello",
-            chrono::Local::now(),
+            crate::clock::TestClock::start_local(),
             None,
             None,
             None,

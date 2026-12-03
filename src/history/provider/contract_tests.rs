@@ -1301,7 +1301,7 @@ impl Naming {
                         crate::history::FOR_FIXTURES,
                         locator,
                         title,
-                        chrono::Utc::now(),
+                        crate::clock::TestClock::start_wall(),
                     )
                     .unwrap();
             }

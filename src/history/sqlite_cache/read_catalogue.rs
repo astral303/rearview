@@ -565,7 +565,13 @@ mod tests {
         let searchable = crate::search::precompute_search_text(&rows);
         let texts = crate::search::SearchTextsInMemory::read(&rows);
         assert_eq!(
-            crate::search::search_with_texts(&rows, &searchable, &texts, "original", Local::now()),
+            crate::search::search_with_texts(
+                &rows,
+                &searchable,
+                &texts,
+                "original",
+                crate::clock::TestClock::start_local()
+            ),
             vec![0],
             "a row whose transcript is gone is searched in its copy"
         );

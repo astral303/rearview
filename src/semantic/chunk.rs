@@ -227,7 +227,6 @@ pub fn normalize_snippet(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use chrono::Local;
     use std::path::PathBuf;
 
     fn test_conversation(path: &str, semantic_turns: Vec<String>) -> Conversation {
@@ -243,7 +242,7 @@ mod tests {
                 .to_owned(),
             path,
             index: 0,
-            timestamp: Local::now(),
+            timestamp: crate::clock::TestClock::start_local(),
             preview: "visible user text".to_string(),
             preview_first: "visible user text".to_string(),
             preview_last: "visible assistant text".to_string(),
