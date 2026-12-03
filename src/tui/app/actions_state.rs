@@ -76,7 +76,9 @@ impl App {
         modifiers: KeyModifiers,
     ) -> Option<Option<Action>> {
         if modifiers.contains(KeyModifiers::CONTROL) && code == KeyCode::Char('x') {
-            self.open_actions_menu();
+            if self.check_available(UserAction::ActionsMenu) {
+                self.open_actions_menu();
+            }
             return Some(None);
         }
         if self.keys.rename.matches(code, modifiers) {

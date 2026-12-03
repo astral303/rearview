@@ -67,8 +67,8 @@ impl App {
     /// its actions as it read them on opening.
     pub fn availability(&self, action: UserAction) -> ActionAvailability {
         match action {
-            UserAction::Open | UserAction::ActionsMenu => self.list_wait(),
-            UserAction::Select => ActionAvailability::Available,
+            UserAction::Open => self.list_wait(),
+            UserAction::Select | UserAction::ActionsMenu => ActionAvailability::Available,
             UserAction::RefreshList => self.list_refresh_availability(),
             UserAction::OnSession(action) => match &self.dialog_mode {
                 DialogMode::ActionsMenu { availability, .. } => availability.of(action),

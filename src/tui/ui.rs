@@ -4230,7 +4230,7 @@ mod tests {
     }
 
     #[test]
-    fn open_and_actions_keys_are_dimmed_while_list_loads() {
+    fn open_key_is_dimmed_and_actions_key_lit_while_list_loads() {
         let loading = App::new_loading_with_options(
             ToolDisplayMode::Truncated,
             false,
@@ -4243,8 +4243,8 @@ mod tests {
 
         assert_eq!(
             ["Enter", ACTIONS_KEY].map(|key| list_bar_key_fg(&loading, key)),
-            [rgb(th().dim_key); 2],
-            "dimmed while the list loads"
+            [rgb(th().dim_key), rgb(th().accent)],
+            "open waits for the load; the actions menu opens"
         );
         assert_eq!(
             ["Enter", ACTIONS_KEY].map(|key| list_bar_key_fg(&loaded, key)),
