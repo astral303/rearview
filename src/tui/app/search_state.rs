@@ -50,6 +50,12 @@ impl SemanticSearchState {
         self.sent_requests.cancel();
     }
 
+    /// True while the app awaits a semantic search, not its prewarm.
+    fn awaits_search(&self) -> bool {
+        self.pending_generation
+            .is_some_and(|generation| Some(generation) != self.prewarm_generation)
+    }
+
     fn clear_results(&mut self) {
         self.results.clear();
         self.without_turns = None;
@@ -87,7 +93,13 @@ pub(super) enum SessionIdQuery {
 }
 
 impl App {
+    /// Stops awaiting the search in flight and clears its results. Cancels
+    /// a semantic search the app awaits; an awaited prewarm keeps running,
+    /// to have the corpus embedded for the next query.
     pub(super) fn invalidate_search_generation(&mut self) {
+        if self.semantic_search.awaits_search() {
+            self.semantic_search.cancel_sent_requests();
+        }
         self.search_generation.advance();
         self.search_started_at = None;
         self.dispatched_query = None;

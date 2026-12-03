@@ -2272,6 +2272,101 @@ fn cancelling_sent_requests_reaches_a_request_sent_before_a_worker_restart() {
     );
 }
 
+/// A change to the app, and its name in an assertion's message.
+type NamedChange = (&'static str, fn(&mut App));
+
+/// The changes after which the list stops awaiting its semantic search
+/// without sending the semantic worker another.
+fn changes_that_stop_awaiting_the_semantic_search() -> [NamedChange; 4] {
+    [
+        ("cleared query", |app| {
+            app.set_query_for_test("");
+            app.dispatch_search();
+        }),
+        ("session ID query", |app| {
+            app.set_query_for_test(SENT_SEARCH_SESSION_ID);
+            app.dispatch_search();
+        }),
+        ("rename", |app| {
+            let path = app.conversations[0].path.clone();
+            app.finish_list_change(crate::tui::list_change::ListChangeOutcome::Renamed {
+                path,
+                title: "Renamed".to_owned(),
+                result: Ok(crate::history::provider::RenamedTitle::InTranscript),
+            });
+        }),
+        ("delete", |app| {
+            let path = app.conversations[0].path.clone();
+            app.finish_list_change(crate::tui::list_change::ListChangeOutcome::Deleted {
+                title: app.listed_title(&path),
+                path,
+                result: Ok(crate::history::provider::Deleted::just_the_session()),
+                stages: crate::tui::list_change::DeleteStages::default(),
+            });
+        }),
+    ]
+}
+
+#[test]
+fn semantic_search_the_list_stops_awaiting_is_cancelled() {
+    let mut still_running = Vec::new();
+    let mut sending_another = Vec::new();
+    for (change, make_change) in changes_that_stop_awaiting_the_semantic_search() {
+        let (mut app, worker_commands, sent_request) = app_with_sent_semantic_request();
+
+        make_change(&mut app);
+
+        if !sent_request.is_cancelled() {
+            still_running.push(change);
+        }
+        if !sent_searches(drain_semantic_commands(&worker_commands)).is_empty() {
+            sending_another.push(change);
+        }
+    }
+
+    assert_eq!(
+        still_running,
+        Vec::<&str>::new(),
+        "each change cancels the search"
+    );
+    assert_eq!(
+        sending_another,
+        Vec::<&str>::new(),
+        "no change sends the semantic worker another search"
+    );
+}
+
+#[test]
+fn semantic_prewarm_the_list_stops_awaiting_keeps_running() {
+    let mut cancelled = Vec::new();
+    for (change, make_change) in changes_that_stop_awaiting_the_semantic_search() {
+        let mut app = semantic_app_with_one_session();
+        let (_request_tx, worker_commands, _response_tx) =
+            connect_semantic_search_channels(&mut app);
+        app.prewarm_semantic_cache();
+        let Some((_, prewarm)) = sent_searches(drain_semantic_commands(&worker_commands)).pop()
+        else {
+            panic!("{change}: the app sends the semantic worker a prewarm");
+        };
+        assert_eq!(
+            app.semantic_search.pending_generation, app.semantic_search.prewarm_generation,
+            "{change}: the app awaits the prewarm"
+        );
+
+        make_change(&mut app);
+
+        if prewarm.is_cancelled() {
+            cancelled.push(change);
+        }
+    }
+
+    assert_eq!(
+        cancelled,
+        Vec::<&str>::new(),
+        "each change leaves the prewarm running"
+    );
+}
+
 #[test]
 fn semantic_query_interrupts_prewarm_and_keeps_activity_until_query_starts() {
     let mut app = app_with_options(
