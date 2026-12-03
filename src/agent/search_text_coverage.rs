@@ -6,7 +6,8 @@
 //! every-record sessions. It does not hold any of their hidden markers.
 //!
 //! A lexical `agent search` finds a word at the start of a line of a Codex
-//! command result a script passed to `text()`.
+//! command result a script passed to `text()`, also after the marker of a
+//! result Codex truncated.
 
 use crate::agent::retrieval::segment_texts;
 use crate::agent::search::AgentSearchScope;
@@ -299,8 +300,9 @@ fn cached_text_holds_whole_long_tool_result_and_matches_it_as_search_does() {
     }
 }
 
-#[test]
-fn lexical_search_finds_word_starting_line_of_codex_command_result_stored_as_json() {
+/// The indices of the sessions a lexical search for `word` ranks, over the
+/// Codex every-record session alone.
+fn codex_sessions_ranked_for(word: &str) -> Vec<usize> {
     let session = every_record_sessions()
         .into_iter()
         .find(|session| session.row.source == Source::Codex)
@@ -313,7 +315,7 @@ fn lexical_search_finds_word_starting_line_of_codex_command_result_stored_as_jso
 
     let ranking = lexically_rank_scoped(
         &rows,
-        "lead",
+        word,
         ScopedSessions {
             indices: &[0],
             scope: AgentSearchScope::Global,
@@ -323,10 +325,23 @@ fn lexical_search_finds_word_starting_line_of_codex_command_result_stored_as_jso
         &TestClock::default(),
     )
     .unwrap();
+    ranked_indices(&ranking)
+}
 
+#[test]
+fn lexical_search_finds_word_starting_line_of_codex_command_result_stored_as_json() {
     assert_eq!(
-        ranked_indices(&ranking),
+        codex_sessions_ranked_for("lead"),
         [0],
         "the search finds `lead`, the first word of an output line"
+    );
+}
+
+#[test]
+fn lexical_search_finds_word_starting_line_after_marker_of_codex_truncated_result() {
+    assert_eq!(
+        codex_sessions_ranked_for("tardy"),
+        [0],
+        "the search finds `tardy`, the first word of the output line after the marker's line"
     );
 }

@@ -752,7 +752,7 @@ fn task_list_body(input: &Value, steps: &[TaskStep<'_>]) -> Option<ToolBody> {
 }
 
 /// `14000` as `14,000`.
-fn with_thousands_separators(count: u64) -> String {
+pub(crate) fn with_thousands_separators(count: u64) -> String {
     let digits = count.to_string();
     let mut grouped = String::with_capacity(digits.len() + digits.len() / 3);
     for (index, digit) in digits.chars().enumerate() {

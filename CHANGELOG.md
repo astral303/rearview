@@ -564,15 +564,20 @@
   viewer, exports, `agent read` and search. In the viewer its result now
   shows the sub-agent's nickname.
 - Fix a command's output from an `exec` script showing as one line of JSON
-  with `\r\n` as text.
+  with `\r\n` as text, also in a script output Codex truncated.
   - The viewer, exports and `agent read` now show the output's own lines.
   - A failed command now shows `Exit code: N` below its output.
   - A result the script wrapped now shows the script's fields on a line above
     the output, such as `i: 0 · fulfilled`.
+  - Codex's marker, such as `…1862 tokens truncated…`, now shows on a line of
+    its own.
   - Lexical search now finds a word at the start of an output line.
 - Fix truncated mode (`tools·trn`) showing none of an `exec` script's output.
-  The output now opens with one line,
-  `Script completed · Wall time 0.6 seconds`, directly above its first line.
+  - The output now opens with one line,
+    `Script completed · Wall time 0.6 seconds`, directly above its first line.
+  - When Codex truncated the output, that line now ends with
+    `· Codex truncated 1,862 of 11,862 tokens`, in place of Codex's warning
+    lines.
 
 #### Kimi Code
 

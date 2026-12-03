@@ -5,18 +5,28 @@
 //!   here as one line.
 //! - Codex stores a command's result that the script passes to `text()` as
 //!   one JSON line. The result reads here as the command's output.
+//! - Over the script's token limit, Codex replaces the items after the
+//!   header with one item, [`TruncatedOutput`].
+
+mod truncation;
 
 use super::output_item_text;
 use crate::history::format::{append_exit_code, append_output_note, trim_blank_lines};
 use serde::de::{Deserialize, Deserializer, Error as _, MapAccess, SeqAccess, Visitor};
 use serde_json::Value;
 use std::fmt;
+use truncation::TruncatedOutput;
 
 /// A tool result's output items that open with a script header.
 pub(super) struct ScriptOutput<'a> {
     header: ScriptHeader<'a>,
-    /// The items after the header.
-    items: &'a [Value],
+    body: ScriptBody<'a>,
+}
+
+/// The items after a script's header.
+enum ScriptBody<'a> {
+    Items(&'a [Value]),
+    Truncated(TruncatedOutput<'a>),
 }
 
 impl<'a> ScriptOutput<'a> {
@@ -25,17 +35,32 @@ impl<'a> ScriptOutput<'a> {
     pub(super) fn parse(items: &'a [Value]) -> Option<Self> {
         let (first, items) = items.split_first()?;
         let header = ScriptHeader::parse(input_text(first)?)?;
-        Some(Self { header, items })
+        let body = match TruncatedOutput::parse(items) {
+            Some(truncated) => ScriptBody::Truncated(truncated),
+            None => ScriptBody::Items(items),
+        };
+        Some(Self { header, body })
     }
 
     /// The header line, then each item's text on a line of its own. The
     /// output's first line follows the header line directly, without the
-    /// `Output:` line.
+    /// `Output:` line. For an output Codex truncated, the header line ends
+    /// with Codex's token counts in place of its warning lines.
     pub(super) fn text(&self) -> String {
         let mut text = self.header.text();
-        for item_text in self.items.iter().filter_map(item_text) {
-            text.push('\n');
-            text.push_str(&item_text);
+        match &self.body {
+            ScriptBody::Items(items) => {
+                for item_text in items.iter().filter_map(item_text) {
+                    text.push('\n');
+                    text.push_str(&item_text);
+                }
+            }
+            ScriptBody::Truncated(truncated) => {
+                text.push_str(" · ");
+                text.push_str(&truncated.header_note());
+                text.push('\n');
+                text.push_str(&truncated.text());
+            }
         }
         text
     }
@@ -90,8 +115,18 @@ fn input_text(item: &Value) -> Option<&str> {
 /// code 0.
 fn item_text(item: &Value) -> Option<String> {
     match input_text(item).and_then(command_results_text) {
-        Some(text) => (!text.is_empty()).then_some(text),
+        Some(text) => non_empty(text),
         None => output_item_text(item),
+    }
+}
+
+/// The text a line of an item Codex truncated shows: the reading of the
+/// command results in it, or the line as the script passed it. `None` for
+/// a result that reads as nothing.
+fn line_text(line: &str) -> Option<String> {
+    match command_results_text(line) {
+        Some(text) => non_empty(text),
+        None => Some(line.to_owned()),
     }
 }
 
@@ -114,8 +149,11 @@ struct Reading {
     /// The label line of the value's scalar fields; `None` for a value
     /// without one of its own.
     label: Option<String>,
-    /// The lines below the label line.
+    /// The lines below the label line, without [`Self::note`].
     body: String,
+    /// The last line: the [`CommandResult::note`] of the value's last
+    /// command result.
+    note: Option<String>,
     has_command_result: bool,
 }
 
@@ -144,20 +182,26 @@ impl Reading {
     /// its own elements in place, without a line of its own.
     fn of_array(elements: &[OrderedJson], indices: &[usize]) -> Option<Self> {
         let mut body = String::new();
+        let mut note: Option<String> = None;
         let mut has_command_result = false;
         for (index, element) in elements.iter().enumerate() {
             let element_indices = [indices, &[index]].concat();
             let reading = Self::of(element, &element_indices)?;
             has_command_result |= reading.has_command_result;
-            let text = match element {
-                OrderedJson::Array(_) => reading.text(),
+            if let Some(earlier_note) = note.take() {
+                append_output_note(&mut body, &earlier_note);
+            }
+            let (lines, element_note) = match element {
+                OrderedJson::Array(_) => reading.lines_and_note(),
                 _ => reading.under_position(&element_indices),
             };
-            append_output_note(&mut body, &text);
+            append_output_note(&mut body, &lines);
+            note = element_note;
         }
         Some(Self {
             label: None,
             body,
+            note,
             has_command_result,
         })
     }
@@ -177,6 +221,7 @@ impl Reading {
             [] => Some(Self {
                 label: non_empty(label),
                 body: String::new(),
+                note: None,
                 has_command_result: false,
             }),
             [(_, OrderedJson::Object(result_fields))] if nesting < MAX_NESTING => {
@@ -191,7 +236,8 @@ impl Reading {
     fn command_result(label: String, result: &CommandResult<'_>) -> Self {
         Self {
             label: non_empty(label),
-            body: result.text(),
+            body: output_lines(result.output),
+            note: result.note(),
             has_command_result: true,
         }
     }
@@ -199,8 +245,8 @@ impl Reading {
     /// The body below a line naming the array element at `indices`: its
     /// position, such as `[0][1]`, for an element without a label line; its
     /// label line in a top-level array; otherwise the position, ` · `, then
-    /// the label line.
-    fn under_position(self, indices: &[usize]) -> String {
+    /// the label line. And the note.
+    fn under_position(self, indices: &[usize]) -> (String, Option<String>) {
         let position = || {
             indices
                 .iter()
@@ -212,15 +258,24 @@ impl Reading {
             Some(label) if indices.len() == 1 => label,
             Some(label) => format!("{} · {label}", position()),
         };
-        body_below(line, &self.body)
+        (body_below(line, &self.body), self.note)
     }
 
-    /// The label line, if any, then the body.
-    fn text(self) -> String {
+    /// The label line, if any, then the body; and the note.
+    fn lines_and_note(self) -> (String, Option<String>) {
         match self.label {
-            Some(label) => body_below(label, &self.body),
-            None => self.body,
+            Some(label) => (body_below(label, &self.body), self.note),
+            None => (self.body, self.note),
         }
+    }
+
+    /// The label line, if any, then the body, then the note.
+    fn text(self) -> String {
+        let (mut text, note) = self.lines_and_note();
+        if let Some(note) = note {
+            append_output_note(&mut text, &note);
+        }
+        text
     }
 }
 
@@ -328,20 +383,27 @@ impl<'a> CommandResult<'a> {
         })
     }
 
-    /// The output without blank lines at either end, with a failed
-    /// command's exit code or a running process's session ID below it.
-    fn text(&self) -> String {
-        let mut text = trim_blank_lines(&self.output.replace("\r\n", "\n")).to_owned();
+    /// The line below the output: a failed command's exit code or a running
+    /// process's session ID.
+    fn note(&self) -> Option<String> {
         match (self.exit_code, self.session_id) {
-            (Some(0), _) | (None, None) => {}
-            (Some(code), _) => append_exit_code(&mut text, code),
-            (None, Some(session_id)) => append_output_note(
-                &mut text,
-                &format!("Process running with session ID {session_id}"),
-            ),
+            (Some(0), _) | (None, None) => None,
+            (Some(code), _) => {
+                let mut note = String::new();
+                append_exit_code(&mut note, code);
+                Some(note)
+            }
+            (None, Some(session_id)) => {
+                Some(format!("Process running with session ID {session_id}"))
+            }
         }
-        text
     }
+}
+
+/// A command's output with `\r\n` line ends read as `\n`, without blank
+/// lines at either end.
+fn output_lines(output: &str) -> String {
+    trim_blank_lines(&output.replace("\r\n", "\n")).to_owned()
 }
 
 /// A JSON value whose objects keep their fields in the order the text gives
