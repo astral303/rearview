@@ -193,7 +193,7 @@ pub struct AgentSearchArgs {
     /// Search query
     #[arg(value_parser = non_empty_string)]
     pub query: String,
-    /// Maximum conversations, or message hits with --flat
+    /// Maximum conversations, or with --flat, message hits and sessions listed without hits
     #[arg(long, value_parser = non_zero_usize)]
     pub top: Option<usize>,
     /// Output budget in Unicode characters
@@ -202,7 +202,7 @@ pub struct AgentSearchArgs {
     /// Disable output budgeting
     #[arg(long)]
     pub no_budget: bool,
-    /// Rank message hits across conversations; --top counts hits
+    /// Rank message hits across conversations; --top counts hits and sessions listed without hits
     #[arg(long)]
     pub flat: bool,
     /// Maximum evidence hits to show per conversation in grouped output
@@ -1486,8 +1486,13 @@ mod tests {
             .unwrap();
         let help = search.render_long_help().to_string();
 
-        assert!(help.contains("Maximum conversations, or message hits with --flat"));
-        assert!(help.contains("Rank message hits across conversations; --top counts hits"));
+        assert!(help.contains(
+            "Maximum conversations, or with --flat, message hits and sessions listed without hits"
+        ));
+        assert!(help.contains(
+            "Rank message hits across conversations; --top counts hits and sessions listed \
+             without hits"
+        ));
         assert!(help.contains("Combine lexical and semantic message ranking"));
         assert!(help.contains("Match the whole query as one phrase"));
         assert!(help.contains("spacing and line breaks need not match"));

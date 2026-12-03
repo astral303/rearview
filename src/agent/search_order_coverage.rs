@@ -203,7 +203,10 @@ impl AuthorAndReaders {
         };
         let fused = run_global_hybrid_search(
             &request,
-            lexical.output,
+            lexical
+                .fusion_hits
+                .expect("a hybrid search's lexical half is flat"),
+            lexical.output.coverage,
             &lexical.session_order,
             &lexical.groups_without_hits,
             &without_semantic_hits,
@@ -268,6 +271,26 @@ fn agent_search_prints_sessions_in_list_order_for_words_and_quoted_phrase() {
             printed_ids(&output),
             listed,
             "{query:?}: agent search prints the sessions in the list's order:\n{output}"
+        );
+    }
+}
+
+#[test]
+fn flat_search_names_sessions_in_list_order_when_readers_hits_tie() {
+    let sessions = AuthorAndReaders::new();
+
+    for query in QUERIES {
+        let output = sessions.agent_search(&[query, "--flat"]);
+        let titled = output
+            .lines()
+            .filter(|line| line.starts_with("title "))
+            .map(|record| atom(record, "uuid").unwrap().to_owned())
+            .collect::<Vec<_>>();
+
+        assert_eq!(
+            titled,
+            [AUTHOR, REREADER, READER],
+            "{query:?}: the readers' tied hits print in the list's order:\n{output}"
         );
     }
 }
