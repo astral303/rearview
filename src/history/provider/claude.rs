@@ -284,13 +284,8 @@ impl SessionStorage for ClaudeStorage {
         )
     }
 
-    fn remove_superseded_cache(&self, cache_base: &Path) {
-        remove_project_cache(
-            cache_base,
-            RootEnvironment::of_process()
-                .var(CONFIG_DIR_VARIABLE)
-                .as_deref(),
-        );
+    fn remove_superseded_cache(&self, cache_base: &Path, environment: &RootEnvironment) {
+        remove_project_cache(cache_base, environment.var(CONFIG_DIR_VARIABLE).as_deref());
     }
 
     fn transcript_reader(&self) -> &dyn TranscriptReader {

@@ -322,10 +322,11 @@ pub trait SessionStorage: Sync {
     }
 
     /// Remove the cache an earlier release kept for this provider in another
-    /// layout under `cache_base`. The load loop calls this after every load,
-    /// warm loads included, so it must cost little once the old cache is
-    /// gone. The default is for providers whose cache never moved.
-    fn remove_superseded_cache(&self, _cache_base: &Path) {}
+    /// layout under `cache_base`, for the roots `environment` names. The load
+    /// loop calls this after every load, warm loads included, so it must cost
+    /// little once the old cache is gone. The default is for providers whose
+    /// cache never moved.
+    fn remove_superseded_cache(&self, _cache_base: &Path, _environment: &RootEnvironment) {}
 
     /// The reader that resumes a read of one of this provider's transcripts.
     /// The default reads every changed transcript whole; a provider
@@ -402,8 +403,8 @@ impl<S: SessionStorage> SessionStorage for RootedStorage<S> {
         self.inner.external_titles(root)
     }
 
-    fn remove_superseded_cache(&self, cache_base: &Path) {
-        self.inner.remove_superseded_cache(cache_base)
+    fn remove_superseded_cache(&self, cache_base: &Path, environment: &RootEnvironment) {
+        self.inner.remove_superseded_cache(cache_base, environment)
     }
 
     fn transcript_reader(&self) -> &dyn TranscriptReader {
@@ -477,8 +478,8 @@ impl<S: SessionStorage> SessionStorage for StorageUnderHome<S> {
         self.inner.external_titles(root)
     }
 
-    fn remove_superseded_cache(&self, cache_base: &Path) {
-        self.inner.remove_superseded_cache(cache_base)
+    fn remove_superseded_cache(&self, cache_base: &Path, environment: &RootEnvironment) {
+        self.inner.remove_superseded_cache(cache_base, environment)
     }
 
     fn transcript_reader(&self) -> &dyn TranscriptReader {
@@ -553,8 +554,8 @@ impl SessionStorage for WatchedStorage {
         self.inner.external_titles(root)
     }
 
-    fn remove_superseded_cache(&self, cache_base: &Path) {
-        self.inner.remove_superseded_cache(cache_base)
+    fn remove_superseded_cache(&self, cache_base: &Path, environment: &RootEnvironment) {
+        self.inner.remove_superseded_cache(cache_base, environment)
     }
 
     fn transcript_reader(&self) -> &dyn TranscriptReader {
@@ -739,8 +740,8 @@ impl<S: SessionStorage + ?Sized> SessionStorage for &S {
         (**self).external_titles(root)
     }
 
-    fn remove_superseded_cache(&self, cache_base: &Path) {
-        (**self).remove_superseded_cache(cache_base)
+    fn remove_superseded_cache(&self, cache_base: &Path, environment: &RootEnvironment) {
+        (**self).remove_superseded_cache(cache_base, environment)
     }
 
     fn transcript_reader(&self) -> &dyn TranscriptReader {
