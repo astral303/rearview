@@ -32,6 +32,7 @@ use super::{
     SessionProvider, SessionRead, SessionRenamer, SessionRoot, SessionStorage, SessionStub,
     SessionTitle, Stored, SubagentFinder, ThreadLinker, TitleAndSummary, TranscriptReader,
 };
+use super::{Resumption, TranscriptRead};
 use crate::cli::DebugLevel;
 use crate::clock::{Clock, TestClock};
 use crate::error::{AppError, Result};
@@ -81,6 +82,7 @@ enum Contract {
     UnreadableSubagentDirectory,
     ForeignFileDelete,
     ResumedReadSplits,
+    UndecodableStoredRead,
 }
 
 impl Contract {
@@ -120,7 +122,8 @@ impl Contract {
             | Self::ViewerReadConnections
             | Self::ViewerPassage
             | Self::UnreadableDirectory
-            | Self::ResumedReadSplits => true,
+            | Self::ResumedReadSplits
+            | Self::UndecodableStoredRead => true,
         }
     }
 }
@@ -2828,5 +2831,54 @@ fn resumed_read_at_every_split_of_every_record_session_equals_whole_read() {
             !changes_earlier_entry || splits_changing_earlier_entry > 0,
             "a later record of the every-record session changes an earlier entry"
         );
+    });
+}
+
+/// A stored read whose stable cursor or reader state doesn't decode, such as
+/// one another version of the reader wrote, reads each transcript of the
+/// every-record session whole.
+#[test]
+fn stored_read_that_doesnt_decode_reads_whole() {
+    run_contract(Contract::UndecodableStoredRead, |fixture| {
+        let home = tempfile::tempdir().unwrap();
+        let session = fixture.every_record_session();
+        fixture.write_every_record_session(home.path(), &session);
+        let [stub] = <[_; 1]>::try_from(fixture.discover_under(home.path()))
+            .unwrap_or_else(|stubs| panic!("one session in the home: {stubs:?}"));
+        let reader = fixture.storage().transcript_reader();
+        for transcript in std::iter::once(&stub.locator).chain(&stub.subagents) {
+            let read = reader
+                .read_whole(crate::history::FOR_FIXTURES, transcript)
+                .unwrap()
+                .expect("the transcript reads whole")
+                .transcript_read;
+            let unreadable = [
+                (
+                    "stable cursor",
+                    TranscriptRead {
+                        stable_cursor: b"not a cursor".to_vec(),
+                        ..read.clone()
+                    },
+                ),
+                (
+                    "reader state",
+                    TranscriptRead {
+                        parser_state: b"not a state".to_vec(),
+                        ..read.clone()
+                    },
+                ),
+            ];
+
+            for (part, stored) in unreadable {
+                let resumption = reader
+                    .read_from(crate::history::FOR_FIXTURES, transcript, &stored)
+                    .unwrap();
+                assert!(
+                    matches!(resumption, Resumption::FullRead),
+                    "{}: a stored read whose {part} doesn't decode reads whole: {resumption:?}",
+                    transcript.display()
+                );
+            }
+        }
     });
 }
