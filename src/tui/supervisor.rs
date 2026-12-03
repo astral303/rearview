@@ -329,6 +329,47 @@ impl Drop for TaskSupervisor {
 }
 
 #[cfg(test)]
+pub(crate) mod test_support {
+    use super::*;
+
+    /// The outcome of `request` run on `environment` as the worker runs it,
+    /// on a thread of its own: the test's thread is the drawing thread,
+    /// which refuses refresh ownership. A panic in the job resumes here.
+    pub(crate) fn run_job_and_wait(environment: &Environment, request: JobRequest) -> JobMessage {
+        let environment = environment.clone();
+        std::thread::spawn(move || {
+            let operation = job_operation(&environment, Arc::default(), &Cancellation::default());
+            request.run(&environment, operation)
+        })
+        .join()
+        .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+    }
+
+    impl JobMessage {
+        pub(crate) fn into_refresh(self) -> RefreshResult {
+            let Self::Refresh(outcome) = self else {
+                panic!("the job is a refresh")
+            };
+            outcome
+        }
+
+        pub(crate) fn into_change(self) -> ListChangeOutcome {
+            let Self::Change(outcome) = self else {
+                panic!("the job is a rename or delete")
+            };
+            outcome
+        }
+
+        pub(crate) fn into_direct_file_read(self) -> Result<DirectFileRead> {
+            let Self::DirectFile(read) = self else {
+                panic!("the job reads a file opened directly")
+            };
+            read
+        }
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::history::environment::test_support::test_environment;

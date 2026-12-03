@@ -9,6 +9,8 @@ use super::refresh_tests::{
 use super::*;
 use crate::history::{RefreshOutcome, SessionChanges, UpdatedSession};
 use crate::tui::list_change::{ListChange, ListChangeOutcome};
+use crate::tui::supervisor::JobRequest;
+use crate::tui::supervisor::test_support::run_job_and_wait;
 
 /// The frame line of the list's first row: inside the border, below the
 /// search bar.
@@ -347,18 +349,8 @@ fn serve_every_list_change(app: &mut App) -> Vec<PathBuf> {
     served
 }
 
-/// Make `change` in `app`'s environment on a thread of its own, as the
-/// worker makes it.
 fn make_as_worker(app: &App, change: ListChange) -> ListChangeOutcome {
-    let environment = app.environment.clone();
-    std::thread::spawn(move || {
-        let operation = crate::history::environment::test_support::waiting_operation(&environment);
-        let outcome = change.make(&operation, environment.clock().as_ref());
-        operation.finish().fail_if_low_space().unwrap();
-        outcome
-    })
-    .join()
-    .unwrap()
+    run_job_and_wait(&app.environment, JobRequest::Change(change)).into_change()
 }
 
 /// Codex thread ID `number`. A rollout's file name ends with its thread ID.

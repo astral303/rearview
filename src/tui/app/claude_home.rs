@@ -15,6 +15,8 @@ use crate::history::provider::{
 };
 use crate::history::sqlite_cache::{DriveFilledByCache, FREE_SPACE_FLOOR, SqliteCache};
 use crate::history::{CacheBase, Conversation, Environment, ProcessIdentity, Source};
+use crate::tui::supervisor::JobRequest;
+use crate::tui::supervisor::test_support::run_job_and_wait;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -534,24 +536,13 @@ pub(crate) fn recover_viewer(app: &mut App) {
 /// runs it.
 pub(crate) fn serve_list_refresh(app: &mut App, window: crate::time_filter::TimeFilter) {
     let known = app.begin_refresh().expect("a list refresh begins");
-    let environment = app.environment.clone();
-    let outcome = std::thread::spawn(move || {
-        let operation = crate::history::OperationScope::new(
-            environment.cache_base(),
-            crate::history::Patience::UntilAcquired,
-            Arc::default(),
-        );
-        let options = crate::history::RefreshOptions {
-            time: window,
-            ..Default::default()
-        };
-        let outcome = crate::history::refresh_sessions(&environment, &known, options, &operation)
-            .map(|changes| crate::history::RefreshOutcome::Changes(Box::new(changes)));
-        operation.finish().fail_if_low_space().and(outcome)
-    })
-    .join()
-    .unwrap();
-    app.finish_refresh(outcome.map_err(Into::into));
+    let options = crate::history::RefreshOptions {
+        time: window,
+        ..Default::default()
+    };
+    let outcome =
+        run_job_and_wait(&app.environment, JobRequest::list_refresh(known, options)).into_refresh();
+    app.finish_refresh(outcome);
 }
 
 /// The session cache under `cache_base` as another rearview reaches it, on

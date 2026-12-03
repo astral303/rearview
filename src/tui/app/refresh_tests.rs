@@ -19,6 +19,8 @@ use crate::history::{
     SessionChanges, Source, UpdatedSession,
 };
 use crate::search::test_fixtures::one_message_conversation;
+use crate::tui::supervisor::JobRequest;
+use crate::tui::supervisor::test_support::run_job_and_wait;
 use chrono::TimeZone;
 use std::path::Path;
 
@@ -567,19 +569,7 @@ pub(super) fn serve_list_change(app: &mut App) {
     let change = app
         .begin_list_change()
         .expect("a rename or delete waits for the worker");
-    let environment = app.environment.clone();
-    let outcome = std::thread::spawn(move || {
-        let operation = crate::history::OperationScope::new(
-            environment.cache_base(),
-            crate::history::Patience::UntilAcquired,
-            Arc::default(),
-        );
-        let outcome = change.make(&operation, environment.clock().as_ref());
-        operation.finish().fail_if_low_space().unwrap();
-        outcome
-    })
-    .join()
-    .unwrap();
+    let outcome = run_job_and_wait(&app.environment, JobRequest::Change(change)).into_change();
     app.finish_list_change(outcome);
 }
 
@@ -592,25 +582,11 @@ pub(super) fn serve_session_refresh(app: &mut App) {
 
 /// The outcome of the session refresh `app` begins, run as the background
 /// worker runs it, on a thread of its own, before `app` receives it.
-pub(super) fn run_session_refresh(
-    app: &mut App,
-) -> std::result::Result<RefreshOutcome, RefreshFailure> {
+pub(super) fn run_session_refresh(app: &mut App) -> RefreshResult {
     let refresh = app
         .begin_session_refresh()
         .expect("a session refresh begins");
-    let environment = app.environment.clone();
-    std::thread::spawn(move || {
-        let operation = crate::history::OperationScope::new(
-            environment.cache_base(),
-            crate::history::Patience::UntilAcquired,
-            Arc::default(),
-        );
-        let outcome = refresh.refresh(&operation);
-        let ended = operation.finish().fail_if_low_space();
-        ended.map_err(RefreshFailure::from).and(outcome)
-    })
-    .join()
-    .unwrap()
+    run_job_and_wait(&app.environment, JobRequest::session_refresh(refresh)).into_refresh()
 }
 
 #[test]
@@ -1069,18 +1045,9 @@ fn session_refresh_failed_as_a_whole_keeps_the_stamps_its_worker_took() {
     let refresh = app
         .begin_session_refresh()
         .expect("a session refresh begins");
-    let environment = app.environment.clone();
-    fail_acquisitions(environment.cache_base().path());
-    let outcome = std::thread::spawn(move || {
-        let operation = crate::history::OperationScope::new(
-            environment.cache_base(),
-            crate::history::Patience::UntilAcquired,
-            Arc::default(),
-        );
-        refresh.refresh(&operation)
-    })
-    .join()
-    .unwrap();
+    fail_acquisitions(app.environment.cache_base().path());
+    let outcome =
+        run_job_and_wait(&app.environment, JobRequest::session_refresh(refresh)).into_refresh();
     assert!(outcome.is_err(), "the refresh fails at taking ownership");
     home.append(&helper, 7, "a later task");
 
