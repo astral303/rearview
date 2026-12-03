@@ -28,6 +28,7 @@ use std::sync::mpsc;
 use std::time::Duration;
 
 mod actions_state;
+mod bar_status;
 mod call_part_focus;
 mod dialog_state;
 mod exact_literal;
@@ -47,6 +48,10 @@ mod view_state;
 mod viewer_render;
 mod viewer_search;
 mod worker_thread;
+pub use bar_status::BarStatus;
+pub(crate) use bar_status::another_rearview_label;
+#[cfg(test)]
+pub(crate) use bar_status::{ANOTHER_REBUILD_LABEL, ANOTHER_REFRESH_LABEL};
 pub use list_lines::{RowCounts, RowLine};
 pub(crate) use refresh_state::SessionRefresh;
 #[allow(unused_imports)]
@@ -1017,14 +1022,6 @@ impl App {
     #[cfg(test)]
     pub fn set_search_started_at_for_test(&mut self, started_at: Moment) {
         self.search_started_at = Some(started_at);
-    }
-
-    /// Returns how long until the active status message expires, if any
-    pub fn status_message_remaining(&self) -> Option<Duration> {
-        const STATUS_TTL: Duration = Duration::from_secs(3);
-        self.status_message
-            .as_ref()
-            .and_then(|(_, shown)| STATUS_TTL.checked_sub(self.clock().elapsed_since(*shown)))
     }
 
     /// How long the open session's count highlight lasts, if one is showing.

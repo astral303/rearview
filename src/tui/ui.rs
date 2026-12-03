@@ -1,6 +1,6 @@
 use crate::clock::{Moment, Zone};
 use crate::config::KeyBindings;
-use crate::history::{Conversation, LoadProgress, OtherRearview};
+use crate::history::{Conversation, LoadProgress};
 use crate::search::lexical::stops::StopQuery;
 use crate::search::list_line::OriginStopCounts;
 #[cfg(test)]
@@ -14,8 +14,9 @@ use crate::search::query::{EXACT_HINT, QueryKind};
 use crate::search::{LexicalEvidence, ListLine, SearchOrigin};
 use crate::tui::actions_menu::{self, ActionAvailability, SessionAction};
 use crate::tui::app::{
-    App, AppMode, DialogMode, HeaderRow, ListSearchMode, LoadingState, OpenSessionStatus,
-    RowCounts, RowLine, SemanticResultMetadata, ViewSearchMode, ViewState, list_lines_per_item,
+    App, AppMode, BarStatus, DialogMode, HeaderRow, ListSearchMode, LoadingState,
+    OpenSessionStatus, RowCounts, RowLine, SemanticResultMetadata, ViewSearchMode, ViewState,
+    another_rearview_label, list_lines_per_item,
 };
 use crate::tui::theme::{self, Theme};
 use crate::tui::viewer::{
@@ -173,22 +174,8 @@ fn render_list_mode(frame: &mut Frame, app: &App) {
         dim_area(frame, chunks[1]);
     }
 
-    // Render bottom bar: opening label > confirm dialog > held exit > status
-    // message > another rearview's work > deletes in progress > hotkeys
-    if app.is_opening() {
-        render_list_status_bar(frame, app, chunks[2]);
-    } else if let DialogMode::ConfirmDelete { session } = app.dialog_mode() {
+    if let DialogMode::ConfirmDelete { session } = app.dialog_mode() {
         render_confirm_dialog(frame, app, session, chunks[2]);
-    } else if let Some(status) = app.held_exit_status_text() {
-        render_activity_status(frame, &status, chunks[2]);
-    } else if let Some((msg, shown)) = app.status_message()
-        && app.clock().elapsed_since(*shown) < STATUS_TTL
-    {
-        render_status_message(frame, msg, chunks[2]);
-    } else if let Some(activity) = app.another_rearview_activity() {
-        render_activity_status(frame, another_rearview_label(activity), chunks[2]);
-    } else if let Some(status) = app.deleting_status_text() {
-        render_activity_status(frame, &status, chunks[2]);
     } else {
         render_list_status_bar(frame, app, chunks[2]);
     }
@@ -241,12 +228,6 @@ fn render_activity_status(frame: &mut Frame, msg: &str, area: Rect) {
 /// The viewer's bottom bar while the session is missing from the cache,
 /// until its refresh finishes.
 const LOADING_SESSION_LABEL: &str = "Loading…";
-/// The bottom bar while the list waits for another rearview's refresh of the
-/// session cache.
-const ANOTHER_REFRESH_LABEL: &str = "Another rearview is refreshing…";
-/// The bottom bar while the list waits for an exclusive lock on the session
-/// cache, as another rearview's rebuild holds.
-const ANOTHER_REBUILD_LABEL: &str = "Another rearview is rebuilding the session cache…";
 
 /// The label in place of the viewer's whole bottom bar for `status`, the
 /// open session's; `None` for an update, which the bar's mode cell shows
@@ -256,14 +237,6 @@ fn open_session_label(status: OpenSessionStatus) -> Option<&'static str> {
         OpenSessionStatus::AnotherRearview(activity) => Some(another_rearview_label(activity)),
         OpenSessionStatus::Loading => Some(LOADING_SESSION_LABEL),
         OpenSessionStatus::Updating => None,
-    }
-}
-
-/// The bottom bar's label while the list waits for `activity`.
-fn another_rearview_label(activity: OtherRearview) -> &'static str {
-    match activity {
-        OtherRearview::Refreshing => ANOTHER_REFRESH_LABEL,
-        OtherRearview::Rebuilding => ANOTHER_REBUILD_LABEL,
     }
 }
 
@@ -284,14 +257,16 @@ fn render_list_status_bar(frame: &mut Frame, app: &App, area: Rect) {
     let dim_key_style = Style::default().fg(rgb(th().dim_key));
     let dim_label_style = Style::default().fg(rgb(th().dim_label));
 
-    if let Some(status) = app.opening_status_text() {
-        render_activity_status(frame, &status, area);
-        return;
-    }
-
-    if let Some(status) = app.semantic_activity_status_text() {
-        render_activity_status(frame, &status, area);
-        return;
+    match app.bar_status() {
+        Some(BarStatus::Activity(status)) => {
+            render_activity_status(frame, &status, area);
+            return;
+        }
+        Some(BarStatus::Message(message)) => {
+            render_status_message(frame, &message, area);
+            return;
+        }
+        None => {}
     }
 
     let (action_key, action_label) = if is_loading {
@@ -2829,6 +2804,7 @@ fn highlight_ranges(
 mod tests {
     use super::*;
     use crate::clock::{Clock, TestClock};
+    use crate::history::OtherRearview;
     use crate::history::environment::test_support::{
         cache_session, environment_on, test_environment,
     };
@@ -2840,8 +2816,8 @@ mod tests {
     };
     use crate::tui::actions_menu::MenuAvailability;
     use crate::tui::app::{
-        CountHighlight, ListScope, SemanticProgress, SemanticResultKind, SemanticResultMetadata,
-        TuiSearchOptions,
+        ANOTHER_REBUILD_LABEL, ANOTHER_REFRESH_LABEL, CountHighlight, ListScope, SemanticProgress,
+        SemanticResultKind, SemanticResultMetadata, TuiSearchOptions,
     };
     use crate::tui::semantic_worker::{SemanticSearchMessage, SemanticSearchResponse};
     use crate::tui::viewer::ToolDisplayMode;
