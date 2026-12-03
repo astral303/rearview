@@ -1098,7 +1098,7 @@ impl App {
         if !matches!(self.app_mode, AppMode::List) || self.dialog_mode != DialogMode::None {
             return false;
         }
-        if !self.check_available(UserAction::Open) {
+        if !self.accept_or_report_wait(UserAction::Open) {
             return false;
         }
         let Some(&index) = self
@@ -1159,7 +1159,7 @@ impl App {
 
     /// The action that selects the selected session and exits.
     fn request_select(&mut self) -> Option<Action> {
-        if !self.check_available(UserAction::Select) {
+        if !self.accept_or_report_wait(UserAction::Select) {
             return None;
         }
         self.get_selected_path().map(Action::Select)

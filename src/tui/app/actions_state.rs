@@ -76,13 +76,13 @@ impl App {
         modifiers: KeyModifiers,
     ) -> Option<Option<Action>> {
         if modifiers.contains(KeyModifiers::CONTROL) && code == KeyCode::Char('x') {
-            if self.check_available(UserAction::ActionsMenu) {
+            if self.accept_or_report_wait(UserAction::ActionsMenu) {
                 self.open_actions_menu();
             }
             return Some(None);
         }
         if self.keys.rename.matches(code, modifiers) {
-            if self.check_available(UserAction::OnSession(SessionAction::Rename)) {
+            if self.accept_or_report_wait(UserAction::OnSession(SessionAction::Rename)) {
                 self.start_rename();
             }
             return Some(None);

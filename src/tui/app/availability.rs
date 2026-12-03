@@ -2,7 +2,7 @@
 //! its key, its menu row and its hint all ask [`App::availability`].
 
 use super::list_state::SESSION_BEING_DELETED;
-use super::{App, DialogMode};
+use super::{App, AppMode, DialogMode};
 use crate::history::Source;
 use crate::tui::actions_menu::SessionAction;
 use std::path::Path;
@@ -18,6 +18,8 @@ pub enum UserAction {
     ActionsMenu,
     /// Refresh the list (`Ctrl+R` in the list).
     RefreshList,
+    /// Refresh the open session (`Ctrl+R` in the viewer).
+    RefreshSession,
     /// A session action, on the session the open menu acts on, or else the
     /// session the keys act on.
     OnSession(SessionAction),
@@ -37,6 +39,13 @@ pub enum ActionAvailability {
     /// The provider's declaration is still being read; the menu shows
     /// [`LOADING_LABEL`](crate::tui::actions_menu::LOADING_LABEL).
     Loading,
+}
+
+impl ActionAvailability {
+    /// True when a press runs the action now or requests it.
+    pub fn accepts_press(self) -> bool {
+        matches!(self, Self::Available | Self::Queued)
+    }
 }
 
 /// This rearview's work on the list that an action waits for.
@@ -71,6 +80,7 @@ impl App {
             UserAction::Open => self.list_wait(),
             UserAction::Select | UserAction::ActionsMenu => ActionAvailability::Available,
             UserAction::RefreshList => self.list_refresh_availability(),
+            UserAction::RefreshSession => self.session_refresh_availability(),
             UserAction::OnSession(action) => match &self.dialog_mode {
                 DialogMode::ActionsMenu { availability, .. } => availability.of(action),
                 _ => self.session_action_availability(self.session_to_act_on().as_deref(), action),
@@ -88,9 +98,36 @@ impl App {
     }
 
     /// A list refresh runs at once unless the list loads or a refresh runs
-    /// or waits to be applied; a press then queues it.
+    /// or waits to be applied; a press then requests it. A press while one
+    /// is requested does nothing.
     fn list_refresh_availability(&self) -> ActionAvailability {
-        if self.is_loading() || self.is_refreshing() {
+        if self.single_file_mode || self.store.is_list_refresh_requested() {
+            ActionAvailability::Unavailable
+        } else if self.is_loading() || self.is_refreshing() {
+            ActionAvailability::Queued
+        } else {
+            ActionAvailability::Available
+        }
+    }
+
+    /// A refresh of the open session runs at once unless the list loads or a
+    /// refresh runs; a press then requests it. A press while one is
+    /// requested, or while the background worker reads a file opened
+    /// directly, does nothing.
+    fn session_refresh_availability(&self) -> ActionAvailability {
+        let AppMode::View(state) = &self.app_mode else {
+            return ActionAvailability::Unavailable;
+        };
+        let path = &state.conversation_path;
+        if self.store.refuses_session_refreshes() {
+            if self.direct_file_read.is_some() {
+                ActionAvailability::Unavailable
+            } else {
+                ActionAvailability::Available
+            }
+        } else if self.store.is_session_refresh_requested_for(path) {
+            ActionAvailability::Unavailable
+        } else if self.is_loading() || self.store.is_running() {
             ActionAvailability::Queued
         } else {
             ActionAvailability::Available
@@ -103,19 +140,15 @@ impl App {
         self.availability(UserAction::OnSession(action)) == ActionAvailability::Available
     }
 
-    /// True when `action` runs now. Otherwise shows, as a status, the work it
-    /// waits for, when that work has a status for it.
-    pub(super) fn check_available(&mut self, action: UserAction) -> bool {
-        match self.availability(action) {
-            ActionAvailability::Available => true,
-            ActionAvailability::Waiting(wait) => {
-                self.report_wait(action, wait);
-                false
-            }
-            ActionAvailability::Unavailable
-            | ActionAvailability::Queued
-            | ActionAvailability::Loading => false,
+    /// True when a press of `action` runs it now or requests it. A press of
+    /// an action that waits shows, as a status, the work it waits for, when
+    /// that work has a status for it.
+    pub(super) fn accept_or_report_wait(&mut self, action: UserAction) -> bool {
+        let availability = self.availability(action);
+        if let ActionAvailability::Waiting(wait) = availability {
+            self.report_wait(action, wait);
         }
+        availability.accepts_press()
     }
 
     /// Show that `action` waits for `wait`. A status about the load clears
