@@ -1,6 +1,6 @@
 use crate::clock::{Moment, Zone};
 use crate::config::KeyBindings;
-use crate::history::{Conversation, LoadProgress};
+use crate::history::Conversation;
 use crate::search::lexical::stops::StopQuery;
 use crate::search::list_line::OriginStopCounts;
 #[cfg(test)]
@@ -15,8 +15,7 @@ use crate::search::{LexicalEvidence, ListLine, SearchOrigin};
 use crate::tui::actions_menu::{self, ActionAvailability, SessionAction};
 use crate::tui::app::{
     App, AppMode, BarStatus, DialogMode, HeaderRow, LOADING_SESSION_LABEL, ListSearchMode,
-    LoadingState, RowCounts, RowLine, SemanticResultMetadata, ViewSearchMode, ViewState,
-    list_lines_per_item,
+    RowCounts, RowLine, SemanticResultMetadata, ViewSearchMode, ViewState, list_lines_per_item,
 };
 use crate::tui::theme::{self, Theme};
 use crate::tui::viewer::{
@@ -227,8 +226,6 @@ const ACTIONS_HELP: &str = "Resume, fork, delete or rename";
 const ACTIONS_KEY: &str = "^X";
 /// The status bar's name for `Ctrl+R`; the refresh key has no setting.
 const REFRESH_KEY: &str = "^R";
-/// Shown in place of the match count while a refresh runs.
-const REFRESHING_LABEL: &str = "refreshing…";
 
 fn render_list_status_bar(frame: &mut Frame, app: &App, area: Rect) {
     let is_loading = app.is_loading();
@@ -1481,47 +1478,8 @@ fn styled_span(text: &str, style: &LineStyle) -> Span<'static> {
     Span::styled(text.to_string(), build_style(style))
 }
 
-fn loading_status(loaded: usize, progress: Option<&LoadProgress>) -> String {
-    match progress {
-        Some(progress) => format!(
-            "Loading {} {}/{} transcripts · {loaded} sessions loaded",
-            progress.source.display_label(),
-            progress.done,
-            progress.total
-        ),
-        None => format!("Loading... {loaded}"),
-    }
-}
-
 fn render_search_bar(frame: &mut Frame, app: &App, area: Rect) {
-    let count_text = match app.loading_state() {
-        LoadingState::Loading { loaded, progress } => loading_status(*loaded, progress.as_ref()),
-        LoadingState::Ready => match (app.search_status_text(), app.selected()) {
-            (Some(status), _) => status,
-            (None, _) if app.is_refreshing() => REFRESHING_LABEL.to_owned(),
-            (None, Some(selected)) => format!(
-                "{}/{}{}",
-                selected + 1,
-                app.filtered().len(),
-                app.search_reads_label()
-            ),
-            (None, None) => format!("0/{}{}", app.filtered().len(), app.search_reads_label()),
-        },
-    };
-    let status_text = if app.list_search_mode() == ListSearchMode::Semantic {
-        app.semantic_status_text()
-            .map(|status| {
-                format!(
-                    "{} {} {}",
-                    app.list_search_mode().label(),
-                    count_text,
-                    status
-                )
-            })
-            .unwrap_or_else(|| format!("{} {}", app.list_search_mode().label(), count_text))
-    } else {
-        count_text
-    };
+    let status_text = app.list_count_text();
 
     let prompt_style = Style::default().fg(rgb(th().accent));
     let (mut prompt_spans, mut prefix_width) = if app.workspace_filter() {
@@ -2783,8 +2741,8 @@ mod tests {
     };
     use crate::tui::actions_menu::MenuAvailability;
     use crate::tui::app::{
-        ANOTHER_REBUILD_LABEL, ANOTHER_REFRESH_LABEL, CountHighlight, ListScope, OpenSessionStatus,
-        SemanticProgress, SemanticResultKind, SemanticResultMetadata, TuiSearchOptions,
+        ANOTHER_REBUILD_LABEL, ANOTHER_REFRESH_LABEL, CountHighlight, ListScope, SemanticProgress,
+        SemanticResultKind, SemanticResultMetadata, TuiSearchOptions,
     };
     use crate::tui::semantic_worker::{SemanticSearchMessage, SemanticSearchResponse};
     use crate::tui::viewer::ToolDisplayMode;
@@ -2794,30 +2752,6 @@ mod tests {
     use std::collections::HashMap;
     use std::path::{Path, PathBuf};
     use std::sync::{Arc, mpsc};
-
-    #[test]
-    fn loading_status_names_source_being_loaded_and_sessions_so_far() {
-        let codex = LoadProgress {
-            source: Source::Codex,
-            done: 120,
-            total: 3994,
-        };
-        let claude = LoadProgress {
-            source: Source::Claude,
-            done: 12,
-            total: 80,
-        };
-
-        assert_eq!(
-            loading_status(1240, Some(&codex)),
-            "Loading Codex 120/3994 transcripts · 1240 sessions loaded"
-        );
-        assert_eq!(
-            loading_status(0, Some(&claude)),
-            "Loading Claude 12/80 transcripts · 0 sessions loaded"
-        );
-        assert_eq!(loading_status(0, None), "Loading... 0");
-    }
 
     #[test]
     fn view_help_overlay_handles_tiny_terminal() {
@@ -5003,12 +4937,8 @@ mod tests {
             [open_path],
             AwaitedRefresh::AnotherRearview(OtherRearview::Refreshing),
         );
-        assert_eq!(
-            app.open_session_status(),
-            Some(OpenSessionStatus::AnotherRearview(
-                OtherRearview::Refreshing
-            ))
-        );
+        let bar = viewer_status_bar(&app);
+        assert!(bar.contains(ANOTHER_REFRESH_LABEL), "{bar:?}");
         app
     }
 
@@ -5048,7 +4978,7 @@ mod tests {
         app.begin_refresh().unwrap();
         start_search_two_seconds_ago(&mut app);
 
-        assert_bar_shows(&list_search_bar(&app), "searching 2s", REFRESHING_LABEL);
+        assert_bar_shows(&list_search_bar(&app), "searching 2s", "refreshing…");
     }
 
     #[test]
@@ -5056,7 +4986,7 @@ mod tests {
         let mut app = lexical_list_app();
         app.begin_refresh().unwrap();
 
-        assert_bar_shows(&list_search_bar(&app), REFRESHING_LABEL, "1/1");
+        assert_bar_shows(&list_search_bar(&app), "refreshing…", "1/1");
     }
 
     fn lexical_list_app() -> App {

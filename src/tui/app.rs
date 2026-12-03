@@ -916,7 +916,7 @@ impl App {
     /// the whole seconds elapsed. A search that resolves sooner shows
     /// nothing, so a fast keystroke does not flicker. A new keystroke
     /// restarts the seconds, so the drop to none shows the restart.
-    pub fn search_status_text(&self) -> Option<String> {
+    fn search_status_text(&self) -> Option<String> {
         spinner_status(
             SEARCHING_LABEL,
             self.clock().elapsed_since(self.search_started_at?),
@@ -1005,7 +1005,7 @@ impl App {
     /// ([`describe_search_reads`]). With semantic results on screen, the
     /// semantic search's counts of sessions without semantic turns replace
     /// the list's.
-    pub fn search_reads_label(&self) -> String {
+    fn search_reads_label(&self) -> String {
         if let Some(semantic) = self.semantic_search.without_turns
             && self.list_search_mode == ListSearchMode::Semantic
         {
@@ -1180,7 +1180,7 @@ impl App {
     /// `SPINNER_DELAY` (100 ms) after the open was requested, a spinner glyph
     /// precedes the label; from one second on, the whole seconds follow it
     /// (`⠋ Opening… 3s`). `None` while no session opens.
-    pub fn opening_status_text(&self) -> Option<String> {
+    fn opening_status_text(&self) -> Option<String> {
         let since = self.pending_open.as_ref()?.since;
         Some(
             spinner_status(OPENING_LABEL, self.clock().elapsed_since(since))
@@ -1192,7 +1192,7 @@ impl App {
     /// for one session, `Deleting 3 sessions…` for several, with the spinner
     /// and seconds of [`Self::opening_status_text`], counted from when a
     /// delete was last confirmed with none in progress. `None` while none is.
-    pub fn deleting_status_text(&self) -> Option<String> {
+    fn deleting_status_text(&self) -> Option<String> {
         let (count, since) = self.deleting.in_progress()?;
         let label = format!("{}…", deleting_activity(count));
         Some(spinner_status(&label, self.clock().elapsed_since(since)).unwrap_or(label))

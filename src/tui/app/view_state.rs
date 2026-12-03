@@ -1158,7 +1158,7 @@ impl App {
     /// while no refresh of it is pending. A refresh awaiting another
     /// rearview's refresh, or running while its job waits for another
     /// rearview, is that rearview's activity.
-    pub fn open_session_status(&self) -> Option<OpenSessionStatus> {
+    pub(super) fn open_session_status(&self) -> Option<OpenSessionStatus> {
         let AppMode::View(state) = &self.app_mode else {
             return None;
         };
