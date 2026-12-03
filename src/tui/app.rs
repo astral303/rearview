@@ -32,6 +32,7 @@ mod call_part_focus;
 mod dialog_state;
 mod exact_literal;
 mod input_controller;
+mod latest_request;
 mod list_lines;
 mod list_state;
 mod refresh_state;
@@ -45,6 +46,7 @@ mod types;
 mod view_state;
 mod viewer_render;
 mod viewer_search;
+mod worker_thread;
 pub use list_lines::{RowCounts, RowLine};
 pub(crate) use refresh_state::SessionRefresh;
 #[allow(unused_imports)]
@@ -130,6 +132,9 @@ pub struct App {
     search_tx: SearchCommands,
     /// Channel to receive results from the background search worker
     search_rx: mpsc::Receiver<SearchResponse>,
+    /// The search worker's thread, joined once `search_rx` disconnects: its
+    /// panic resumes on the drawing thread
+    search_thread: worker_thread::WorkerThread,
     /// The lines the search worker found after its results
     search_lines_rx: mpsc::Receiver<search_worker::FoundLine>,
     /// The search worker's count of sessions without texts held, whenever it
@@ -408,6 +413,7 @@ impl App {
             excluded_projects: parts.excluded_projects,
             search_tx: parts.search_worker.commands,
             search_rx: parts.search_worker.results,
+            search_thread: parts.search_worker.thread,
             search_lines_rx: parts.search_worker.lines,
             texts_held_rx: parts.search_worker.texts_held,
             texts_held: TextsHeld {
@@ -749,6 +755,23 @@ impl App {
         } else {
             self.prewarm_semantic_cache();
         }
+    }
+
+    /// Stops the running request of the list's search and its lines, the
+    /// selected result's count, the viewer's search and render, and the
+    /// semantic search, each at its next check. Call it when the TUI exits:
+    /// the requests then stop before the exit report and the wait for the
+    /// cache's free-space checks. The threads run until the app drops.
+    pub(crate) fn stop_background_work(&mut self) {
+        self.search_generation.stop_awaiting();
+        self.stop_selected_count();
+        if let Some(worker) = &self.viewer_search {
+            worker.stop();
+        }
+        if let Some(worker) = &self.viewer_render {
+            worker.stop();
+        }
+        self.semantic_search.cancel_active_request();
     }
 
     /// Consume the app and return its conversations

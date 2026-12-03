@@ -596,6 +596,124 @@ fn app_with_single_visible_conversation_and_semantic_worker() -> (
 }
 
 #[test]
+fn query_typed_during_prewarm_searches_on_the_worker_that_prewarmed() {
+    let (mut app, request_rx, response_tx) =
+        app_with_single_visible_conversation_and_semantic_worker();
+    app.search_generation.advance_to(7);
+    app.semantic_search.prewarm_generation = Some(7);
+    app.semantic_search.pending_generation = Some(7);
+    app.query = "needle".to_string();
+    response_tx
+        .send(
+            crate::tui::semantic_worker::SemanticSearchMessage::Complete(
+                crate::tui::semantic_worker::SemanticSearchResponse {
+                    generation: 7,
+                    filtered: vec![0],
+                    metadata: HashMap::new(),
+                    error: None,
+                    progress: SemanticProgress::Complete,
+                    prewarm: true,
+                    without_turns: Default::default(),
+                },
+            ),
+        )
+        .unwrap();
+
+    app.receive_search_results();
+
+    assert_eq!(
+        last_semantic_search(&drain_semantic_commands(&request_rx)).map(|search| search.1),
+        Some("needle"),
+        "the query's search goes to the worker that finished the prewarm"
+    );
+}
+
+/// The app's state once the semantic worker's thread ended, a spinner's
+/// delay later: whether the receive changed what shows, the semantic status,
+/// the search's status and whether search work is in flight.
+fn state_after_semantic_worker_ended(
+    app: &mut App,
+    worker: (
+        mpsc::Receiver<SemanticWorkerCommand>,
+        mpsc::Sender<crate::tui::semantic_worker::SemanticSearchMessage>,
+    ),
+) -> (bool, Option<String>, Option<String>, bool) {
+    drop(worker);
+    let applied = app.receive_search_results();
+    app.clock().sleep(SPINNER_DELAY);
+    (
+        applied,
+        app.semantic_status_text(),
+        app.search_status_text(),
+        app.has_search_work_in_flight(),
+    )
+}
+
+#[test]
+fn semantic_worker_ended_during_search_shows_sem_failed_with_nothing_in_flight() {
+    let (mut app, request_rx, response_tx) =
+        app_with_single_visible_conversation_and_semantic_worker();
+    app.query = "needle".to_string();
+    app.dispatch_search();
+    assert_eq!(app.semantic_status_text(), None, "the search runs");
+
+    let state = state_after_semantic_worker_ended(&mut app, (request_rx, response_tx));
+
+    assert_eq!(
+        state,
+        (true, Some("sem failed".to_string()), None, false),
+        "the search in flight ends as failed, without a spinner"
+    );
+}
+
+#[test]
+fn semantic_worker_ended_during_prewarm_shows_sem_failed_with_nothing_in_flight() {
+    let (mut app, request_rx, response_tx) =
+        app_with_single_visible_conversation_and_semantic_worker();
+    app.invalidate_search_generation();
+    app.prewarm_semantic_cache();
+    assert!(
+        app.semantic_search.prewarm_generation.is_some(),
+        "the prewarm runs"
+    );
+
+    let state = state_after_semantic_worker_ended(&mut app, (request_rx, response_tx));
+
+    assert_eq!(
+        state,
+        (true, Some("sem failed".to_string()), None, false),
+        "the prewarm in flight ends as failed, without a spinner"
+    );
+}
+
+#[test]
+fn query_after_semantic_worker_ended_searches_on_new_worker_and_isnt_failed() {
+    let (mut app, request_rx, response_tx) =
+        app_with_single_visible_conversation_and_semantic_worker();
+    app.query = "needle".to_string();
+    app.dispatch_search();
+    state_after_semantic_worker_ended(&mut app, (request_rx, response_tx));
+    assert!(
+        app.semantic_search.worker_tx.is_none() && app.semantic_search.worker_rx.is_none(),
+        "the ended worker is dropped, so the next query starts a new one"
+    );
+    // The new worker, in place of a thread that would load the model.
+    let (_request_tx, request_rx, _response_tx) = connect_semantic_search_channels(&mut app);
+
+    app.query = "needles".to_string();
+    app.dispatch_search();
+
+    assert_eq!(
+        (
+            last_semantic_search(&drain_semantic_commands(&request_rx)).map(|search| search.1),
+            app.semantic_status_text(),
+        ),
+        (Some("needles"), None),
+        "the query searches on the new worker and isn't shown as failed"
+    );
+}
+
+#[test]
 fn semantic_nonempty_query_dispatches_worker_request() {
     let (mut app, request_rx, _response_tx) =
         app_with_single_visible_conversation_and_semantic_worker();
@@ -1626,6 +1744,64 @@ fn backspacing_to_semantic_placeholder_doesnt_abandon_search() {
     assert_eq!(generation, app.search_generation());
     assert_eq!(app.semantic_search.pending_generation, Some(generation));
     assert!(app.search_started_at.is_some());
+}
+
+#[test]
+fn panic_on_search_worker_resumes_where_results_are_received() {
+    use crate::clock::Clock;
+    /// A clock whose wall time panics: the search worker reads it before
+    /// each search.
+    struct WallTimePanics(TestClock);
+    impl Clock for WallTimePanics {
+        fn wall(&self) -> chrono::DateTime<chrono::Utc> {
+            panic!("the search panicked")
+        }
+        fn zone(&self) -> crate::clock::Zone {
+            self.0.zone()
+        }
+        fn now(&self) -> crate::clock::Moment {
+            self.0.now()
+        }
+        fn sleep(&self, duration: std::time::Duration) {
+            self.0.sleep(duration);
+        }
+    }
+    let mut app = app(
+        vec![conversation(
+            Some("project"),
+            "-tmp-project",
+            "id",
+            "needle",
+        )],
+        vec![],
+    );
+    let worker = search_worker::spawn_search_worker(Arc::new(WallTimePanics(TestClock::default())));
+    app.search_tx = worker.commands;
+    app.search_rx = worker.results;
+    app.search_thread = worker.thread;
+    app.search_lines_rx = worker.lines;
+    app.texts_held_rx = worker.texts_held;
+    app.search_generation = worker.generation;
+    app.set_query_for_test("needle");
+    app.dispatch_search();
+
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    let received = loop {
+        let received = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            app.receive_search_results()
+        }));
+        if received.is_err() || std::time::Instant::now() >= deadline {
+            break received;
+        }
+        std::thread::yield_now();
+    };
+
+    let panic = received.expect_err("the search worker's panic resumes");
+    assert_eq!(
+        panic.downcast_ref::<&str>(),
+        Some(&"the search panicked"),
+        "the panic that resumes is the search's"
+    );
 }
 
 /// A lexical app whose search commands land on the returned receiver, with

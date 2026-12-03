@@ -5,6 +5,7 @@
 
 use super::ListSearchMode;
 use super::request_generation::{AwaitedRequest, RequestGeneration};
+use super::worker_thread::WorkerThread;
 use crate::clock::Clock;
 use crate::history::Conversation;
 use crate::search::lexical::stops::{StopQuery, Stopped};
@@ -507,40 +508,37 @@ pub(super) fn spawn_search_worker(clock: Arc<dyn Clock>) -> SearchWorker {
     let (generation, awaited_search) = RequestGeneration::start();
     let texts_reply = input_tx.clone();
 
-    std::thread::Builder::new()
-        .name("search-worker".into())
-        .spawn(move || {
-            let mut worker = SearchWorkerLoop::new(
-                SearchWorkerState::new(
-                    spawn_text_reader(CopiesToRead::read_in_batches, text_reader_pool),
-                    texts_reply,
-                    awaited_search,
-                ),
-                res_tx,
-                lines_tx,
-                texts_held_tx,
-            );
-            let mut stopped_for = None;
-            loop {
-                let Some(input) = stopped_for.take().or_else(|| input_rx.recv().ok()) else {
-                    return;
-                };
-                let mut pending = PendingWork::default();
-                worker.state.apply(input, &mut pending);
-                while let Ok(waiting) = input_rx.try_recv() {
-                    worker.state.apply(waiting, &mut pending);
-                }
-                if pending.stop {
-                    return;
-                }
-                let now = clock.wall().with_timezone(&Local);
-                match worker.run(pending, now, &|| input_rx.try_recv().ok()) {
-                    ControlFlow::Break(()) => return,
-                    ControlFlow::Continue(input) => stopped_for = input,
-                }
+    let thread = WorkerThread::spawn("search-worker", move || {
+        let mut worker = SearchWorkerLoop::new(
+            SearchWorkerState::new(
+                spawn_text_reader(CopiesToRead::read_in_batches, text_reader_pool),
+                texts_reply,
+                awaited_search,
+            ),
+            res_tx,
+            lines_tx,
+            texts_held_tx,
+        );
+        let mut stopped_for = None;
+        loop {
+            let Some(input) = stopped_for.take().or_else(|| input_rx.recv().ok()) else {
+                return;
+            };
+            let mut pending = PendingWork::default();
+            worker.state.apply(input, &mut pending);
+            while let Ok(waiting) = input_rx.try_recv() {
+                worker.state.apply(waiting, &mut pending);
             }
-        })
-        .expect("failed to spawn search worker thread");
+            if pending.stop {
+                return;
+            }
+            let now = clock.wall().with_timezone(&Local);
+            match worker.run(pending, now, &|| input_rx.try_recv().ok()) {
+                ControlFlow::Break(()) => return,
+                ControlFlow::Continue(input) => stopped_for = input,
+            }
+        }
+    });
 
     SearchWorker {
         commands: SearchCommands(input_tx),
@@ -548,6 +546,7 @@ pub(super) fn spawn_search_worker(clock: Arc<dyn Clock>) -> SearchWorker {
         lines: lines_rx,
         texts_held: texts_held_rx,
         generation,
+        thread,
     }
 }
 
@@ -561,6 +560,7 @@ pub(super) struct SearchWorker {
     pub(super) texts_held: mpsc::Receiver<TextsHeld>,
     /// The search generation, whose awaited search the worker reads.
     pub(super) generation: RequestGeneration,
+    pub(super) thread: WorkerThread,
 }
 
 /// Start the thread reading the search texts of each batch of copies sent

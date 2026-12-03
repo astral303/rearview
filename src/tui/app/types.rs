@@ -408,9 +408,6 @@ pub enum PendingViewSearch {
     Paused { due: crate::clock::Moment },
     /// The search runs on the viewer's search thread since `started`.
     Running {
-        /// The number marking the newest search: stops of any other search
-        /// aren't shown.
-        generation: u64,
         started: crate::clock::Moment,
         arrival: StopsArrival,
     },

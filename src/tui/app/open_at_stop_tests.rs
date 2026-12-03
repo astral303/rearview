@@ -1595,6 +1595,116 @@ fn selected_results_counts_show_spinner_after_spinner_delay_until_they_arrive() 
 }
 
 #[test]
+fn counts_of_result_no_longer_selected_dont_show_on_the_selected_result() {
+    let home = ClaudeHome::new();
+    home.write_records("release-notes", &release_notes_session());
+    home.write_records("reading", &reading_release_notes_session());
+    let (_cache, mut app, held) = list_holding_finds(&home, "assertNotIn Fix Version");
+    let read = " ▌ read    43→ self.assertNotIn(\"Fix Version\", notes)";
+    let first_results_counts = held.take_counts();
+    press(&mut app, KeyCode::Down);
+    app.update_selected_counts();
+
+    held.hand_on(first_results_counts);
+    app.update_selected_counts();
+    let after_earlier_counts = drawn_list_rows_at(&app, 120);
+    held.hand_on_counts();
+    app.update_selected_counts();
+    let after_own_counts = drawn_list_rows_at(&app, 120);
+
+    assert!(
+        after_earlier_counts.iter().any(|row| row == read),
+        "the counts of the result selected before don't show on the selected result: \
+         {after_earlier_counts:#?}"
+    );
+    assert!(
+        after_own_counts
+            .iter()
+            .any(|row| row.starts_with(read) && row.ends_with("  read 1")),
+        "the selected result's own counts show: {after_own_counts:#?}"
+    );
+}
+
+#[test]
+fn panic_on_counts_thread_resumes_where_counts_are_received() {
+    let home = ClaudeHome::new();
+    home.write_records("release-notes", &release_notes_session());
+    home.write_records("reading", &reading_release_notes_session());
+    let (_cache, mut app) = list_searching(&home, "assertNotIn Fix Version");
+    app.count_stops_with(super::stop_counts::StopCountsWorker::spawn_with(Box::new(
+        |_, _, _| panic!("the count panicked"),
+    )));
+    press(&mut app, KeyCode::Down);
+
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    let resumed = loop {
+        let updated = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            app.update_selected_counts();
+        }));
+        if let Err(panic) = updated {
+            break panic;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the count's panic resumes on the drawing thread"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    };
+
+    assert_eq!(
+        resumed.downcast_ref::<&str>(),
+        Some(&"the count panicked"),
+        "the panic that resumes is the count's"
+    );
+}
+
+#[test]
+fn tick_that_leaves_tui_stops_running_count_before_runtime_finishes() {
+    use crate::tui::runtime::{Runtime, Tick};
+    const ARRIVAL_LIMIT: std::time::Duration = std::time::Duration::from_secs(10);
+    let home = ClaudeHome::new();
+    home.write_records("release-notes", &release_notes_session());
+    home.write_records("reading", &reading_release_notes_session());
+    let (_cache, mut app) = list_searching(&home, "assertNotIn Fix Version");
+    let (started_to_test, started) = mpsc::channel();
+    let (stopped_to_test, stopped) = mpsc::channel();
+    app.count_stops_with(super::stop_counts::StopCountsWorker::spawn_with(Box::new(
+        move |_, _, keep_going| {
+            let _ = started_to_test.send(());
+            while keep_going() {
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
+            let _ = stopped_to_test.send(());
+            None
+        },
+    )));
+    press(&mut app, KeyCode::Down);
+    app.update_selected_counts();
+    started
+        .recv_timeout(ARRIVAL_LIMIT)
+        .expect("the count starts");
+    let environment = app.environment.clone();
+    let mut runtime = Runtime::single_file(app, environment);
+    let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(100, 30)).unwrap();
+    let mut ctrl_c = Some(vec![crossterm::event::Event::Key(
+        crossterm::event::KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL),
+    )]);
+
+    let tick = runtime
+        .tick(&mut terminal, &mut |_| {
+            Ok(ctrl_c.take().unwrap_or_default())
+        })
+        .unwrap();
+
+    assert!(matches!(tick, Tick::Exit(_)), "Ctrl+C leaves the TUI");
+    assert_eq!(
+        stopped.recv_timeout(ARRIVAL_LIMIT),
+        Ok(()),
+        "the running count stops before the runtime finishes"
+    );
+}
+
+#[test]
 fn row_waiting_for_its_line_shows_spinner_in_its_label_slot_after_spinner_delay() {
     let home = ClaudeHome::new();
     home.write(
