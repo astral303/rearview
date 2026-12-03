@@ -370,7 +370,8 @@ fn run_with(
     update: fn() -> Result<()>,
     reached: &ReachedBase,
 ) -> Result<()> {
-    config::migrate_pre_rename_config()?;
+    let process_environment = history::provider::RootEnvironment::of_process();
+    config::migrate_pre_rename_config(&process_environment)?;
     // Only the commands that read sessions through the session cache build
     // it, so the others run without a cache directory.
     let user_environment = || {
@@ -399,7 +400,7 @@ fn run_with(
     // as terminal_light queries the terminal for background color
     tui::theme::detect_theme();
 
-    let config = config::load_config()?;
+    let config = config::load_config(&process_environment)?;
 
     // Merge CLI arguments with config file settings. CLI takes precedence.
     let display_config = config.display.unwrap_or_default();
@@ -687,8 +688,7 @@ fn run_with(
     let use_local = args.local;
 
     if args.show_dir.is_some() || args.show_all_dirs {
-        let environment = history::provider::RootEnvironment::of_process();
-        let Some(directory) = environment.current_dir() else {
+        let Some(directory) = process_environment.current_dir() else {
             return Err(AppError::Io(std::io::Error::new(
                 std::io::ErrorKind::NotFound,
                 "Failed to get current directory",
@@ -697,11 +697,15 @@ fn run_with(
         match args.show_dir {
             Some(agent) => println!(
                 "{}",
-                sessions_dir_cli::agent_sessions_dir(agent.0.provider(), &environment, directory)?
-                    .display()
+                sessions_dir_cli::agent_sessions_dir(
+                    agent.0.provider(),
+                    &process_environment,
+                    directory
+                )?
+                .display()
             ),
             None => sessions_dir_cli::print_all_sessions_dirs(
-                &environment,
+                &process_environment,
                 directory,
                 &mut std::io::stdout(),
                 &mut std::io::stderr(),
