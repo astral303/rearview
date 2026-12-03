@@ -132,6 +132,9 @@ pub struct App {
     search_tx: SearchCommands,
     /// Channel to receive results from the background search worker
     search_rx: mpsc::Receiver<SearchResponse>,
+    /// The search worker's thread, joined once `search_rx` disconnects: its
+    /// panic resumes on the drawing thread
+    search_thread: worker_thread::WorkerThread,
     /// The lines the search worker found after its results
     search_lines_rx: mpsc::Receiver<search_worker::FoundLine>,
     /// The search worker's count of sessions without texts held, whenever it
@@ -410,6 +413,7 @@ impl App {
             excluded_projects: parts.excluded_projects,
             search_tx: parts.search_worker.commands,
             search_rx: parts.search_worker.results,
+            search_thread: parts.search_worker.thread,
             search_lines_rx: parts.search_worker.lines,
             texts_held_rx: parts.search_worker.texts_held,
             texts_held: TextsHeld {

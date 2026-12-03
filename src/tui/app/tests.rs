@@ -1628,6 +1628,64 @@ fn backspacing_to_semantic_placeholder_doesnt_abandon_search() {
     assert!(app.search_started_at.is_some());
 }
 
+#[test]
+fn panic_on_search_worker_resumes_where_results_are_received() {
+    use crate::clock::Clock;
+    /// A clock whose wall time panics: the search worker reads it before
+    /// each search.
+    struct WallTimePanics(TestClock);
+    impl Clock for WallTimePanics {
+        fn wall(&self) -> chrono::DateTime<chrono::Utc> {
+            panic!("the search panicked")
+        }
+        fn zone(&self) -> crate::clock::Zone {
+            self.0.zone()
+        }
+        fn now(&self) -> crate::clock::Moment {
+            self.0.now()
+        }
+        fn sleep(&self, duration: std::time::Duration) {
+            self.0.sleep(duration);
+        }
+    }
+    let mut app = app(
+        vec![conversation(
+            Some("project"),
+            "-tmp-project",
+            "id",
+            "needle",
+        )],
+        vec![],
+    );
+    let worker = search_worker::spawn_search_worker(Arc::new(WallTimePanics(TestClock::default())));
+    app.search_tx = worker.commands;
+    app.search_rx = worker.results;
+    app.search_thread = worker.thread;
+    app.search_lines_rx = worker.lines;
+    app.texts_held_rx = worker.texts_held;
+    app.search_generation = worker.generation;
+    app.set_query_for_test("needle");
+    app.dispatch_search();
+
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    let received = loop {
+        let received = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            app.receive_search_results()
+        }));
+        if received.is_err() || std::time::Instant::now() >= deadline {
+            break received;
+        }
+        std::thread::yield_now();
+    };
+
+    let panic = received.expect_err("the search worker's panic resumes");
+    assert_eq!(
+        panic.downcast_ref::<&str>(),
+        Some(&"the search panicked"),
+        "the panic that resumes is the search's"
+    );
+}
+
 /// A lexical app whose search commands land on the returned receiver, with
 /// `needle` already dispatched and its command drained.
 fn lexical_app_with_needle_dispatched() -> (App, search_worker::ObservedCommands) {

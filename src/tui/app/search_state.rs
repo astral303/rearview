@@ -370,6 +370,8 @@ impl App {
         }
     }
 
+    /// Shows the search workers' results that arrived. A panic on the list's
+    /// search worker resumes here.
     pub fn receive_search_results(&mut self) -> bool {
         let mut applied = false;
         while let Ok(held) = self.texts_held_rx.try_recv() {
@@ -377,7 +379,7 @@ impl App {
                 || self.texts_held.sessions_updating != held.sessions_updating;
             self.texts_held = held;
         }
-        while let Ok(response) = self.search_rx.try_recv() {
+        while let Some(response) = self.next_search_response() {
             if response.is_exact_literal {
                 if response.generation == self.search_generation.current()
                     && self.list_search_mode == ListSearchMode::Semantic
@@ -479,6 +481,17 @@ impl App {
             self.semantic_search.worker_rx = Some(rx);
         }
         applied
+    }
+
+    fn next_search_response(&mut self) -> Option<SearchResponse> {
+        match self.search_rx.try_recv() {
+            Ok(response) => Some(response),
+            Err(mpsc::TryRecvError::Empty) => None,
+            Err(mpsc::TryRecvError::Disconnected) => {
+                self.search_thread.join_resuming_panic();
+                None
+            }
+        }
     }
 
     /// Shows the rows of `response`, the answer to a quoted-only semantic
