@@ -2589,6 +2589,29 @@ mod tests {
         );
     }
 
+    /// A fork's thread starts at the time of its copy of the `Agent` call
+    /// that launched it, though the thread doesn't show that copy.
+    #[test]
+    fn forks_thread_starts_at_its_copy_of_its_agent_call() {
+        use subagent_launch::test_support::write_launch_session;
+        let project = tempfile::tempdir().unwrap();
+        let (_, subagents) = write_launch_session(project.path());
+        let fork = subagents
+            .iter()
+            .find(|path| agent_id_of(path) == Some("a1111111111111111"))
+            .unwrap();
+
+        let projection = CLAUDE_TRANSCRIPT
+            .read_whole(crate::history::FOR_FIXTURES, fork)
+            .unwrap()
+            .unwrap();
+
+        assert_eq!(
+            projection.header.timestamp, "2026-10-03T05:34:01.000Z",
+            "the fork starts at its copy of the call"
+        );
+    }
+
     #[test]
     fn sub_agents_opening_message_is_dropped_only_when_it_repeats_its_agent_calls_prompt() {
         use subagent_launch::test_support::{REPEATED_PROMPT, REWORDED_PROMPT};
