@@ -47,6 +47,48 @@ impl LineCursor {
     }
 }
 
+/// The end of a read of a JSONL transcript, and the next read's start with
+/// the reader's state there.
+pub(super) struct LineReadEnd<State> {
+    /// Past the last record read whole.
+    pub(super) cursor: LineCursor,
+    /// The next read's start; never after `cursor`.
+    pub(super) stable_cursor: LineCursor,
+    pub(super) stable_state: State,
+}
+
+impl<State: Serialize> LineReadEnd<State> {
+    /// The [`TranscriptRead`] the next read resumes from, for the transcript
+    /// with the identity `identity` that `file` contains.
+    pub(super) fn transcript_read(
+        &self,
+        identity: Vec<u8>,
+        file: &mut (impl Read + Seek),
+    ) -> io::Result<TranscriptRead> {
+        self.transcript_read_checked_after(identity, file, 0)
+    }
+
+    /// [`Self::transcript_read`] of a transcript whose bytes before
+    /// `rewrite_check_start` the agent rewrites in place: the rewrite check
+    /// leaves them out.
+    pub(super) fn transcript_read_checked_after(
+        &self,
+        identity: Vec<u8>,
+        file: &mut (impl Read + Seek),
+        rewrite_check_start: u64,
+    ) -> io::Result<TranscriptRead> {
+        Ok(TranscriptRead {
+            cursor: self.cursor.encode(),
+            stable_cursor: self.stable_cursor.encode(),
+            identity,
+            rewrite_check: rewrite_check_after(file, rewrite_check_start, self.cursor)?,
+            parser_state: serde_json::to_vec(&self.stable_state)
+                .expect("a reader's state serializes"),
+            stable_line: Some(self.stable_cursor.line),
+        })
+    }
+}
+
 /// The end of a read of lines.
 pub(crate) struct LinesRead {
     /// Past the last line that ends in a line ending.

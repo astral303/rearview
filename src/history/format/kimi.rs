@@ -21,7 +21,7 @@ mod message_origin;
 
 use self::message_origin::{Appended, ShellCall, appended_message};
 use super::dropped::DroppedRecords;
-use super::lines::{self, LineCursor, visit_line_spans_from};
+use super::lines::{self, LineCursor, LineReadEnd, visit_line_spans_from};
 use super::{
     EarlierTurns, RecordLine, SessionFormat, SessionHeader, SessionProjection, at_own_lines,
     data_url_media_type, leading_media_type, non_empty_text_field, rename_key, rfc3339_from_millis,
@@ -377,7 +377,7 @@ struct ParsedWire {
     dropped: DroppedRecords,
     /// The read's end and the next read's start; `None` while the metadata
     /// line doesn't have a line ending.
-    end: Option<WireReadEnd>,
+    end: Option<LineReadEnd<WireState>>,
 }
 
 /// The metadata record a wire opens with, which decides whether the file is
@@ -464,29 +464,6 @@ struct WireState {
     last_model: Option<String>,
 }
 
-/// The end of a read of a wire, and the cursor and state the next read
-/// restarts from.
-struct WireReadEnd {
-    cursor: LineCursor,
-    stable_cursor: LineCursor,
-    stable_state: WireState,
-}
-
-impl WireReadEnd {
-    /// The [`TranscriptRead`] the next read resumes from, for the wire with
-    /// the identity `identity` that `file` holds.
-    fn transcript_read(&self, identity: Vec<u8>, file: &mut File) -> Result<TranscriptRead> {
-        Ok(TranscriptRead {
-            cursor: self.cursor.encode(),
-            stable_cursor: self.stable_cursor.encode(),
-            identity,
-            rewrite_check: lines::rewrite_check(file, self.cursor)?,
-            parser_state: serde_json::to_vec(&self.stable_state).expect("a wire state serializes"),
-            stable_line: Some(self.stable_cursor.line),
-        })
-    }
-}
-
 /// A wire's records folded into entries, one record at a time.
 struct WireProjector {
     entries: Vec<(usize, LogEntry)>,
@@ -537,8 +514,8 @@ impl WireProjector {
     }
 
     /// The read's end, stopped at `cursor`.
-    fn end(&self, cursor: LineCursor) -> WireReadEnd {
-        WireReadEnd {
+    fn end(&self, cursor: LineCursor) -> LineReadEnd<WireState> {
+        LineReadEnd {
             cursor,
             stable_cursor: self.stable.0,
             stable_state: self.stable.1.clone(),

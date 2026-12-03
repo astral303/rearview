@@ -13,7 +13,7 @@ pub(crate) mod subagent_report;
 mod system_text;
 
 use super::dropped::{DroppedRecords, SkippedKinds};
-use super::lines::{self, LineCursor, LineSpan, visit_line_spans_from};
+use super::lines::{self, LineCursor, LineReadEnd, LineSpan, visit_line_spans_from};
 use super::splice::{SubagentThread, splice_threads};
 use super::{EarlierTurns, RecordLine, SessionFormat, SessionHeader, SessionProjection};
 use crate::cli::DebugLevel;
@@ -203,7 +203,9 @@ impl TranscriptReader for ClaudeTranscript {
             .metadata()?
             .len()
             .saturating_sub(stable_cursor.offset);
-        let transcript_read = pass.transcript_read(read.identity.clone(), reader.get_mut())?;
+        let transcript_read = pass
+            .end
+            .transcript_read(read.identity.clone(), reader.get_mut())?;
         let entries = if is_subagent_transcript(source) {
             subagent_window_entries(source, pass.entries)
         } else {
@@ -745,7 +747,7 @@ fn read_whole_transcript(
         .as_deref()
         .map(identity_of)
         .unwrap_or_default();
-    let read = pass.transcript_read(identity, reader.get_mut())?;
+    let read = pass.end.transcript_read(identity, reader.get_mut())?;
     Ok((
         TranscriptEntries {
             entries: pass.entries,
@@ -792,13 +794,7 @@ struct PassStart<'a> {
 struct TranscriptPass {
     entries: Vec<(RecordLine, LogEntry)>,
     malformed_lines: Vec<MalformedLine>,
-    /// Past the last line with a line ending.
-    cursor: LineCursor,
-    /// The next read's start: past the last line that opens a turn, moved
-    /// back to the first hook or hand-back call without its result yet, and
-    /// to a malformed line short of its context after it.
-    stable_cursor: LineCursor,
-    stable_state: ReadState,
+    end: LineReadEnd<ReadState>,
     /// The first line holding more than whitespace, read from the start,
     /// when it has a line ending.
     first_line: Option<String>,
@@ -806,21 +802,6 @@ struct TranscriptPass {
     /// start: a hook attachment naming a call the pass does not hold, or a
     /// call or result an earlier hook attachment names.
     changes_earlier_entry: bool,
-}
-
-impl TranscriptPass {
-    /// The [`TranscriptRead`] the next read resumes from, for the transcript
-    /// with the identity `identity` that `file` holds.
-    fn transcript_read(&self, identity: Vec<u8>, file: &mut File) -> Result<TranscriptRead> {
-        Ok(TranscriptRead {
-            cursor: self.cursor.encode(),
-            stable_cursor: self.stable_cursor.encode(),
-            identity,
-            rewrite_check: lines::rewrite_check(file, self.cursor)?,
-            parser_state: serde_json::to_vec(&self.stable_state).expect("a read state serializes"),
-            stable_line: Some(self.stable_cursor.line),
-        })
-    }
 }
 
 /// The lines of a pass as they are visited, before their entries are
@@ -995,12 +976,14 @@ fn read_pass(
     Ok(TranscriptPass {
         entries,
         malformed_lines: visited.malformed_lines,
-        cursor: read.cursor,
-        stable_cursor,
-        stable_state: ReadState {
-            skill_commands: skill_text.commands(),
-            lines_before,
-            unplaced_hooks,
+        end: LineReadEnd {
+            cursor: read.cursor,
+            stable_cursor,
+            stable_state: ReadState {
+                skill_commands: skill_text.commands(),
+                lines_before,
+                unplaced_hooks,
+            },
         },
         first_line: visited.first_line.flatten(),
         changes_earlier_entry,

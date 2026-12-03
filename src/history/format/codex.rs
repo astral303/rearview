@@ -16,7 +16,7 @@ mod script_output;
 mod tools;
 
 use super::dropped::DroppedRecords;
-use super::lines::{self, LineCursor, visit_lines_from, visit_parsed_lines};
+use super::lines::{self, LineCursor, LineReadEnd, visit_lines_from, visit_parsed_lines};
 use super::splice::SubagentThread;
 use super::{
     EarlierTurns, RecordLine, SessionFormat, SessionHeader, SessionProjection, append_exit_code,
@@ -973,45 +973,26 @@ impl RecordState {
     }
 }
 
-/// The end of a read of a thread's newest rollout, and the cursor and state
-/// the next read restarts from.
-struct NewestRead {
+/// The end of a read of the thread's newest rollout, which `opening` opens,
+/// stopped at `cursor` with `state`. A sub-agent read before its own records
+/// start restarts at its first record, because its first own record clears
+/// the entries read before it.
+fn newest_read_end(
     cursor: LineCursor,
-    stable_cursor: LineCursor,
-    stable_state: RecordState,
-}
-
-impl NewestRead {
-    /// The read that stopped at `cursor` with `state`. A sub-agent read
-    /// before its own records start restarts at its first record, because
-    /// its first own record clears the entries read before it.
-    fn stopped_at(cursor: LineCursor, state: RecordState, opening: &RolloutOpening) -> Self {
-        match state.own_history {
-            OwnHistory::Pending { .. } => Self {
-                cursor,
-                stable_cursor: opening.records_start,
-                stable_state: RecordState::at_start(&opening.header),
-            },
-            OwnHistory::Started => Self {
-                cursor,
-                stable_cursor: cursor,
-                stable_state: state,
-            },
-        }
-    }
-
-    /// The [`TranscriptRead`] the next read resumes from, with `file`
-    /// holding the rollout and `identity` the rollout's identity.
-    fn transcript_read(&self, identity: Vec<u8>, file: &mut File) -> Result<TranscriptRead> {
-        Ok(TranscriptRead {
-            cursor: self.cursor.encode(),
-            stable_cursor: self.stable_cursor.encode(),
-            identity,
-            rewrite_check: lines::rewrite_check(file, self.cursor)?,
-            parser_state: serde_json::to_vec(&self.stable_state)
-                .expect("a record state serializes"),
-            stable_line: Some(self.stable_cursor.line),
-        })
+    state: RecordState,
+    opening: &RolloutOpening,
+) -> LineReadEnd<RecordState> {
+    match state.own_history {
+        OwnHistory::Pending { .. } => LineReadEnd {
+            cursor,
+            stable_cursor: opening.records_start,
+            stable_state: RecordState::at_start(&opening.header),
+        },
+        OwnHistory::Started => LineReadEnd {
+            cursor,
+            stable_cursor: cursor,
+            stable_state: state,
+        },
     }
 }
 
@@ -1154,7 +1135,7 @@ impl ThreadProjection {
         reader: impl BufRead,
         from: LineCursor,
         parallel: ParallelThreshold,
-    ) -> Result<NewestRead> {
+    ) -> Result<LineReadEnd<RecordState>> {
         self.dropped
             .record_version(|| opening.header.cli_version.clone());
         let read = visit_lines_from(reader, from, parallel, parse_record, |line, _, parsed| {
@@ -1164,11 +1145,7 @@ impl ThreadProjection {
         if let Some((line, text)) = read.unterminated {
             self.add_record(&None, line, parse_record(&text));
         }
-        Ok(NewestRead::stopped_at(
-            read.cursor,
-            state_at_cursor,
-            opening,
-        ))
+        Ok(newest_read_end(read.cursor, state_at_cursor, opening))
     }
 
     /// Add the record at `line` of `transcript`, `None` for the newest

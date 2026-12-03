@@ -7,7 +7,7 @@
 mod tools;
 
 use super::dropped::{DroppedRecords, SkippedKinds};
-use super::lines::{self, LineCursor, visit_line_spans_from};
+use super::lines::{self, LineCursor, LineReadEnd, visit_line_spans_from};
 use super::{
     EarlierTurns, RecordLine, SessionFormat, SessionHeader, SessionProjection, append_exit_code,
     append_output_note, at_own_lines, rfc3339_from_millis, trim_blank_lines,
@@ -626,65 +626,48 @@ impl LogState {
     }
 }
 
-/// The end of a read of a Pi-family log, and the cursor and state the next
-/// read restarts from.
-struct LogReadEnd {
+/// The end of a read over `entries`, the log's entries from `from` on, read
+/// to `cursor`: the stable cursor stands past the shown branch's last entry
+/// with a line ending, else stays at `from`. `None` when the branch does not
+/// continue `state`'s leaf or is not in file order.
+fn log_read_end(
+    entries: &[RawEntry],
+    branch: &ShownBranch,
+    from: LineCursor,
     cursor: LineCursor,
-    stable_cursor: LineCursor,
-    state: LogState,
+    state: &LogState,
+) -> Option<LineReadEnd<LogState>> {
+    let continues = match &branch.end {
+        _ if entries.is_empty() => true,
+        BranchEnd::Root => state.leaf.is_none(),
+        BranchEnd::Outside(parent) => state.leaf.as_ref().is_none_or(|leaf| leaf == parent),
+        BranchEnd::Cycle => false,
+    };
+    if !continues || !branch.is_in_file_order() {
+        return None;
+    }
+    let (stable_cursor, leaf) = match branch.last_terminated(entries) {
+        Some(index) => (entries[index].end?, Some(entries[index].id.clone())),
+        None => (from, state.leaf.clone()),
+    };
+    Some(LineReadEnd {
+        cursor,
+        stable_cursor,
+        stable_state: LogState {
+            leaf,
+            ..state.clone()
+        },
+    })
 }
 
-impl LogReadEnd {
-    /// The read's end over `entries`, the log's entries from `from` on, read
-    /// to `cursor`: the stable cursor stands past the shown branch's last
-    /// entry with a line ending, else stays at `from`. `None` when the
-    /// branch does not continue `state`'s leaf or is not in file order.
-    fn of(
-        entries: &[RawEntry],
-        branch: &ShownBranch,
-        from: LineCursor,
-        cursor: LineCursor,
-        state: &LogState,
-    ) -> Option<Self> {
-        let continues = match &branch.end {
-            _ if entries.is_empty() => true,
-            BranchEnd::Root => state.leaf.is_none(),
-            BranchEnd::Outside(parent) => state.leaf.as_ref().is_none_or(|leaf| leaf == parent),
-            BranchEnd::Cycle => false,
-        };
-        if !continues || !branch.is_in_file_order() {
-            return None;
-        }
-        let (stable_cursor, leaf) = match branch.last_terminated(entries) {
-            Some(index) => (entries[index].end?, Some(entries[index].id.clone())),
-            None => (from, state.leaf.clone()),
-        };
-        Some(Self {
-            cursor,
-            stable_cursor,
-            state: LogState {
-                leaf,
-                ..state.clone()
-            },
-        })
-    }
-
-    /// The [`TranscriptRead`] the next read resumes from, for the log with
-    /// the identity `identity` that `file` holds.
-    fn transcript_read(
-        &self,
-        identity: Vec<u8>,
-        file: &mut (impl std::io::Read + Seek),
-    ) -> Result<TranscriptRead> {
-        Ok(TranscriptRead {
-            cursor: self.cursor.encode(),
-            stable_cursor: self.stable_cursor.encode(),
-            identity,
-            rewrite_check: lines::rewrite_check_after(file, self.state.slot_end, self.cursor)?,
-            parser_state: serde_json::to_vec(&self.state).expect("a log state serializes"),
-            stable_line: Some(self.stable_cursor.line),
-        })
-    }
+/// The [`TranscriptRead`] the next read resumes from, with the rewrite check
+/// starting after the title slot.
+fn log_transcript_read(
+    end: &LineReadEnd<LogState>,
+    identity: Vec<u8>,
+    file: &mut (impl std::io::Read + Seek),
+) -> Result<TranscriptRead> {
+    Ok(end.transcript_read_checked_after(identity, file, end.stable_state.slot_end)?)
 }
 
 /// One reader of the Pi-family log, bound to the source it speaks for.
@@ -758,8 +741,8 @@ fn parse_reader(
                 slot_end: header.slot_end,
                 leaf: None,
             };
-            match LogReadEnd::of(&raw.entries, &branch, *records_start, cursor, &state) {
-                Some(end) => end.transcript_read(identity.clone(), &mut reader)?,
+            match log_read_end(&raw.entries, &branch, *records_start, cursor, &state) {
+                Some(end) => log_transcript_read(&end, identity.clone(), &mut reader)?,
                 None => TranscriptRead::full_read(),
             }
         }
@@ -845,7 +828,7 @@ impl TranscriptReader for PiLogFormat {
         );
         let cursor = visit_log_lines(&mut reader, stable_cursor, |line| raw.push_line(line))?;
         let branch = ShownBranch::of(&raw.entries);
-        let Some(end) = LogReadEnd::of(&raw.entries, &branch, stable_cursor, cursor, &state) else {
+        let Some(end) = log_read_end(&raw.entries, &branch, stable_cursor, cursor, &state) else {
             return Ok(Resumption::ChangesEarlierEntry);
         };
         let entries = raw.take_shown(&branch);
@@ -865,7 +848,7 @@ impl TranscriptReader for PiLogFormat {
                     detail: None,
                 })
                 .collect(),
-            read: end.transcript_read(read.identity.clone(), reader.get_mut())?,
+            read: log_transcript_read(&end, read.identity.clone(), reader.get_mut())?,
             bytes_read,
         }))
     }

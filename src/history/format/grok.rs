@@ -17,7 +17,7 @@
 //! `summary.json`.
 
 use super::dropped::DroppedRecords;
-use super::lines::{self, LineCursor, visit_line_spans_from};
+use super::lines::{self, LineCursor, LineReadEnd, visit_line_spans_from};
 use super::{
     EarlierTurns, RecordLine, SessionFormat, SessionHeader, SessionProjection, append_exit_code,
     at_own_lines,
@@ -432,29 +432,6 @@ struct StreamRead {
     names_a_model: bool,
 }
 
-/// The end of a read of the update stream, and the state it leaves for the
-/// next read.
-struct StreamReadEnd {
-    cursor: LineCursor,
-    stable_cursor: LineCursor,
-    read: StreamRead,
-}
-
-impl StreamReadEnd {
-    /// The [`TranscriptRead`] the next read resumes from, for the transcript
-    /// with the identity `identity` that `file` holds.
-    fn transcript_read(&self, identity: Vec<u8>, file: &mut File) -> Result<TranscriptRead> {
-        Ok(TranscriptRead {
-            cursor: self.cursor.encode(),
-            stable_cursor: self.stable_cursor.encode(),
-            identity,
-            rewrite_check: lines::rewrite_check(file, self.cursor)?,
-            parser_state: serde_json::to_vec(&self.read).expect("a stream read serializes"),
-            stable_line: Some(self.stable_cursor.line),
-        })
-    }
-}
-
 /// A record boundary a read can restart from: the state there, but for the
 /// earlier calls, and how many calls the read had opened.
 struct StablePlace {
@@ -606,7 +583,7 @@ impl Projector {
     }
 
     /// The read's end, stopped at `cursor`.
-    fn end(&self, cursor: LineCursor) -> StreamReadEnd {
+    fn end(&self, cursor: LineCursor) -> LineReadEnd<StreamRead> {
         let mut at_stable = self.stable.state.clone();
         at_stable.earlier_calls = self
             .state
@@ -615,10 +592,10 @@ impl Projector {
             .chain(&self.opened[..self.stable.opened])
             .cloned()
             .collect();
-        StreamReadEnd {
+        LineReadEnd {
             cursor,
             stable_cursor: self.stable.cursor,
-            read: StreamRead {
+            stable_state: StreamRead {
                 at_stable,
                 names_a_model: self.state.named_a_model,
             },
