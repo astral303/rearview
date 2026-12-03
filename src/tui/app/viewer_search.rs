@@ -2,10 +2,10 @@
 //! search texts and matching them can take a noticeable time, and the
 //! drawing thread keeps reading keys while it runs.
 
-use super::request_generation::{AwaitedRequest, RequestGeneration};
+use super::latest_request::LatestRequestWorker;
 use crate::search::lexical::stops::{SessionStops, StopQuery};
 use crate::tui::viewer::{ParsedConversation, StopTexts};
-use std::sync::{Arc, mpsc};
+use std::sync::Arc;
 use std::time::Duration;
 
 /// A match of the texts for the query that ends with `None` once
@@ -82,135 +82,49 @@ impl SearchedTexts {
 struct Request {
     texts: SearchedTexts,
     query: String,
-    generation: u64,
 }
 
-/// The stops a search found in `texts`, and the generation it ran as.
+/// The stops a search found in `texts`.
 pub(super) struct Found {
-    pub(super) generation: u64,
     pub(super) texts: Arc<StopTexts>,
     pub(super) stops: SessionStops,
 }
 
-/// The app's end of the `viewer-search` thread. Dropping it stops the
-/// running search at its next check; the thread ends once that search
-/// returns.
-pub(super) struct ViewerSearchWorker {
-    requests: mpsc::Sender<Request>,
-    found: mpsc::Receiver<Found>,
-    generation: RequestGeneration,
-    /// `None` once joined after a panic.
-    thread: Option<std::thread::JoinHandle<()>>,
-}
+/// The app's end of the `viewer-search` thread.
+pub(super) struct ViewerSearchWorker(LatestRequestWorker<Request, Found>);
 
 impl ViewerSearchWorker {
     pub(super) fn spawn() -> Self {
         Self::spawn_with(Box::new(find_stops))
     }
 
-    /// The worker, searching with `search`. It runs one search at a time:
-    /// the newest request waiting, while the app still awaits its
-    /// generation. A search superseded while it runs stops at its next
-    /// check of `keep_going`.
+    /// The worker, searching with `search`. A search superseded while it
+    /// runs stops at its next check of `keep_going`.
     pub(super) fn spawn_with(search: SearchStops) -> Self {
-        let (requests, waiting) = mpsc::channel::<Request>();
-        let (found_tx, found) = mpsc::channel();
-        let (generation, awaited) = RequestGeneration::start();
-        let thread = std::thread::Builder::new()
-            .name("viewer-search".into())
-            .spawn(move || serve(&waiting, &found_tx, &awaited, &search))
-            .expect("failed to spawn viewer search thread");
-        Self {
-            requests,
-            found,
-            generation,
-            thread: Some(thread),
-        }
+        Self(LatestRequestWorker::spawn(
+            "viewer-search",
+            move |request: Request, keep_going| {
+                let texts = request.texts.built();
+                let stops = search(&texts, &request.query, keep_going)?;
+                Some(Found { texts, stops })
+            },
+        ))
     }
 
-    /// Search `texts` for `query`, superseding the running search. Returns
-    /// the new search's generation.
-    pub(super) fn search(&mut self, texts: SearchedTexts, query: String) -> u64 {
-        let generation = self.generation.advance();
-        // The send fails only once the thread has panicked; the next
-        // `newest_found` resumes that panic.
-        let _ = self.requests.send(Request {
-            texts,
-            query,
-            generation,
-        });
-        generation
+    /// Search `texts` for `query`, superseding the running search.
+    pub(super) fn search(&mut self, texts: SearchedTexts, query: String) {
+        self.0.request(Request { texts, query });
     }
 
-    /// Stop the running search at its next check. A search past its last
-    /// check still sends its stops, under a generation the app no longer
-    /// awaits.
+    /// Stop the running search at its next check; its stops aren't received.
     pub(super) fn stop(&self) {
-        self.generation.stop_awaiting();
+        self.0.stop();
     }
 
-    /// The newest search found, waiting up to `wait` for one. A panic on the
-    /// search's thread resumes here.
+    /// The stops of the newest search, waiting up to `wait` for them; `None`
+    /// when the stops that arrived are of an earlier or a stopped search. A
+    /// panic on the search's thread resumes here.
     pub(super) fn newest_found(&mut self, wait: Duration) -> Option<Found> {
-        let first = if wait.is_zero() {
-            match self.found.try_recv() {
-                Ok(found) => found,
-                Err(mpsc::TryRecvError::Empty) => return None,
-                Err(mpsc::TryRecvError::Disconnected) => self.resume_thread_panic(),
-            }
-        } else {
-            match self.found.recv_timeout(wait) {
-                Ok(found) => found,
-                Err(mpsc::RecvTimeoutError::Timeout) => return None,
-                Err(mpsc::RecvTimeoutError::Disconnected) => self.resume_thread_panic(),
-            }
-        };
-        Some(self.found.try_iter().last().unwrap_or(first))
-    }
-
-    /// The search's thread ended: it ends early only by a panic, which
-    /// resumes on this thread.
-    fn resume_thread_panic(&mut self) -> ! {
-        let thread = self
-            .thread
-            .take()
-            .expect("the viewer's search thread is joined once");
-        match thread.join() {
-            Err(panic) => std::panic::resume_unwind(panic),
-            Ok(()) => panic!("the viewer's search thread ended while the app awaited it"),
-        }
-    }
-}
-
-impl Drop for ViewerSearchWorker {
-    fn drop(&mut self) {
-        self.stop();
-    }
-}
-
-fn serve(
-    waiting: &mpsc::Receiver<Request>,
-    found: &mpsc::Sender<Found>,
-    awaited: &AwaitedRequest,
-    search: &SearchStops,
-) {
-    while let Ok(oldest) = waiting.recv() {
-        let request = waiting.try_iter().last().unwrap_or(oldest);
-        let keep_going = || awaited.is_awaited(request.generation);
-        if !keep_going() {
-            continue;
-        }
-        let texts = request.texts.built();
-        let Some(stops) = search(&texts, &request.query, &keep_going) else {
-            continue;
-        };
-        let sent = found.send(Found {
-            generation: request.generation,
-            texts,
-            stops,
-        });
-        if sent.is_err() {
-            return;
-        }
+        self.0.newest_response(wait)
     }
 }

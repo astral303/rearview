@@ -1579,12 +1579,8 @@ impl App {
         let worker = self
             .viewer_search
             .get_or_insert_with(super::viewer_search::ViewerSearchWorker::spawn);
-        let generation = worker.search(texts, state.search_query.clone());
-        state.pending_search = Some(PendingViewSearch::Running {
-            generation,
-            started,
-            arrival,
-        });
+        worker.search(texts, state.search_query.clone());
+        state.pending_search = Some(PendingViewSearch::Running { started, arrival });
     }
 
     /// True while the viewer's search is paused or running.
@@ -1607,17 +1603,9 @@ impl App {
         let AppMode::View(state) = &mut self.app_mode else {
             return;
         };
-        let Some(PendingViewSearch::Running {
-            generation,
-            arrival,
-            ..
-        }) = &state.pending_search
-        else {
+        let Some(PendingViewSearch::Running { arrival, .. }) = &state.pending_search else {
             return;
         };
-        if found.generation != *generation {
-            return;
-        }
         let arrival = arrival.clone();
         state.pending_search = None;
         let mut stops = ViewStops::of(&found.texts, &found.stops);

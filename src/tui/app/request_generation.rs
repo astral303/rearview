@@ -41,6 +41,12 @@ impl RequestGeneration {
         self.awaited.store(NONE_AWAITED, Ordering::Release);
     }
 
+    /// True while `generation` is the current one and its response is
+    /// awaited.
+    pub(super) fn is_awaited(&self, generation: u64) -> bool {
+        is_awaited(&self.awaited, generation)
+    }
+
     /// Advances to `generation`, a later one, as that many requests would.
     #[cfg(test)]
     pub(super) fn advance_to(&mut self, generation: u64) {
@@ -60,8 +66,12 @@ pub(super) struct AwaitedRequest(Arc<AtomicU64>);
 
 impl AwaitedRequest {
     pub(super) fn is_awaited(&self, generation: u64) -> bool {
-        generation != NONE_AWAITED && self.0.load(Ordering::Acquire) == generation
+        is_awaited(&self.0, generation)
     }
+}
+
+fn is_awaited(awaited: &AtomicU64, generation: u64) -> bool {
+    generation != NONE_AWAITED && awaited.load(Ordering::Acquire) == generation
 }
 
 #[cfg(test)]

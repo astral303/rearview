@@ -32,6 +32,7 @@ mod call_part_focus;
 mod dialog_state;
 mod exact_literal;
 mod input_controller;
+mod latest_request;
 mod list_lines;
 mod list_state;
 mod refresh_state;
@@ -45,6 +46,7 @@ mod types;
 mod view_state;
 mod viewer_render;
 mod viewer_search;
+mod worker_thread;
 pub use list_lines::{RowCounts, RowLine};
 pub(crate) use refresh_state::SessionRefresh;
 #[allow(unused_imports)]
