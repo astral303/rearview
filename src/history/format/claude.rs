@@ -13,7 +13,9 @@ pub(crate) mod subagent_report;
 mod system_text;
 
 use super::dropped::{DroppedRecords, SkippedKinds};
-use super::lines::{self, LineCursor, LineReadEnd, LineSpan, visit_line_spans_from};
+use super::lines::{
+    self, LineCursor, LinePass, LineReadEnd, LineSpan, ResumableLines, visit_line_spans_from,
+};
 use super::splice::{SubagentThread, splice_threads};
 use super::{EarlierTurns, RecordLine, SessionFormat, SessionHeader, SessionProjection};
 use crate::cli::DebugLevel;
@@ -29,8 +31,8 @@ use crate::history::parser::{
 #[cfg(test)]
 use crate::history::parser::{ParsedRow, SubagentMark};
 use crate::history::provider::{
-    LinkUpdate, LinkWindow, LinkedThread, ResumedWindow, Resumption, SessionStub, ThreadLinker,
-    TranscriptRead, TranscriptReader,
+    LinkUpdate, LinkWindow, LinkedThread, Resumption, SessionStub, ThreadLinker, TranscriptRead,
+    TranscriptReader,
 };
 use crate::history::skill_text::RepeatedSkillText;
 use crate::history::{
@@ -44,7 +46,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::fs::File;
-use std::io::{self, BufRead, BufReader, Seek, SeekFrom};
+use std::io::{self, BufRead, BufReader};
 use std::path::{Path, PathBuf};
 use subagent_launch::LaunchLedger;
 
@@ -175,49 +177,7 @@ impl TranscriptReader for ClaudeTranscript {
         source: &Path,
         read: &TranscriptRead,
     ) -> Result<Resumption> {
-        permit.admit(source);
-        let (Some(stable_cursor), Ok(state)) = (
-            LineCursor::decode(&read.stable_cursor),
-            serde_json::from_slice::<ReadState>(&read.parser_state),
-        ) else {
-            return Ok(Resumption::FullRead);
-        };
-        let mut reader = BufReader::new(File::open(source)?);
-        reader.seek(SeekFrom::Start(stable_cursor.offset))?;
-        let pass = read_pass(
-            &mut reader,
-            PassStart {
-                from: Some(stable_cursor),
-                state,
-                source: Some(source),
-            },
-            &SubagentSidecars::of_transcript(source),
-            ParallelThreshold::DEFAULT,
-            &mut DroppedRecords::default(),
-        )?;
-        if pass.changes_earlier_entry {
-            return Ok(Resumption::ChangesEarlierEntry);
-        }
-        let bytes_read = reader
-            .get_ref()
-            .metadata()?
-            .len()
-            .saturating_sub(stable_cursor.offset);
-        let transcript_read = pass
-            .end
-            .transcript_read(read.identity.clone(), reader.get_mut())?;
-        let entries = if is_subagent_transcript(source) {
-            subagent_window_entries(source, pass.entries)
-        } else {
-            pass.entries
-        };
-        Ok(Resumption::Window(ResumedWindow {
-            start_line: stable_cursor.line,
-            entries,
-            malformed_lines: pass.malformed_lines,
-            read: transcript_read,
-            bytes_read,
-        }))
+        lines::read_lines_from(self, permit, source, read)
     }
 
     fn read_whole(
@@ -235,6 +195,43 @@ impl TranscriptReader for ClaudeTranscript {
         _read: &TranscriptRead,
     ) -> Result<Vec<(RecordLine, LogEntry)>> {
         Ok(Vec::new())
+    }
+}
+
+impl ResumableLines for ClaudeTranscript {
+    type State = ReadState;
+
+    fn read_on(
+        &self,
+        source: &Path,
+        reader: &mut BufReader<File>,
+        from: LineCursor,
+        state: ReadState,
+    ) -> Result<LinePass<ReadState>> {
+        let pass = read_pass(
+            reader,
+            PassStart {
+                from: Some(from),
+                state,
+                source: Some(source),
+            },
+            &SubagentSidecars::of_transcript(source),
+            ParallelThreshold::DEFAULT,
+            &mut DroppedRecords::default(),
+        )?;
+        if pass.changes_earlier_entry {
+            return Ok(LinePass::ChangesEarlierEntry);
+        }
+        let entries = if is_subagent_transcript(source) {
+            subagent_window_entries(source, pass.entries)
+        } else {
+            pass.entries
+        };
+        Ok(LinePass::Read {
+            entries,
+            malformed_lines: pass.malformed_lines,
+            end: pass.end,
+        })
     }
 }
 
@@ -769,7 +766,7 @@ const CONTEXT_LINES: usize = 2;
 /// The state a read of a Claude transcript carries from its stable cursor to
 /// the next read.
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
-struct ReadState {
+pub(super) struct ReadState {
     /// Each thread's latest slash command, as [`RepeatedSkillText`] keeps it.
     skill_commands: Vec<(Option<String>, Option<String>)>,
     /// The last [`CONTEXT_LINES`] lines before the stable cursor holding more
