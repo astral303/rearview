@@ -1107,8 +1107,11 @@ fn unreadable_cache_database_requests_session_refresh_that_reports_error() {
     let session = home.write("a", 5, &["a"]);
     let environment = home.environment_with_cache(cache.path(), ProcessIdentity::default(), clock);
     let rows = home.rows(&environment);
-    let mut app = app_reading(rows, environment);
+    // Replace the cache before the app exists: the app's search text reader
+    // opens it on a thread of its own, and SQLite on Windows opens `-wal`
+    // and `-shm` without delete sharing.
     replace_database_with_text(cache.path());
+    let mut app = app_reading(rows, environment);
 
     app.enter_view_mode(80);
 

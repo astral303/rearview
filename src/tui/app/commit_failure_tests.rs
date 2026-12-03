@@ -11,6 +11,7 @@
 
 use super::claude_home::{ClaudeHome, TemplateCache, admitted_cache, another_rearview};
 use super::refresh_tests::serve_session_refresh;
+use super::search_texts_tests::receive_until;
 use super::*;
 use crate::cache_file::test_support::TemporaryCacheDirectory;
 use crate::clock::{Clock, SystemClock, TestClock};
@@ -432,7 +433,8 @@ fn launch_messages(environment: &Environment, options: RefreshOptions) -> Vec<Lo
 }
 
 /// An app through `environment` listing under `window`, fed a launch's
-/// `messages` as the runtime feeds them.
+/// `messages` as the runtime feeds them, each row reading `environment`'s
+/// session cache.
 fn app_fed(environment: &Environment, window: TimeFilter, messages: &[LoaderMessage]) -> App {
     let mut app = App::new_loading_with_options(
         ToolDisplayMode::Hidden,
@@ -446,7 +448,9 @@ fn app_fed(environment: &Environment, window: TimeFilter, messages: &[LoaderMess
     for message in messages {
         match message {
             LoaderMessage::Fatal(error) => panic!("the launch doesn't fail: {error}"),
-            LoaderMessage::Batch(rows) => app.append_conversations(rows.clone()),
+            LoaderMessage::Batch(rows) => {
+                app.append_conversations(rows_reading_cache_of(environment, rows))
+            }
             LoaderMessage::CacheWritesStopped(stale) => {
                 app.refresh_what_the_launch_could_not_cache(stale.clone())
             }
@@ -455,6 +459,22 @@ fn app_fed(environment: &Environment, window: TimeFilter, messages: &[LoaderMess
         }
     }
     app
+}
+
+/// `rows`, each reading its session from `environment`'s session cache. The
+/// rows of a setup's launch read the setup's cache; on Windows, a read that
+/// overlaps another case's file copy of that cache can fail the copy of
+/// `-shm`.
+fn rows_reading_cache_of(environment: &Environment, rows: &[Conversation]) -> Vec<Conversation> {
+    rows.iter()
+        .cloned()
+        .map(|mut row| {
+            row.cached_session = row
+                .cached_session
+                .map(|copy| copy.in_copied_cache(environment.cache_base().clone()));
+            row
+        })
+        .collect()
 }
 
 /// The `index`th session ID of `source`'s sessions, in its agent's shape.
@@ -629,8 +649,13 @@ impl Operation {
     /// commits.
     fn run(self, setup: &Setup, case: &Case, failing: Option<usize>) -> (App, DataCommits) {
         let counted = || DataCommits::counted(case.cache.path(), failing, &case.watch);
-        let launched_before_the_change =
-            || app_fed(&case.environment, TimeFilter::default(), &setup.launch);
+        // Read the app's search texts before the operation starts: their
+        // reader opens the case's cache, which the operation writes.
+        let launched_before_the_change = || {
+            let mut app = app_fed(&case.environment, TimeFilter::default(), &setup.launch);
+            receive_until(&mut app, |app| !app.is_reading_search_texts());
+            app
+        };
         match self {
             Self::ColdLaunch | Self::WarmLaunch => {
                 let commits = counted();
@@ -756,6 +781,40 @@ fn check_failed_operation(setup: &Setup, operation: Operation, failing: usize, k
             row.path.display()
         );
     }
+}
+
+/// The count of connections opened to the session cache in `cache` while
+/// the returned hooks live.
+fn counted_connections_to(cache: &Path) -> (Arc<AtomicUsize>, test_hooks::Installed) {
+    let connections = Arc::new(AtomicUsize::new(0));
+    let hooks = {
+        let connections = Arc::clone(&connections);
+        test_hooks::on_every_connection(cache, move |_| {
+            connections.fetch_add(1, Ordering::SeqCst);
+        })
+    };
+    (connections, hooks)
+}
+
+#[test]
+fn case_app_reads_rows_of_setups_launch_from_its_copy_of_setup_cache() {
+    let setup = Setup::launched_then_changed();
+    let (connections_to_setup_cache, _setup_hooks) = counted_connections_to(setup.cache.path());
+    let case = Case::of(&setup);
+    let (connections_to_case_cache, _case_hooks) = counted_connections_to(case.cache.path());
+
+    let mut app = app_fed(&case.environment, TimeFilter::default(), &setup.launch);
+    receive_until(&mut app, |app| !app.is_reading_search_texts());
+
+    assert_eq!(
+        connections_to_setup_cache.load(Ordering::SeqCst),
+        0,
+        "reading the search texts of the rows of the setup's launch doesn't open the setup's cache"
+    );
+    assert!(
+        connections_to_case_cache.load(Ordering::SeqCst) > 0,
+        "the search texts are read from the case's copy of the cache"
+    );
 }
 
 #[test]
