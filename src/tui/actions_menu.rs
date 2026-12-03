@@ -1,6 +1,7 @@
 //! The `Ctrl+X` actions menu: the actions on the selected or open session,
 //! and the menu's screen area, shared by drawing and click handling.
 
+use crate::tui::app::ActionAvailability;
 use ratatui::layout::Rect;
 
 /// An action the menu offers, in the order it lists them.
@@ -59,20 +60,6 @@ impl SessionAction {
 /// The label the menu shows in place of an action whose availability is
 /// still being read.
 pub const LOADING_LABEL: &str = "<loading…>";
-
-/// An action's state in the open menu. The menu draws an action that is not
-/// available in the disabled grey.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum ActionAvailability {
-    Available,
-    Unavailable,
-    /// Available once this rearview's work on the list ends; the menu shows
-    /// the reason beside the action.
-    Waiting(&'static str),
-    /// The provider's declaration is still being read; the menu shows
-    /// [`LOADING_LABEL`].
-    Loading,
-}
 
 /// The availability of each action in the open menu, read when it opened.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

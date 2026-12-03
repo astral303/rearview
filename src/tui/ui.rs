@@ -12,10 +12,11 @@ use crate::search::preview::{
 };
 use crate::search::query::{EXACT_HINT, QueryKind};
 use crate::search::{LexicalEvidence, ListLine, SearchOrigin};
-use crate::tui::actions_menu::{self, ActionAvailability, SessionAction};
+use crate::tui::actions_menu::{self, SessionAction};
 use crate::tui::app::{
-    App, AppMode, BarStatus, DialogMode, HeaderRow, LOADING_SESSION_LABEL, ListSearchMode,
-    RowCounts, RowLine, SemanticResultMetadata, ViewSearchMode, ViewState, list_lines_per_item,
+    ActionAvailability, App, AppMode, BarStatus, DialogMode, HeaderRow, LOADING_SESSION_LABEL, ListSearchMode,
+    RowCounts, RowLine, SemanticResultMetadata, UserAction, ViewSearchMode, ViewState,
+    list_lines_per_item,
 };
 use crate::tui::theme::{self, Theme};
 use crate::tui::viewer::{
@@ -1658,12 +1659,12 @@ fn render_actions_menu(frame: &mut Frame, app: &App, selected: Option<SessionAct
     let mut lines: Vec<Line> = SessionAction::ALL
         .into_iter()
         .map(|action| {
-            let availability = app.action_availability(action);
+            let availability = app.availability(UserAction::OnSession(action));
             let hint = match availability {
                 ActionAvailability::Available if action == SessionAction::Rename => {
                     rename_key.as_str()
                 }
-                ActionAvailability::Waiting(reason) => reason,
+                ActionAvailability::Waiting(wait) => wait.menu_reason(),
                 ActionAvailability::Available
                 | ActionAvailability::Unavailable
                 | ActionAvailability::Loading => "",

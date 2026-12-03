@@ -1,3 +1,4 @@
+use super::availability::Wait;
 use super::claude_home::{ClaudeHome, app_reading};
 use super::refresh_tests::{
     listed_names, selected_name, serve_list_change, serve_session_refresh, status_text,
@@ -7,7 +8,7 @@ use super::test_waits::{finish_view_render, finish_view_search};
 use super::*;
 use crate::config::KeyBinding;
 use crate::history::environment::test_support::{cache_rows, test_environment};
-use crate::tui::actions_menu::{ActionAvailability, SessionAction};
+use crate::tui::actions_menu::SessionAction;
 use chrono::TimeZone;
 use std::cell::RefCell;
 
@@ -916,8 +917,8 @@ fn ctrl_x_while_list_loads_opens_actions_menu_with_resume_available() {
         "Resume runs from the menu"
     );
     assert_eq!(
-        app.action_availability(SessionAction::Rename),
-        ActionAvailability::Waiting("list loading"),
+        app.availability(UserAction::OnSession(SessionAction::Rename)),
+        ActionAvailability::Waiting(Wait::ListLoading),
         "Rename waits for the load"
     );
 }
@@ -2950,7 +2951,7 @@ fn fork_shows_as_loading_while_its_declaration_is_read() {
     let fork = press_with(&mut app, KeyCode::Char('f'), KeyModifiers::empty());
 
     assert_eq!(
-        app.action_availability(SessionAction::Fork),
+        app.availability(UserAction::OnSession(SessionAction::Fork)),
         ActionAvailability::Loading
     );
     assert!(fork.is_none());
@@ -2969,7 +2970,10 @@ fn menu_shows_fork_once_its_declaration_arrives() {
         finish_read.send(is_capable).unwrap();
         app.receive_fork_read();
 
-        assert_eq!(app.action_availability(SessionAction::Fork), availability);
+        assert_eq!(
+            app.availability(UserAction::OnSession(SessionAction::Fork)),
+            availability
+        );
         assert!(!app.is_reading_fork());
     }
 }

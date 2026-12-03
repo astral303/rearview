@@ -1,59 +1,12 @@
-use super::{Action, App, AppMode, DialogMode, ForkRead};
+use super::{Action, ActionAvailability, App, AppMode, DialogMode, ForkRead, UserAction};
 use crate::history::Source;
-use crate::tui::actions_menu::{self, ActionAvailability, MenuAvailability, SessionAction};
+use crate::tui::actions_menu::{self, MenuAvailability, SessionAction};
 use crossterm::event::{KeyCode, KeyModifiers};
 use ratatui::layout::Rect;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::mpsc;
 
-/// The reason the actions menu shows beside every action on a session being
-/// deleted, short enough to fit beside `Resume` in the menu's width.
-const BEING_DELETED_REASON: &str = "being deleted";
-
-/// This rearview's work on the list that rename and delete wait for.
-#[derive(Clone, Copy)]
-enum ListWork {
-    Loading,
-    Refreshing,
-    RefreshingSession,
-}
-
-impl ListWork {
-    /// The reason the actions menu shows beside Delete and Rename.
-    fn menu_reason(self) -> &'static str {
-        match self {
-            Self::Loading => "list loading",
-            Self::Refreshing => "list refreshing",
-            Self::RefreshingSession => "refreshing",
-        }
-    }
-
-    /// The status the rename key shows.
-    fn rename_status(self) -> &'static str {
-        match self {
-            Self::Loading => "Rename is unavailable while the list loads",
-            Self::Refreshing => "Rename is unavailable while the list refreshes",
-            Self::RefreshingSession => "Rename waits for this session's refresh",
-        }
-    }
-}
-
 impl App {
-    /// True when `action` is available on the session the open menu acts on,
-    /// or on the session the keys act on while no menu is open.
-    pub fn is_action_available(&self, action: SessionAction) -> bool {
-        self.action_availability(action) == ActionAvailability::Available
-    }
-
-    /// The availability of `action` as the open menu read it on opening, or
-    /// read now while no menu is open.
-    pub fn action_availability(&self, action: SessionAction) -> ActionAvailability {
-        match &self.dialog_mode {
-            DialogMode::ActionsMenu { availability, .. } => availability.of(action),
-            _ => self.read_availability(self.session_to_act_on().as_deref(), action),
-        }
-    }
-
     /// The session the actions menu, the delete prompt and the name box open
     /// for: the open session in the viewer, the selected row's in the list.
     pub(super) fn session_to_act_on(&self) -> Option<PathBuf> {
@@ -61,75 +14,6 @@ impl App {
             AppMode::View(state) => Some(state.conversation_path.clone()),
             AppMode::List => self.get_selected_path(),
         }
-    }
-
-    /// The agent of the listed session at `session`.
-    fn listed_source(&self, session: &Path) -> Option<Source> {
-        self.listed_row(session).map(|row| row.source)
-    }
-
-    /// The availability of `action` on `session`, without waiting for a
-    /// `fork` declaration that has yet to be read. No action is available on
-    /// a session being deleted. A file opened directly offers Rename alone,
-    /// and only when its agent stores it: renaming writes to the file, and a
-    /// copy elsewhere must stay unchanged. Rename and delete wait for this
-    /// rearview's work on the list (see [`Self::rename_and_delete_wait`]).
-    fn read_availability(
-        &self,
-        session: Option<&Path>,
-        action: SessionAction,
-    ) -> ActionAvailability {
-        if session.is_some_and(|session| self.is_deleting(session)) {
-            return ActionAvailability::Waiting(BEING_DELETED_REASON);
-        }
-        if matches!(action, SessionAction::Delete | SessionAction::Rename)
-            && let Some(work) = self.rename_and_delete_wait(session)
-        {
-            return ActionAvailability::Waiting(work.menu_reason());
-        }
-        let Some(source) = session.and_then(|session| self.listed_source(session)) else {
-            return ActionAvailability::Unavailable;
-        };
-        if self.single_file_mode
-            && (action != SessionAction::Rename || self.store.refuses_session_refreshes())
-        {
-            return ActionAvailability::Unavailable;
-        }
-        let provider = source.provider();
-        let is_capable = match action {
-            SessionAction::Resume => provider.resume().is_capable(),
-            SessionAction::Fork => match (self.fork_if_known)(source) {
-                Some(is_capable) => is_capable,
-                None => return ActionAvailability::Loading,
-            },
-            SessionAction::Delete => provider.delete().is_capable(),
-            SessionAction::Rename => provider.rename().is_capable(),
-        };
-        if is_capable {
-            ActionAvailability::Available
-        } else {
-            ActionAvailability::Unavailable
-        }
-    }
-
-    /// This rearview's work on the list that rename and delete of `session`
-    /// wait for: the launch, a list refresh, or the running refresh of that
-    /// session, while it reads or writes the cache. `None` while that work
-    /// waits for another rearview. A finished refresh is applied before they
-    /// act.
-    fn rename_and_delete_wait(&self, session: Option<&Path>) -> Option<ListWork> {
-        if self.cache_wait.is_some() {
-            return None;
-        }
-        if self.is_loading() {
-            return Some(ListWork::Loading);
-        }
-        if self.store.is_list_refresh_running() {
-            return Some(ListWork::Refreshing);
-        }
-        self.store
-            .is_in_running_session_refresh(session?)
-            .then_some(ListWork::RefreshingSession)
     }
 
     /// True while the actions menu waits for a `fork` declaration read on a
@@ -196,16 +80,8 @@ impl App {
             return Some(None);
         }
         if self.keys.rename.matches(code, modifiers) {
-            let session = self.session_to_act_on();
-            if self.is_action_available(SessionAction::Rename) {
+            if self.check_available(UserAction::OnSession(SessionAction::Rename)) {
                 self.start_rename();
-            } else if let Some(work) = self.rename_and_delete_wait(session.as_deref()) {
-                match work {
-                    ListWork::Loading => self.set_status_until_loaded(work.rename_status()),
-                    ListWork::Refreshing | ListWork::RefreshingSession => {
-                        self.set_status(work.rename_status().to_owned());
-                    }
-                }
             }
             return Some(None);
         }
@@ -219,8 +95,9 @@ impl App {
     /// waiting.
     pub(super) fn open_actions_menu(&mut self) {
         let session = self.session_to_act_on();
-        let availability =
-            MenuAvailability::read(|action| self.read_availability(session.as_deref(), action));
+        let availability = MenuAvailability::read(|action| {
+            self.session_action_availability(session.as_deref(), action)
+        });
         if availability.of(SessionAction::Fork) == ActionAvailability::Loading
             && let Some(source) = session
                 .as_deref()

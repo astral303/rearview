@@ -28,6 +28,7 @@ use std::sync::mpsc;
 use std::time::Duration;
 
 mod actions_state;
+mod availability;
 mod bar_status;
 mod call_part_focus;
 mod dialog_state;
@@ -48,6 +49,7 @@ mod view_state;
 mod viewer_render;
 mod viewer_search;
 mod worker_thread;
+pub use availability::{ActionAvailability, UserAction};
 pub use bar_status::BarStatus;
 pub(crate) use bar_status::LOADING_SESSION_LABEL;
 #[cfg(test)]

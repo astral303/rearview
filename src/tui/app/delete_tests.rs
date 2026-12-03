@@ -2,6 +2,7 @@
 //! were opened for, the selection follows its session, and a confirmed
 //! delete shows while it runs.
 
+use super::availability::Wait;
 use super::refresh_tests::{
     answer_search, app_listing, finish_deleting, listed_names, selected_name, session,
     take_over_search_results,
@@ -751,11 +752,12 @@ fn every_action_on_session_being_deleted_is_unavailable_with_its_reason() {
 
     for action in crate::tui::actions_menu::SessionAction::ALL {
         assert_eq!(
-            app.action_availability(action),
-            crate::tui::actions_menu::ActionAvailability::Waiting("being deleted"),
+            app.availability(UserAction::OnSession(action)),
+            ActionAvailability::Waiting(Wait::BeingDeleted),
             "{action:?} is unavailable on a session being deleted, with the reason"
         );
     }
+    assert_eq!(Wait::BeingDeleted.menu_reason(), "being deleted");
 }
 
 #[test]
