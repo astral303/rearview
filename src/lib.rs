@@ -748,6 +748,7 @@ fn run_with(
     .map_err(describe_empty)?;
     let resume = |conversation: &history::Conversation, fork_session| {
         resume_with_agent(
+            &environment,
             conversation.source,
             &conversation.path,
             conversation.project_path.as_ref(),
@@ -790,6 +791,7 @@ fn run_with(
             debug::debug(args.debug, &format!("project_path exists: {}", p.exists()));
         }
         resume_with_agent(
+            &environment,
             conv.source,
             &selected_path,
             conv.project_path.as_ref(),
@@ -910,6 +912,7 @@ fn listed_conversation<'a>(
 }
 
 fn resume_with_agent(
+    environment: &history::Environment,
     source: history::Source,
     selected_path: &Path,
     project_path: Option<&PathBuf>,
@@ -917,6 +920,7 @@ fn resume_with_agent(
     fork_session: bool,
 ) -> Result<()> {
     let launch = history::provider::SessionLaunch {
+        environment: &environment.root_environment(),
         path: selected_path,
         project_path: project_path.map(PathBuf::as_path),
         configured_args: default_args,

@@ -1705,6 +1705,7 @@ pub(super) mod tests {
         ));
         let project = PathBuf::from("/tmp/project");
         let launch = SessionLaunch {
+            environment: &RootEnvironment::of_process(),
             path: &path,
             project_path: Some(&project),
             configured_args: &["--claude-only".to_owned()],
@@ -1726,6 +1727,7 @@ pub(super) mod tests {
         assert!(
             resumer
                 .resume_command(&SessionLaunch {
+                    environment: &RootEnvironment::of_process(),
                     path: &stray,
                     project_path: None,
                     configured_args: &[],

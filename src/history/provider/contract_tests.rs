@@ -1653,6 +1653,7 @@ fn fork_command_starts_agent_on_session() {
         let recorded_project = tempfile::tempdir().unwrap();
         let session = fixture.write_session(home.path(), fixture.ids().session);
         let launch = SessionLaunch {
+            environment: &RootEnvironment::of_process(),
             path: &session,
             project_path: Some(recorded_project.path()),
             configured_args: &[CONFIGURED_ARGUMENT.to_owned()],
@@ -1684,6 +1685,7 @@ fn provider_declaring_fork_not_capable_refuses_fork_session() {
         let session = fixture.write_session(home.path(), fixture.ids().session);
         let provider = fixture.provider();
         let launch = SessionLaunch {
+            environment: &RootEnvironment::of_process(),
             path: &session,
             project_path: None,
             configured_args: &[],

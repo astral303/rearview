@@ -601,13 +601,13 @@ struct ClaudeLauncher;
 
 impl SessionResumer for ClaudeLauncher {
     fn resume_command(&self, launch: &SessionLaunch) -> Result<Command> {
-        claude_command(&LaunchDirectories::of_process()?, launch, false)
+        claude_command(&LaunchDirectories::of(launch.environment)?, launch, false)
     }
 }
 
 impl SessionForker for ClaudeLauncher {
     fn fork_command(&self, launch: &SessionLaunch) -> Result<Command> {
-        claude_command(&LaunchDirectories::of_process()?, launch, true)
+        claude_command(&LaunchDirectories::of(launch.environment)?, launch, true)
     }
 }
 
@@ -619,8 +619,7 @@ struct LaunchDirectories {
 }
 
 impl LaunchDirectories {
-    fn of_process() -> Result<Self> {
-        let environment = RootEnvironment::of_process();
+    fn of(environment: &RootEnvironment) -> Result<Self> {
         let cwd = environment.current_dir_or_error().map_err(|error| {
             AppError::Io(std::io::Error::new(
                 std::io::ErrorKind::NotFound,
@@ -628,7 +627,7 @@ impl LaunchDirectories {
             ))
         })?;
         Ok(Self {
-            projects_root: projects_root_in(&environment)?.path,
+            projects_root: projects_root_in(environment)?.path,
             cwd: cwd.to_path_buf(),
         })
     }
@@ -1087,13 +1086,20 @@ pub(crate) mod tests {
             vec![(CONFIG_DIR_VARIABLE, home.into())]
         }
 
-        /// Run from [`PROJECT`].
+        /// Run from [`PROJECT`], with `home` as Claude's configuration
+        /// directory.
         fn fork_under(&self, home: &Path, launch: &SessionLaunch) -> Result<Command> {
-            let directories = LaunchDirectories {
-                projects_root: projects_under(home),
-                cwd: PathBuf::from(PROJECT),
-            };
-            claude_command(&directories, launch, true)
+            let variable =
+                |name: &str| (name == CONFIG_DIR_VARIABLE).then(|| home.as_os_str().to_owned());
+            let environment = RootEnvironment::new(
+                &variable,
+                Some(home.to_path_buf()),
+                Some(PathBuf::from(PROJECT)),
+            );
+            ClaudeLauncher.fork_command(&SessionLaunch {
+                environment: &environment,
+                ..*launch
+            })
         }
 
         fn expected_fork(&self, _locator: &Path) -> ExpectedCommand {
