@@ -1780,7 +1780,7 @@ fn finalize_global_hits(
 ) -> FinalHits {
     if request.flat {
         let ranks = session_ranks(&hits, &groups_without_hits, order);
-        let best = best_hits(hits, request.top, &ranks);
+        let best = best_hits(hits, request.top, hit_order, &ranks);
         let (hits, groups) = list_flat(best.clone(), groups_without_hits, &ranks, request.top);
         return FinalHits {
             hits,
@@ -1841,14 +1841,16 @@ fn session_ranks(
         .collect()
 }
 
-/// The `top` best of `hits`, a duplicate merged into the hit it repeats, two
-/// sessions' tied hits in the order of their `ranks`: a flat output's hits.
+/// The `top` best of `hits` under `order`, a duplicate merged into the hit it
+/// repeats, two sessions' tied hits in the order of their `ranks`: a flat
+/// output's hits.
 fn best_hits(
     mut hits: Vec<AgentOutputHit>,
     top: usize,
+    order: HitOrder,
     ranks: &HashMap<String, usize>,
 ) -> Vec<AgentOutputHit> {
-    sort_output_hits_breaking_session_ties(&mut hits, |a, b| {
+    sort_output_hits_breaking_session_ties(&mut hits, order, |a, b| {
         ranks[&a.conversation_ref].cmp(&ranks[&b.conversation_ref])
     });
     deduplicate_hits_by_identity(&mut hits);
@@ -2072,13 +2074,17 @@ fn merge_duplicate_hit(existing: &mut AgentOutputHit, candidate: &AgentOutputHit
     );
 }
 
-/// The order of a session's hits in a grouped search.
+/// The order of a session's hits in a grouped search, and of every hit in a
+/// flat search.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum HitOrder {
     /// By line ([`LineFacts::order_of`]), then by score: a lexical or exact
-    /// search's hits.
+    /// search's hits. Across sessions, by score bucket ([`score_bucket`]),
+    /// then by the line's origin.
     LineFirst,
-    /// By score: a semantic or hybrid search's hits.
+    /// By score: a semantic or hybrid search's hits. Across sessions, by
+    /// score, then by the session's rank, then by the line's origin: each
+    /// session's hits print together.
     Score,
 }
 
@@ -2304,10 +2310,11 @@ fn semantic_score(score: SemanticScoreBreakdown) -> f64 {
     score.hybrid as f64
 }
 
-/// The rank a hit's order across sessions gives it within its score bucket:
-/// its line's origin precedence. A hit without a line, such as a semantic
-/// passage of prompts and replies, ranks as `said`, and among such hits
-/// dialogue precedes tools, then thinking.
+/// The rank a hit's line's origin gives it among hits of one score bucket
+/// ([`HitOrder::LineFirst`]), or among one session's hits of one score
+/// ([`HitOrder::Score`]). A hit without a line, such as a semantic passage of
+/// prompts and replies, ranks as `said`, and among such hits dialogue
+/// precedes tools, then thinking.
 fn origin_rank(hit: &AgentOutputHit) -> (usize, u8) {
     match hit.line {
         Some(line) => (line.origin.index(), 0),
@@ -2319,22 +2326,26 @@ fn origin_rank(hit: &AgentOutputHit) -> (usize, u8) {
 }
 
 fn sort_output_hits(hits: &mut [AgentOutputHit]) {
-    sort_output_hits_breaking_session_ties(hits, |a, b| {
+    sort_output_hits_breaking_session_ties(hits, HitOrder::LineFirst, |a, b| {
         a.conversation_ref.cmp(&b.conversation_ref)
     });
 }
 
-/// `hits` in output order; `session_order` orders two hits of different
-/// sessions that tie on every other key.
+/// `hits` in output order under `order`. `session_order` orders the hits of
+/// two sessions: after their score under [`HitOrder::Score`], otherwise when
+/// they tie on every other key.
 fn sort_output_hits_breaking_session_ties(
     hits: &mut [AgentOutputHit],
+    order: HitOrder,
     session_order: impl Fn(&AgentOutputHit, &AgentOutputHit) -> Ordering,
 ) {
-    hits.sort_by(|a, b| {
-        score_bucket(b.score)
-            .cmp(&score_bucket(a.score))
-            .then_with(|| origin_rank(a).cmp(&origin_rank(b)))
-            .then_with(|| b.score.partial_cmp(&a.score).unwrap_or(Ordering::Equal))
+    let by_score = |a: &AgentOutputHit, b: &AgentOutputHit| {
+        b.score.partial_cmp(&a.score).unwrap_or(Ordering::Equal)
+    };
+    let by_origin_and_tie_breaks = |a: &AgentOutputHit, b: &AgentOutputHit| {
+        origin_rank(a)
+            .cmp(&origin_rank(b))
+            .then_with(|| by_score(a, b))
             .then_with(|| {
                 b.evidence_score
                     .partial_cmp(&a.evidence_score)
@@ -2343,6 +2354,14 @@ fn sort_output_hits_breaking_session_ties(
             .then_with(|| source_rank(a.source).cmp(&source_rank(b.source)))
             .then_with(|| session_order(a, b))
             .then_with(|| a.hit_range.start.cmp(&b.hit_range.start))
+    };
+    hits.sort_by(|a, b| match order {
+        HitOrder::LineFirst => score_bucket(b.score)
+            .cmp(&score_bucket(a.score))
+            .then_with(|| by_origin_and_tie_breaks(a, b)),
+        HitOrder::Score => by_score(a, b)
+            .then_with(|| session_order(a, b))
+            .then_with(|| by_origin_and_tie_breaks(a, b)),
     });
 }
 
@@ -5189,6 +5208,202 @@ pub(crate) mod tests {
             ],
             "the session listed without hits shares the first lexical rank and precedes the \
              session with hits there: {rendered}"
+        );
+    }
+
+    /// A lexical hit at message `ordinal` of session `reference`, its line
+    /// of `origin`, scored as [`dialogue_hit_at`] scores it.
+    fn hit_on_line(reference: &str, ordinal: usize, origin: SearchOrigin) -> AgentOutputHit {
+        AgentOutputHit {
+            line: Some(LineFacts {
+                origin,
+                place: crate::search::hit_lines::LinePlace::Stop,
+                terms: 1,
+                term_count: 1,
+                result: None,
+            }),
+            ..dialogue_hit_at(reference, ordinal)
+        }
+    }
+
+    /// The output of a hybrid search at `--top` `top`, `flat` or grouped,
+    /// without semantic hits, of sessions ranked lexically ch_a, ch_b, ch_c:
+    /// ch_a has a hit in a prompt, ch_b is listed without hits, and ch_c has a
+    /// hit in a prompt and a hit in an edit with a lower lexical score.
+    fn hybrid_output_of_prompt_title_and_edit(flat: bool, top: usize) -> String {
+        let edit_hit = AgentOutputHit {
+            evidence_source: AgentHitSource::Tool,
+            ..hit_on_line("ch_c", 2, SearchOrigin::Wrote)
+        };
+        format_agent_output(&run_global_hybrid_search(
+            &global_request("needle", SearchMode::Hybrid, top, flat),
+            vec![
+                hit_on_line("ch_a", 1, SearchOrigin::Said),
+                hit_on_line("ch_c", 1, SearchOrigin::Said),
+                edit_hit,
+            ],
+            None,
+            &["ch_a", "ch_b", "ch_c"].map(String::from),
+            &[group_without_hits_in("ch_b", in_title())],
+            &ranked_hits(Vec::new()),
+            &[],
+        ))
+    }
+
+    #[test]
+    fn flat_hybrid_search_prints_hits_by_fused_score_before_origin() {
+        let rendered = hybrid_output_of_prompt_title_and_edit(true, 10);
+
+        assert_eq!(
+            rendered.strip_prefix(&format!(
+                "protocol agent-search mode=hybrid cut=none chars=none policy=per-hit hits=3{}\n",
+                tz_now()
+            )),
+            Some(concat!(
+                "query text=needle hits=3\n",
+                "title project=pr_test uuid=12345678-1234-4234-9234-123456789abc ref=ch_a : title of ch_a\n",
+                "hit project=pr_test uuid=12345678-1234-4234-9234-123456789abc ref=ch_a anchors=ma_0000000000000000 source=lexical origin=said score=0.016393 hit=m1 | hit 1\n",
+                "read ref=ch_a:m1 hit=m1 tools=false tool-results=false thinking=false subagents=false\n",
+                "title project=pr_test uuid=12345678-1234-4234-9234-123456789abc ref=ch_b matched-in=title : title\n",
+                "read ref=ch_b:m1..m2 tools=false tool-results=false thinking=false subagents=false\n",
+                "title project=pr_test uuid=12345678-1234-4234-9234-123456789abc ref=ch_c : title of ch_c\n",
+                "hit project=pr_test uuid=12345678-1234-4234-9234-123456789abc ref=ch_c anchors=ma_0000000000000000 source=tool origin=wrote score=0.016129 hit=m2 | hit 2\n",
+                "read ref=ch_c:m1..m2 hit=m2 tools=false tool-results=false thinking=false subagents=false\n",
+                "hit project=pr_test uuid=12345678-1234-4234-9234-123456789abc ref=ch_c anchors=ma_0000000000000000 source=lexical origin=said score=0.016129 hit=m1 | hit 1\n",
+                "read ref=ch_c:m1 hit=m1 tools=false tool-results=false thinking=false subagents=false\n",
+            )),
+            "a's prompt hit, fused first, precedes the edit hit of c, ranked below b; c's hits, \
+             of one fused score, print by origin: {rendered}"
+        );
+    }
+
+    #[test]
+    fn flat_hybrid_search_at_top_one_prints_fused_first_session_alone() {
+        let rendered = hybrid_output_of_prompt_title_and_edit(true, 1);
+
+        assert_eq!(
+            rendered.strip_prefix(&format!(
+                "protocol agent-search mode=hybrid cut=none chars=none policy=per-hit hits=1{}\n",
+                tz_now()
+            )),
+            Some(concat!(
+                "query text=needle hits=1\n",
+                "title project=pr_test uuid=12345678-1234-4234-9234-123456789abc ref=ch_a : title of ch_a\n",
+                "hit project=pr_test uuid=12345678-1234-4234-9234-123456789abc ref=ch_a anchors=ma_0000000000000000 source=lexical origin=said score=0.016393 hit=m1 | hit 1\n",
+                "read ref=ch_a:m1 hit=m1 tools=false tool-results=false thinking=false subagents=false\n",
+            )),
+            "`--top 1` prints a's records and no other session's: {rendered}"
+        );
+    }
+
+    /// The session of each `title` record of `rendered`, a flat output.
+    fn titled_refs(rendered: &str) -> Vec<String> {
+        per_hit_records(rendered)
+            .into_iter()
+            .filter_map(|record| record.strip_prefix("title ").map(str::to_owned))
+            .collect()
+    }
+
+    /// The session of each `conversation` record of `rendered`, a grouped
+    /// output.
+    fn conversation_refs(rendered: &str) -> Vec<String> {
+        rendered
+            .lines()
+            .filter(|line| line.starts_with("conversation rank="))
+            .filter_map(|record| crate::agent::test_support::atom(record, "ref"))
+            .map(str::to_owned)
+            .collect()
+    }
+
+    #[test]
+    fn flat_hybrid_search_names_sessions_in_grouped_order() {
+        let flat = titled_refs(&hybrid_output_of_prompt_title_and_edit(true, 10));
+        let grouped = conversation_refs(&hybrid_output_of_prompt_title_and_edit(false, 10));
+
+        assert_eq!(
+            grouped,
+            ["ch_a", "ch_b", "ch_c"],
+            "grouped output lists a, b, c"
+        );
+        assert_eq!(
+            flat, grouped,
+            "flat output names the sessions in grouped order"
+        );
+    }
+
+    #[test]
+    fn flat_hybrid_search_prints_hits_of_tied_sessions_by_session_in_grouped_order() {
+        let (conversations, keys) = numbered_sessions(2);
+        let inputs = inputs_of(&conversations, &keys);
+        let refs = inputs
+            .iter()
+            .map(|input| input.resolved.reference.canonical())
+            .collect::<Vec<_>>();
+        // Grouped output orders sessions of one score by reference: the
+        // session ranked semantically alone is the one sorting first.
+        let (semantic, lexical) = if refs[0] < refs[1] { (0, 1) } else { (1, 0) };
+        let tool_hit = |ordinal, origin| AgentOutputHit {
+            evidence_source: AgentHitSource::Tool,
+            ..hit_on_line(&refs[lexical], ordinal, origin)
+        };
+        let output = |flat| {
+            format_agent_output(&run_global_hybrid_search(
+                &global_request("needle", SearchMode::Hybrid, 10, flat),
+                vec![
+                    tool_hit(1, SearchOrigin::Wrote),
+                    tool_hit(2, SearchOrigin::Read),
+                ],
+                None,
+                std::slice::from_ref(&refs[lexical]),
+                &[],
+                &ranked_hits(vec![
+                    semantic_hit(semantic, MessageRange::single(1), "needle evidence", 0.9),
+                    semantic_hit(semantic, MessageRange::single(2), "needle again", 0.8),
+                ]),
+                &inputs,
+            ))
+        };
+        let flat = output(true);
+        let grouped = output(false);
+
+        let semantic_ref = &refs[semantic];
+        let semantic_project = inputs[semantic].resolved.key.project_id();
+        let lexical_ref = &refs[lexical];
+        let lexical_hit = "project=pr_test uuid=12345678-1234-4234-9234-123456789abc";
+        let semantic_hit = format!("hit project={semantic_project} uuid=none ref={semantic_ref}");
+        assert_eq!(
+            flat.strip_prefix(&format!(
+                "protocol agent-search mode=hybrid cut=none chars=none policy=per-hit hits=4{}\n",
+                tz_now()
+            )),
+            Some(
+                [
+                    "query text=needle hits=4".to_owned(),
+                    format!("title project={semantic_project} uuid=none ref={semantic_ref} : needle title"),
+                    format!("{semantic_hit} anchors= source=semantic score=0.016393 similarity=0.900000 word-match=0.000000 | needle evidence"),
+                    format!("{semantic_hit} anchors= source=semantic score=0.016393 similarity=0.800000 word-match=0.000000 | needle again"),
+                    format!("title {lexical_hit} ref={lexical_ref} : title of {lexical_ref}"),
+                    format!("hit {lexical_hit} ref={lexical_ref} anchors=ma_0000000000000000 source=tool origin=wrote score=0.016393 hit=m1 | hit 1"),
+                    format!("read ref={lexical_ref}:m1 hit=m1 tools=false tool-results=false thinking=false subagents=false"),
+                    format!("hit {lexical_hit} ref={lexical_ref} anchors=ma_0000000000000000 source=tool origin=read score=0.016393 hit=m2 | hit 2"),
+                    format!("read ref={lexical_ref}:m1..m2 hit=m2 tools=false tool-results=false thinking=false subagents=false"),
+                ]
+                .map(|record| record + "\n")
+                .concat()
+                .as_str()
+            ),
+            "both sessions score 1/61: the semantic session, ranked first, prints its hits \
+             before the lexical session's, whose hits print by origin: {flat}"
+        );
+        assert_eq!(
+            conversation_refs(&grouped),
+            [refs[semantic].clone(), refs[lexical].clone()],
+            "grouped output lists the session sorting first by reference first: {grouped}"
+        );
+        assert_eq!(
+            titled_refs(&flat),
+            conversation_refs(&grouped),
+            "flat output names the sessions in grouped order"
         );
     }
 

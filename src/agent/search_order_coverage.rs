@@ -9,13 +9,15 @@
 use crate::agent::refs::{AgentConversationKey, resolved_conversations_for_keys};
 use crate::agent::search::{
     AgentConversationInput, AgentSearchRequest, AgentSearchScope, SessionReader,
-    format_agent_output, hybrid_lexical_request, run_global_hybrid_search,
-    run_global_lexical_search_reporting,
+    format_agent_output, hybrid_lexical_request, retrieval_hits_per_session,
+    run_global_hybrid_search, run_global_lexical_search_reporting,
 };
-use crate::agent::service::{AgentService, ScopedSessions, lexically_rank_scoped};
+use crate::agent::service::{
+    AgentService, ScopedSessions, lexically_rank_scoped, read_hit_messages,
+};
 use crate::agent::test_support::{agent_command, atom};
-use crate::agent::transcript::AgentTranscript;
 use crate::clock::{Clock, TestClock};
+use crate::history::WaitStatus;
 use crate::history::path::CanonicalDirectories;
 use crate::search::mode::SearchMode;
 use crate::search::{SearchTextsInMemory, precompute_search_text, try_debug_search};
@@ -137,7 +139,8 @@ impl AuthorAndReaders {
 
     /// The output of a hybrid search for `query`, `flat` or grouped, without
     /// any semantic hit: its lexical half searches the sessions as
-    /// `agent search` does, reading each transcript whole.
+    /// `agent search` does, reading their hit messages and lines from the
+    /// session cache.
     fn hybrid_output_without_semantic_hits(&self, query: &str, flat: bool) -> String {
         let rows = self.home.rows(&self.home.environment());
         let keys = rows
@@ -174,14 +177,26 @@ impl AuthorAndReaders {
             &TestClock::default(),
         )
         .unwrap();
+        let lexical_request = hybrid_lexical_request(&request);
+        let clock = TestClock::default();
+        let wait = WaitStatus::default();
         let lexical = run_global_lexical_search_reporting(
-            &hybrid_lexical_request(&request),
+            &lexical_request,
             &rows,
             &keys,
             &ranking.ranked,
             SessionReader {
-                read: |_, key: &AgentConversationKey| {
-                    AgentTranscript::load(&key.path).map(|whole| Some(whole.into()))
+                read: |index, key: &AgentConversationKey| {
+                    let hits = ranking.hit_messages.of(index).expect("the scan counted it");
+                    Ok(read_hit_messages(
+                        &clock as &dyn Clock,
+                        &wait,
+                        &ranking,
+                        &rows[index],
+                        hits,
+                        retrieval_hits_per_session(&lexical_request),
+                        key,
+                    )?)
                 },
                 bytes: |_, key: &AgentConversationKey| key.transcript_bytes,
             },
@@ -327,6 +342,25 @@ fn hybrid_search_ranks_sessions_lexically_in_list_order() {
         printed_ids(&sessions.hybrid_output_without_semantic_hits(words, false)),
         sessions.listed_ids(words),
         "without semantic hits, the fusion keeps the list's order"
+    );
+}
+
+#[test]
+fn flat_hybrid_search_of_session_cache_names_sessions_in_grouped_order() {
+    let sessions = AuthorAndReaders::new();
+    let [words, _] = QUERIES;
+
+    let flat = sessions.hybrid_output_without_semantic_hits(words, true);
+    let grouped = sessions.hybrid_output_without_semantic_hits(words, false);
+
+    assert!(
+        flat.contains(" origin=wrote ") && flat.contains(" origin=read "),
+        "the hits show the lines of the edit and of the reads: {flat}"
+    );
+    assert_eq!(
+        titled_ids(&flat),
+        printed_ids(&grouped),
+        "flat output names the sessions in grouped order:\n{flat}\n{grouped}"
     );
 }
 
