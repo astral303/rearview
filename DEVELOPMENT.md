@@ -215,6 +215,8 @@ the protocol adds it here, in the same pull request:
 - **`agent search` lists sessions in the order the session list shows them
   for the same query and time window** (consistency). Under a window, both
   search the messages inside it and the title, summary and project name.
+  Both search only text a view of the session shows: a sub-agent
+  transcript's title and metadata rows aren't searched.
 - **A hit shows the line the viewer stops on** (consistency): its preview is
   the first line of its message the viewer's next match (`n`) stops on,
   `origin=` is the label the session list shows, and `terms=K/N` marks a line

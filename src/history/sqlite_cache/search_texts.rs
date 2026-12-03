@@ -6,9 +6,7 @@
 
 use super::SearchField;
 use super::session_appends::StoredAppend;
-use super::text_scan::{
-    LayoutGroup, MessagesInWindow, ReadOrder, StoredPlace, StoredWindow, text_at,
-};
+use super::text_scan::{MessagesInWindow, ReadOrder, StoredPlace, StoredWindow, text_at};
 use crate::error::Result;
 use crate::search::SearchOrigin;
 use crate::time_filter::TimeFilter;
@@ -18,11 +16,10 @@ use std::ops::ControlFlow;
 
 /// Each stored field with its number in the `search_field` columns. Semantic
 /// text isn't stored in any field.
-const STORED_FIELDS: [(SearchField, i64); 4] = [
+const STORED_FIELDS: [(SearchField, i64); 3] = [
     (SearchField::Full, 0),
     (SearchField::Agent, 1),
     (SearchField::Thinking, 2),
-    (SearchField::Supplement, 4),
 ];
 
 impl SearchField {
@@ -56,9 +53,7 @@ impl FromSql for SearchOrigin {
 
 /// The fields lexical search reads in the `search_field` column of an
 /// entry's parts: the dialogue, sub-agents' text, thinking and tool calls.
-/// The session list's search and `agent search` read the same fields. The
-/// sub-agent metadata parts, outside every entry, are read by their own
-/// statement.
+/// The session list's search and `agent search` read the same fields.
 const SEARCHED_PART_FIELDS: [SearchField; 3] =
     [SearchField::Full, SearchField::Agent, SearchField::Thinking];
 
@@ -96,7 +91,7 @@ pub(super) fn visit_texts_within(
     mut visit: impl FnMut(SearchText<'_>) -> ControlFlow<()>,
 ) -> Result<()> {
     let read = SessionRead::new(connection, session, StoredWindow::of(window))?;
-    let _ = read.visit_texts(&mut visit)?;
+    let _ = read.visit_parts(&mut visit)?;
     Ok(())
 }
 
@@ -128,10 +123,10 @@ pub(super) fn visit_message_texts(
 }
 
 /// Calls `visit` with each of `append`'s search texts in the session row
-/// `session`, until `visit` breaks: the texts of its messages, those outside
-/// every message of its entries, and the sub-agent metadata. Each statement
-/// reads through an index: the messages' parts through `parts_by_message`,
-/// the entries through their sequence, then each entry's parts.
+/// `session`, until `visit` breaks: the texts of its messages and those
+/// outside every message of its entries. Each statement reads through an
+/// index: the messages' parts through `parts_by_message`, the entries
+/// through their sequence, then each entry's parts.
 pub(super) fn visit_appended_texts(
     connection: &Connection,
     session: i64,
@@ -142,13 +137,6 @@ pub(super) fn visit_appended_texts(
     let _ = read.visit_appended(append, &mut visit)?;
     Ok(())
 }
-
-/// The session `?1`'s sub-agent metadata parts, outside every entry.
-/// `ORDER BY part` makes SQLite read them through `parts_outside_entries`,
-/// the index of those parts alone, not through the index of every part of
-/// the session.
-const SUBAGENT_METADATA_READ: &str = "SELECT part, search_origin, text FROM parts \
-     WHERE session = ?1 AND entry IS NULL ORDER BY part";
 
 /// The columns a session's read takes of each part holding search text.
 const READ_PART_COLUMNS: &str =
@@ -204,20 +192,6 @@ impl<'c> SessionRead<'c> {
         })
     }
 
-    /// Visits each text, the entries' parts first, until `visit` breaks.
-    fn visit_texts(
-        &self,
-        visit: &mut impl FnMut(SearchText<'_>) -> ControlFlow<()>,
-    ) -> Result<ControlFlow<()>> {
-        if self.visit_parts(visit)?.is_break() {
-            return Ok(ControlFlow::Break(()));
-        }
-        if self.window.is_some() {
-            return Ok(ControlFlow::Continue(()));
-        }
-        self.visit_subagent_metadata(visit)
-    }
-
     /// Visits the texts `append` changed, until `visit` breaks.
     fn visit_appended(
         &self,
@@ -235,10 +209,7 @@ impl<'c> SessionRead<'c> {
             .connection
             .prepare_cached(&parts_outside_messages_from_entry_query())?;
         let rows = statement.query([self.session, append.first_entry])?;
-        if Self::visit_rows(rows, visit)?.is_break() {
-            return Ok(ControlFlow::Break(()));
-        }
-        self.visit_subagent_metadata(visit)
+        Self::visit_rows(rows, visit)
     }
 
     /// Visits the parts holding search text, of every kind: with a window,
@@ -281,31 +252,6 @@ impl<'c> SessionRead<'c> {
         }
         Ok(ControlFlow::Continue(()))
     }
-
-    fn visit_subagent_metadata(
-        &self,
-        visit: &mut impl FnMut(SearchText<'_>) -> ControlFlow<()>,
-    ) -> Result<ControlFlow<()>> {
-        let mut statement = self.connection.prepare_cached(SUBAGENT_METADATA_READ)?;
-        let mut rows = statement.query([self.session])?;
-        while let Some(row) = rows.next()? {
-            let text = SearchText {
-                ordinal: None,
-                order: ReadOrder {
-                    group: LayoutGroup::SubagentMetadata,
-                    sequence: 0,
-                    position: row.get(0)?,
-                },
-                field: SearchField::Supplement,
-                origin: row.get(1)?,
-                text: text_at(row, 2)?,
-            };
-            if visit(text).is_break() {
-                return Ok(ControlFlow::Break(()));
-            }
-        }
-        Ok(ControlFlow::Continue(()))
-    }
 }
 
 #[cfg(test)]
@@ -315,8 +261,7 @@ mod tests {
 
     /// One session's read costs what the session holds, not what the cache
     /// holds, only while each statement reads through an index, without
-    /// sorting: the read through `parts_by_session`. The sub-agent metadata
-    /// read uses the index of those parts alone; a windowed read or scan
+    /// sorting: the read through `parts_by_session`. A windowed read or scan
     /// reads a run of messages' parts through `parts_by_message`. The read of
     /// an append's texts outside every message reads its entries through
     /// their sequence, then each entry's parts.
@@ -329,7 +274,6 @@ mod tests {
         for (query, index) in [
             (parts_query(), "parts_by_session"),
             (parts_of_messages_query(), "parts_by_message"),
-            (SUBAGENT_METADATA_READ.to_owned(), "parts_outside_entries"),
             (parts_of_messages(), "parts_by_message"),
             (
                 parts_outside_messages_from_entry_query(),

@@ -364,6 +364,11 @@
   before the hits of a higher-ranked session in tool calls and thinking. It
   now prints each session's hits together, in the order a search without
   `--flat` lists the sessions.
+- Fix `agent search` counting a session in `matched=` without printing it
+  when the query matches only a sub-agent's title, summary or metadata rows,
+  such as a recap or a hook's output.
+  - `agent search` no longer searches that text: the viewer and `agent read`
+    don't show it.
 - Fix a message's number in `agent` commands changing when a sub-agent writes
   one more message. A sub-agent's messages are now numbered apart from the
   session's own: `s3:m5` is sub-agent s3's fifth message, `s3:m5.2` its

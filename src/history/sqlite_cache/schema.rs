@@ -5,7 +5,7 @@ use crate::semantic::filter::SEMANTIC_TURN_VERSION;
 
 /// The version of the tables below, stored in `meta` under
 /// [`SCHEMA_VERSION_KEY`].
-pub(super) const SCHEMA_VERSION: u32 = 45;
+pub(super) const SCHEMA_VERSION: u32 = 46;
 pub(super) const SCHEMA_VERSION_KEY: &str = "schema_version";
 /// The `meta` key holding the [`SEMANTIC_TURN_VERSION`] of the stored
 /// `semantic_turns`. A database holding another is emptied and rebuilt, as
@@ -192,11 +192,10 @@ CREATE TABLE IF NOT EXISTS session_checkpoints (
 );
 
 -- The session's last write, when it was a resumed write that changed only
--- the search texts of messages numbered `first_message` on, those outside
--- every message of entries at `first_entry` on, and the sub-agent metadata.
--- A reader holding the texts of the copy `previous_generation`, the copy the
--- write resumed, reads only those. Any other write of the session removes
--- the row.
+-- the search texts of messages numbered `first_message` on and those
+-- outside every message of entries at `first_entry` on. A reader holding
+-- the texts of the copy `previous_generation`, the copy the write resumed,
+-- reads only those. Any other write of the session removes the row.
 CREATE TABLE IF NOT EXISTS session_appends (
     session INTEGER PRIMARY KEY REFERENCES sessions (id) ON DELETE CASCADE,
     previous_generation INTEGER NOT NULL,
@@ -379,17 +378,12 @@ CREATE TABLE IF NOT EXISTS semantic_turns (
 --   text items joined by line breaks;
 -- - `derived`: a search text of the entry not held as written by a block,
 --   such as a tool call's header or a task report's text.
--- A part of kind `subagent-metadata`, outside every
--- entry, holds a sub-agent transcript's text outside its spliced turns.
--- `agent search` reads it without an active time window.
 CREATE TABLE IF NOT EXISTS parts (
     id INTEGER PRIMARY KEY,
     -- The part's session, so one session's parts are read without its
     -- entries.
     session INTEGER NOT NULL REFERENCES sessions (id) ON DELETE CASCADE,
-    -- Null for a part outside every entry, numbered by `part` in its
-    -- session.
-    entry INTEGER REFERENCES entries (id) ON DELETE CASCADE,
+    entry INTEGER NOT NULL REFERENCES entries (id) ON DELETE CASCADE,
     part INTEGER NOT NULL,
     kind TEXT NOT NULL,
     -- The search field lexical search reads `text` in; null when search
@@ -407,9 +401,6 @@ CREATE TABLE IF NOT EXISTS parts (
     -- bits, the text's index in its field the low 16, or the low 32 in an
     -- entry with a field of more than 65,536 texts.
     search_position INTEGER,
-    -- A `subagent-metadata` part's `session_files` position of the
-    -- sub-agent transcript holding the text.
-    file_position INTEGER,
     -- A call's id, or the call a result answers.
     call_id TEXT,
     -- A call's tool name, or a standalone result's.
@@ -421,7 +412,7 @@ CREATE TABLE IF NOT EXISTS parts (
     result_shape TEXT,
     -- A hash of what an entry's part and its result items store besides
     -- its search place: a changed entry keeps each part that hashes the
-    -- same. Null for a part outside every entry.
+    -- same.
     digest INTEGER,
     -- Set with `search_field`: the origin lexical search weighs a match in
     -- `text` by, `SearchOrigin::code`. A result's origin is its call's
@@ -459,9 +450,6 @@ CREATE INDEX IF NOT EXISTS parts_launching_calls ON parts (session, entry, part,
 -- tool through this index.
 CREATE INDEX IF NOT EXISTS parts_calls ON parts (session, call_id, tool)
     WHERE kind = 'call';
--- A write of a session's parts outside every entry matches them by `part`.
-CREATE UNIQUE INDEX IF NOT EXISTS parts_outside_entries ON parts (session, part)
-    WHERE entry IS NULL;
 
 -- A result array's original item positions, including reference-only
 -- items. Text is kept separately from image and other opaque payloads.
@@ -498,8 +486,8 @@ mod tests {
     /// with. A change to either fails `schema_text_matches_its_version`
     /// until both are set again.
     const PINNED_SCHEMA: (u32, &str) = (
-        45,
-        "d54dcfff6cd2920287fd07f9c064bb2e4d1411600ef59711ff812cf840e6ee5b",
+        46,
+        "9e52b5da554b6703e240c0c4c8b68a2e0d5515f797d1bffd7d8f1c78649ced0c",
     );
 
     /// [`CREATE`] without its `--` comments and with its whitespace

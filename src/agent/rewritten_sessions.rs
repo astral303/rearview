@@ -10,9 +10,7 @@ use crate::agent::test_support::ranked_indices;
 use crate::agent::transcript::agent_part_text;
 use crate::clock::TestClock;
 use crate::history::WaitStatus;
-use crate::history::sqlite_cache::connection::test_hooks::{
-    ReaderAction, ReaderOpening, run_as_a_reader_opens,
-};
+use crate::history::sqlite_cache::connection::test_hooks::{ReaderAction, run_as_a_reader_opens};
 use crate::search::AgentRanking;
 use crate::search::mode::SearchMode;
 use crate::search::test_fixtures::{
@@ -78,6 +76,12 @@ fn numbered_texts(read: &SearchedTranscript) -> Vec<(usize, String)> {
         .collect()
 }
 
+/// The reader the ranking scan of these small caches opens for its one task:
+/// rayon runs a lone task on the calling thread, after the scan's plan
+/// opened that thread's first reader. The scan's tests check that no reader
+/// opens after it, so a reader added before the plan fails them.
+const SCAN_TASK_READER: usize = 2;
+
 /// A rewrite inserting a message before the hit and appending one holding
 /// the query renumbers the session; the hit read reads the new copy's hit
 /// messages, whether the rewrite lands before the read or as it opens its
@@ -102,11 +106,9 @@ fn hit_read_reads_hit_messages_of_copy_cache_holds_as_it_reads() {
         let rewrite = if rewrites_as_read_opens {
             sessions.rewrite(0, &messages(&["zebrafish elsewhere"]));
             let (writer, after) = (sessions.writer(0), renumbered.clone());
-            Some(run_as_a_reader_opens(
-                sessions.cache_path(),
-                ReaderOpening::OnThisThread(1),
-                move || writer.rewrite(&after),
-            ))
+            Some(run_as_a_reader_opens(sessions.cache_path(), 1, move || {
+                writer.rewrite(&after);
+            }))
         } else {
             sessions.rewrite(0, &renumbered);
             None
@@ -133,13 +135,11 @@ fn hit_read_reads_hit_messages_of_copy_cache_holds_as_it_reads() {
 fn ranking_counts_copy_cache_holds_after_rewrite_during_scan() {
     let sessions = cached_claude_sessions(&[("session", messages(&["plain"]))]);
     let during_scan = sessions.writer(0);
-    let rewrite = run_as_a_reader_opens(
-        sessions.cache_path(),
-        ReaderOpening::FirstOnAnotherThread,
-        move || during_scan.rewrite(&messages(&["quagga first", "plain", "quagga last"])),
-    );
-    let second_reader =
-        run_as_a_reader_opens(sessions.cache_path(), ReaderOpening::OnThisThread(2), || {});
+    let rewrite = run_as_a_reader_opens(sessions.cache_path(), SCAN_TASK_READER, move || {
+        during_scan.rewrite(&messages(&["quagga first", "plain", "quagga last"]));
+    });
+    let reader_after_task =
+        run_as_a_reader_opens(sessions.cache_path(), SCAN_TASK_READER + 1, || {});
 
     let ranking = rank(&sessions, "quagga");
 
@@ -148,7 +148,7 @@ fn ranking_counts_copy_cache_holds_after_rewrite_during_scan() {
         "the rewrite runs as a task's reader opens"
     );
     assert!(
-        !second_reader.has_run(),
+        !reader_after_task.has_run(),
         "the session is counted again without a reader of its own"
     );
     assert_eq!(ranked_indices(&ranking), [0], "the rewritten session ranks");
@@ -171,15 +171,22 @@ fn session_removed_during_search_leaves_ranking_or_hit_read() {
     };
     let sessions = both();
     let removed = sessions.writer(0);
-    let remove = run_as_a_reader_opens(
-        sessions.cache_path(),
-        ReaderOpening::FirstOnAnotherThread,
-        move || removed.remove(),
-    );
+    let remove = run_as_a_reader_opens(sessions.cache_path(), SCAN_TASK_READER, move || {
+        removed.remove();
+    });
+    let reader_after_task =
+        run_as_a_reader_opens(sessions.cache_path(), SCAN_TASK_READER + 1, || {});
 
     let ranking = rank(&sessions, "quagga");
 
-    assert!(remove.has_run(), "the removal runs as a reader opens");
+    assert!(
+        remove.has_run(),
+        "the removal runs as the task's reader opens"
+    );
+    assert!(
+        !reader_after_task.has_run(),
+        "the task's reader is the last the scan opens"
+    );
     assert_eq!(
         ranked_indices(&ranking),
         [1],

@@ -330,6 +330,105 @@ pub(crate) fn append_lines(path: &Path, lines: &[String]) {
     }
 }
 
+/// A sub-agent transcript's text the parent's view doesn't show: the marker
+/// of a sub-agent's message in the agent's every-record session, and a
+/// record containing a text that the agent appends to that session's first
+/// sub-agent transcript.
+pub(crate) struct SubagentMetadataCase {
+    pub(crate) source: Source,
+    pub(crate) kind: &'static str,
+    pub(crate) subagent_message: &'static str,
+    pub(crate) record: fn(&str) -> serde_json::Value,
+}
+
+pub(crate) fn subagent_metadata_cases() -> [SubagentMetadataCase; 8] {
+    use serde_json::json;
+    [
+        SubagentMetadataCase {
+            source: Source::Claude,
+            kind: "metadata row",
+            subagent_message: "SPLICED_SUBAGENT_SENTINEL",
+            record: |text| {
+                json!({"type": "system", "subtype": "away_summary", "content": text,
+                    "uuid": "55555555-0000-4000-8000-0000000000ff",
+                    "timestamp": "2026-09-01T10:40:00.000Z"})
+            },
+        },
+        SubagentMetadataCase {
+            source: Source::Claude,
+            kind: "summary",
+            subagent_message: "SPLICED_SUBAGENT_SENTINEL",
+            record: |text| {
+                json!({"type": "summary", "summary": text,
+                    "leafUuid": "55555555-0000-4000-8000-0000000000fe"})
+            },
+        },
+        SubagentMetadataCase {
+            source: Source::Claude,
+            kind: "nested agent_progress",
+            subagent_message: "SPLICED_SUBAGENT_SENTINEL",
+            record: |text| {
+                json!({"type": "progress", "uuid": "55555555-0000-4000-8000-0000000000fd",
+                    "timestamp": "2026-09-01T10:41:00.000Z",
+                    "data": {"type": "agent_progress", "agentId": "nested",
+                        "message": {"type": "assistant", "message": {"role": "assistant",
+                            "content": [{"type": "text", "text": text}]}}}})
+            },
+        },
+        SubagentMetadataCase {
+            source: Source::Codex,
+            kind: "metadata row",
+            subagent_message: "child answer searchable",
+            record: |text| {
+                json!({"timestamp": "2026-08-01T10:05:00.000Z", "type": "event_msg",
+                    "payload": {"type": "thread_goal_updated",
+                        "goal": {"objective": text, "status": "active", "createdAt": 1}}})
+            },
+        },
+        SubagentMetadataCase {
+            source: Source::Kimi,
+            kind: "metadata row",
+            subagent_message: "kimi child answer searchable",
+            record: |text| {
+                json!({"type": "context.append_message", "time": 1_786_010_402_400_i64,
+                    "message": {"role": "user", "content": [{"type": "text",
+                        "text": format!("<hook_result hook_event=\"Stop\">\n{text}\n</hook_result>")}],
+                        "origin": {"kind": "hook_result", "event": "Stop"}}})
+            },
+        },
+        SubagentMetadataCase {
+            source: Source::Grok,
+            kind: "metadata row",
+            subagent_message: "grok child answer searchable",
+            record: |text| {
+                json!({"timestamp": 1, "method": "session/update", "params": {"sessionId": "s",
+                    "update": {"sessionUpdate": "session_recap", "summary": text},
+                    "_meta": {"agentTimestampMs": 1_070}}})
+            },
+        },
+        SubagentMetadataCase {
+            source: Source::Omp,
+            kind: "metadata row",
+            subagent_message: "OMP sub-agent answer searchable",
+            // The fixture's sub-agent transcript ends with the reply `sa1`.
+            record: |text| {
+                json!({"type": "custom_message", "id": "sm1", "parentId": "sa1",
+                    "timestamp": "2026-01-02T03:04:12.400Z", "customType": "note",
+                    "content": text, "display": true})
+            },
+        },
+        SubagentMetadataCase {
+            source: Source::Omp,
+            kind: "title",
+            subagent_message: "OMP sub-agent answer searchable",
+            record: |text| {
+                json!({"type": "title_change", "id": "st1", "parentId": "sa1",
+                    "timestamp": "2026-01-02T03:04:12.400Z", "title": text})
+            },
+        },
+    ]
+}
+
 /// Copies the directory `from` and everything in it to `to`.
 pub(crate) fn copy_tree(from: &Path, to: &Path) {
     std::fs::create_dir_all(to).unwrap();

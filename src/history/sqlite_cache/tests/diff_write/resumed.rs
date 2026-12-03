@@ -15,7 +15,9 @@ mod pi_log;
 use super::super::search_texts::writable;
 use super::*;
 use crate::clock::TestClock;
-use crate::history::provider::contract_tests::{EarlierRecords, registered_fixtures};
+use crate::history::provider::contract_tests::{
+    EarlierRecords, append_lines, registered_fixtures, subagent_metadata_cases,
+};
 use crate::history::provider::walk::test_support::{link_directory, unlink_directory};
 use crate::history::resumed::{ResumeContext, WholeRead, read_resumed};
 use crate::history::sqlite_cache::CachedSession;
@@ -807,6 +809,66 @@ fn resumed_subagent_keeps_launching_call_for_every_agent_with_subagents() {
         launching_calls > 0,
         "an every-record session's threads name a launching call"
     );
+}
+
+/// A sub-agent transcript of a stored every-record session gains a record
+/// after its last reply: a metadata row, a title, a summary, a nested
+/// `agent_progress` or OMP's usage row. The update reads the transcript's
+/// window alone and stores what a fresh write stores, the parent's token
+/// total included.
+#[test]
+fn record_appended_to_subagent_is_read_as_its_window() {
+    let omp_usage: fn(&str) -> Value = |_| {
+        json!({"type": "usage", "id": "su9", "parentId": "sa1",
+            "timestamp": "2026-01-02T03:04:12.400Z",
+            "usage": {"input": 100, "output": 20, "cacheRead": 0, "cacheWrite": 0}})
+    };
+    let appended = subagent_metadata_cases()
+        .into_iter()
+        .map(|case| (case.source, case.kind, case.record))
+        .chain([(Source::Omp, "usage row", omp_usage)]);
+    for (source, kind, record) in appended {
+        let fixture = registered_fixtures()
+            .into_iter()
+            .find(|fixture| fixture.provider().source() == source)
+            .expect("the agent has a fixture");
+        let (_home, session) = writable(fixture.every_record_session());
+        let stored = Fixture {
+            source,
+            root: root_of(&session),
+            stub: stub_of(&session, 1),
+            _session: None,
+        };
+        let mut cache = TemporaryCache::admitted();
+        cache.admit_storage(storage_of(source)).unwrap();
+        cache
+            .write(&parsed_record(source, &stored.root, &stored.stub))
+            .unwrap();
+        let subagent = &stored.stub.subagents[0];
+        let after_cursor_before = bytes_after_stable_cursor(&cache, &stored, subagent);
+        let line = record("APPENDED_RECORD").to_string();
+        append_lines(subagent, std::slice::from_ref(&line));
+        let updated = Fixture {
+            source,
+            root: root_of(&session),
+            stub: stub_of(&session, 2),
+            _session: None,
+        };
+
+        let update = update_stored(&mut cache, &updated);
+
+        let label = format!("{} with a {kind}", source.label());
+        assert_eq!(update.outcome, Ok(()), "{label}: the session resumes");
+        assert_eq!(
+            update.transcripts_read, 1,
+            "{label}: the read opens the changed sub-agent transcript alone"
+        );
+        assert_eq!(
+            update.bytes_read,
+            after_cursor_before + line.len() as u64 + 1,
+            "{label}: the read reads the sub-agent transcript from its stable cursor on"
+        );
+    }
 }
 
 /// Forty questions and answers, each about `topic`, from 10:03 on: enough

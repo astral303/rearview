@@ -24,11 +24,11 @@ use std::ops::{ControlFlow, Range};
 use std::sync::Arc;
 
 /// One session's search texts, read from the session cache with whitespace
-/// normalised: the dialogue, then sub-agents' text, the sub-agent metadata,
-/// and thinking and tool calls. Each field contains the text outside every
-/// message, then each message's texts in message order, each after a
-/// separator as `full_text` lays out its parts. The title and the summary
-/// are the row's (see [`Conversation::title_and_summary_texts`]).
+/// normalised: the dialogue, then sub-agents' text, and thinking and tool
+/// calls. Each field contains the text outside every message, then each
+/// message's texts in message order, each after a separator as `full_text`
+/// lays out its parts. The title and the summary are the row's (see
+/// [`Conversation::title_and_summary_texts`]).
 pub struct SessionSearchTexts {
     joined: Arc<str>,
     /// Each text's byte range in `joined`.
@@ -56,9 +56,8 @@ pub struct SessionSearchTexts {
     /// The position in `texts` after the last text of each of
     /// [`LAID_OUT_GROUPS`].
     group_ends: [usize; LAID_OUT_GROUPS.len()],
-    /// The positions in `texts` of the texts the viewer shows, all but the
-    /// sub-agent metadata, in the order the viewer shows them: by entry,
-    /// then by place in the entry.
+    /// The positions in `texts` of the texts in the order the viewer shows
+    /// them: by entry, then by place in the entry.
     viewer_order: Box<[u32]>,
 }
 
@@ -166,8 +165,7 @@ impl SessionSearchTexts {
     /// Merges `added` into these texts: `append` wrote `added` in the copy
     /// `generation` and kept the rest. Each field group lays out the kept
     /// texts outside every message, the added ones, the kept texts of
-    /// messages, then the added ones. Every write rewrites the sub-agent
-    /// metadata: `added` alone contains it.
+    /// messages, then the added ones.
     fn with_append(&self, generation: i64, append: &StoredAppend, added: TextsInReadOrder) -> Self {
         let mut added_in_order = added.texts().collect::<Vec<_>>();
         added_in_order.sort_by_key(|(key, _)| *key);
@@ -197,7 +195,7 @@ impl SessionSearchTexts {
                     .partition_point(|placement| placement.is_outside_messages());
             let kept = |positions: Range<usize>| {
                 positions
-                    .filter(|&position| self.placements[position].is_kept_by(group, append))
+                    .filter(|&position| self.placements[position].is_kept_by(append))
                     .map(|position| {
                         (
                             &self.joined[self.texts[position].clone()],
@@ -219,7 +217,7 @@ impl SessionSearchTexts {
 
     /// `texts`, in their layout order: the texts of the copy `generation`,
     /// the last text of each of [`LAID_OUT_GROUPS`] before its `group_ends`.
-    /// The viewer shows them, all but the sub-agent metadata, by their place.
+    /// `viewer_order` sorts them by their place.
     fn of_texts<P: Ord + Copy + Send + Sync>(
         generation: i64,
         texts: &[LaidText<P>],
@@ -227,16 +225,7 @@ impl SessionSearchTexts {
     ) -> Self {
         let placements = texts.iter().map(|&(_, placement, ..)| placement).collect();
         let origins = texts.iter().map(|&(_, _, origin, ..)| origin).collect();
-        let metadata_group = LAID_OUT_GROUPS
-            .iter()
-            .position(|group| *group == FieldGroup::SubagentMetadata)
-            .expect("the sub-agent metadata is laid out");
-        let metadata_start = metadata_group
-            .checked_sub(1)
-            .map_or(0, |before| group_ends[before]);
-        let metadata = metadata_start..group_ends[metadata_group];
         let mut viewer_order = (0..texts.len())
-            .filter(|position| !metadata.contains(position))
             .map(|position| {
                 u32::try_from(position).expect("a session holds fewer than 4 billion texts")
             })
@@ -424,33 +413,16 @@ impl SessionSearchTexts {
         positions
     }
 
-    /// Each text with its origin, in order, but the sub-agent metadata's.
-    /// Test-only: a test compares the viewer's search texts with the list's
-    /// without the sub-agent metadata the viewer doesn't show, and only this
-    /// layout records which texts those are.
+    /// Each text with its origin, in order. The viewer coverage test
+    /// compares these with the viewer's texts; production reads a text by
+    /// its position.
     #[cfg(test)]
-    pub(crate) fn texts_outside_subagent_metadata(&self) -> Vec<(&str, SearchOrigin)> {
-        let metadata = self.group_positions(FieldGroup::SubagentMetadata);
+    pub(crate) fn texts_and_origins(&self) -> Vec<(&str, SearchOrigin)> {
         self.texts
             .iter()
             .zip(&self.origins)
-            .enumerate()
-            .filter(|(index, _)| !metadata.contains(index))
-            .map(|(_, (range, origin))| (&self.joined[range.clone()], *origin))
+            .map(|(range, origin)| (&self.joined[range.clone()], *origin))
             .collect()
-    }
-
-    /// The positions in `texts` of `group`'s texts.
-    #[cfg(test)]
-    fn group_positions(&self, group: FieldGroup) -> std::ops::Range<usize> {
-        let index = LAID_OUT_GROUPS
-            .iter()
-            .position(|laid_out| *laid_out == group)
-            .expect("the group is laid out");
-        let start = index
-            .checked_sub(1)
-            .map_or(0, |before| self.group_ends[before]);
-        start..self.group_ends[index]
     }
 
     /// Every text, each after a separator.
@@ -466,14 +438,13 @@ impl SessionSearchTexts {
 }
 
 /// A text's field group, in the order a parsed row joins its texts:
-/// `full_text`, then `agent_search_text` (sub-agents' text, ending with the
-/// sub-agent metadata), then `thinking_and_tool_call_text`. A row read from
-/// the cache then shows the context line a parsed row shows.
+/// `full_text`, then `agent_search_text` (sub-agents' text), then
+/// `thinking_and_tool_call_text`. A row read from the cache then shows the
+/// context line a parsed row shows.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum FieldGroup {
     Dialogue,
     SubagentText,
-    SubagentMetadata,
     ThinkingAndToolCalls,
     /// Semantic turns are not search texts; a read of search texts doesn't
     /// return any.
@@ -481,10 +452,9 @@ enum FieldGroup {
 }
 
 /// The field groups of search texts, in layout order.
-const LAID_OUT_GROUPS: [FieldGroup; 4] = [
+const LAID_OUT_GROUPS: [FieldGroup; 3] = [
     FieldGroup::Dialogue,
     FieldGroup::SubagentText,
-    FieldGroup::SubagentMetadata,
     FieldGroup::ThinkingAndToolCalls,
 ];
 
@@ -493,7 +463,6 @@ impl FieldGroup {
         match field {
             SearchField::Full => Self::Dialogue,
             SearchField::Agent => Self::SubagentText,
-            SearchField::Supplement => Self::SubagentMetadata,
             SearchField::Thinking => Self::ThinkingAndToolCalls,
             SearchField::Semantic => Self::SemanticTurns,
         }
@@ -522,12 +491,8 @@ impl Placement {
         matches!(self, Self::OutsideMessages { .. })
     }
 
-    /// True when `append` kept the text of `group` at this placement. Every
-    /// write rewrites the sub-agent metadata.
-    fn is_kept_by(self, group: FieldGroup, append: &StoredAppend) -> bool {
-        if group == FieldGroup::SubagentMetadata {
-            return false;
-        }
+    /// True when `append` kept the text at this placement.
+    fn is_kept_by(self, append: &StoredAppend) -> bool {
         match (self, append.first_message) {
             (Self::OutsideMessages { entry }, _) => entry < append.first_entry,
             (Self::Message(_), None) => true,

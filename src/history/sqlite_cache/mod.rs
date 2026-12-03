@@ -936,8 +936,7 @@ impl CacheWriter {
                 entries::insert(&self.cache.connection, session, &keys.places, rows, owner)?;
                 WriteBatch::run(&self.cache.connection, owner, |batch| {
                     require_writing(batch, session)?;
-                    write_malformed_lines(batch, session, entries)?;
-                    write_subagent_metadata(batch, session, record, &keys, &[])
+                    write_malformed_lines(batch, session, entries)
                 })?;
                 None
             }
@@ -1180,11 +1179,10 @@ fn write_transcript_reads(
 }
 
 /// Updates the stored session row `session` to `record`'s, with
-/// `message_count`, and writes its files, their reads, its checkpoint, its
-/// parse errors and its sub-agent metadata parts. Removes the record of the
-/// row's last write as an append: a resumed write records its own after.
-/// Returns the generation it gave the row; a new numbering starts at
-/// `clock`'s wall time.
+/// `message_count`, and writes its files, their reads, its checkpoint and
+/// its parse errors. Removes the record of the row's last write as an
+/// append: a resumed write records its own after. Returns the generation it
+/// gave the row; a new numbering starts at `clock`'s wall time.
 fn write_catalogue_rows(
     connection: &Connection,
     session: i64,
@@ -1205,7 +1203,6 @@ fn write_catalogue_rows(
     statement.raw_execute()?;
     drop(statement);
     let stored_files = positional::SESSION_FILES.stored(connection, session)?;
-    write_subagent_metadata(connection, session, record, keys, &stored_files)?;
     positional::SESSION_FILES.write(
         connection,
         session,
@@ -1287,34 +1284,6 @@ fn write_malformed_lines(
         &entries::malformed_line_rows(&entries.malformed_lines),
         stored,
         |values| table.integer(values, "line_number"),
-    )
-}
-
-/// Writes the sub-agent metadata parts of `record`. `keys` places its files;
-/// `stored_files` are its session's stored files before this write.
-fn write_subagent_metadata(
-    connection: &Connection,
-    session: i64,
-    record: &SessionRecord,
-    keys: &catalogue::CatalogueKeys,
-    stored_files: &[(i64, Vec<rusqlite::types::Value>)],
-) -> Result<()> {
-    let stored_places: HashMap<i64, roots::StoredPath> = stored_files
-        .iter()
-        .map(|(position, values)| Ok((*position, catalogue::file_place_of(values)?)))
-        .collect::<Result<_>>()?;
-    let table = positional::SUBAGENT_METADATA_PARTS;
-    let stored = table.stored(connection, session)?;
-    table.write(
-        connection,
-        session,
-        &catalogue::CatalogueRow::subagent_metadata_rows(keys, &record.subagent_metadata),
-        stored,
-        |values| {
-            Ok(stored_places
-                .get(&table.integer(values, "file_position")?)
-                .cloned())
-        },
     )
 }
 

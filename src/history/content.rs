@@ -2,7 +2,7 @@
 
 use super::Conversation;
 use super::MessageTimes;
-use super::message_texts::{MessageTextBuilder, push_separated};
+use super::message_texts::MessageTextBuilder;
 use super::sqlite_cache::{
     self, CachedSession, CopyRead, HeldCopy, Publication, ScannedCopy, ScannedTurns, SearchField,
     SearchPart, SemanticTurns,
@@ -267,7 +267,6 @@ struct ContentBuilder {
     full: MessageTextBuilder,
     agent: MessageTextBuilder,
     thinking: MessageTextBuilder,
-    supplement: Vec<String>,
     semantic: SemanticTurns,
 }
 
@@ -284,16 +283,12 @@ impl ContentBuilder {
             SearchField::Full => self.full.push(part.ordinal, part.text),
             SearchField::Agent => self.agent.push(part.ordinal, part.text),
             SearchField::Thinking => self.thinking.push(part.ordinal, part.text),
-            SearchField::Supplement => self.supplement.push(part.text),
             SearchField::Semantic => push_semantic_turn(&mut self.semantic, part),
         }
     }
 
     fn holds_search_texts(&self) -> bool {
-        !(self.full.is_empty()
-            && self.agent.is_empty()
-            && self.thinking.is_empty()
-            && self.supplement.is_empty())
+        !(self.full.is_empty() && self.agent.is_empty() && self.thinking.is_empty())
     }
 
     fn finish(self, row: &mut Conversation) {
@@ -317,9 +312,6 @@ impl ContentBuilder {
             row.thinking_and_tool_call_text,
             row.message_text_starts.thinking_and_tool_call_text,
         ) = self.thinking.finish(row.message_count, identity);
-        for text in self.supplement {
-            push_separated(&mut row.agent_search_text, &text);
-        }
         row.search_text_lower = crate::search::normalize_for_search(&row.full_text);
     }
 }

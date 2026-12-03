@@ -8009,17 +8009,11 @@ mod tests {
         sessions: &CachedClaudeSessions,
         change: fn(&Path),
     ) -> Result<String> {
-        use crate::history::sqlite_cache::connection::test_hooks::{
-            ReaderOpening, run_as_a_reader_opens,
-        };
+        use crate::history::sqlite_cache::connection::test_hooks::run_as_a_reader_opens;
         let base = sessions.cache_base.path().to_path_buf();
         // The command's load opens its readers on other threads; the ranking
         // opens its first reader on the command's thread.
-        let changed = run_as_a_reader_opens(
-            sessions.cache_base.path(),
-            ReaderOpening::OnThisThread(1),
-            move || change(&base),
-        );
+        let changed = run_as_a_reader_opens(sessions.cache_base.path(), 1, move || change(&base));
 
         let output = sessions.execute_beside_another_refresh(&["search", "question", "--all"]);
 
@@ -8102,9 +8096,7 @@ mod tests {
     /// hit read doesn't open a reader.
     #[test]
     fn separators_only_query_doesnt_read_a_transcript() {
-        use crate::history::sqlite_cache::connection::test_hooks::{
-            ReaderOpening, run_as_a_reader_opens,
-        };
+        use crate::history::sqlite_cache::connection::test_hooks::run_as_a_reader_opens;
         use crate::search::test_fixtures::cached_claude_sessions;
         let sessions = cached_claude_sessions(&[
             ("first", october_messages(&["zebrafish - one"])),
@@ -8123,8 +8115,7 @@ mod tests {
             &TestClock::default(),
         )
         .unwrap();
-        let reader =
-            run_as_a_reader_opens(sessions.cache_path(), ReaderOpening::OnThisThread(1), || {});
+        let reader = run_as_a_reader_opens(sessions.cache_path(), 1, || {});
 
         let reads = ranking
             .ranked

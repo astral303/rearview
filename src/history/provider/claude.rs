@@ -1327,8 +1327,8 @@ pub(crate) mod tests {
 
     /// The row is the session plus its sub-agent transcripts, the nested one
     /// (`spawnDepth: 2`) included: their turns numbered as `agent read`
-    /// numbers them, their tokens summed, and their text searchable by the
-    /// agent CLI but not by the list. A second load restores the same row
+    /// numbers them, their tokens summed, and their text in the session's
+    /// sub-agent text, not its dialogue. A second load restores the same row
     /// from the cache.
     #[test]
     fn claude_session_lists_once_with_its_sub_agents_merged_in() {

@@ -2,11 +2,16 @@
 //! session, read from a session cache into memory. It finds each marker, as
 //! `agent search` does, unquoted and quoted: in the dialogue, a tool call's
 //! header or body, thinking or a sub-agent's text. Neither finds a hidden
-//! marker. A found marker's context line shows the marker, and a query
-//! the dialogue matches shows the dialogue.
+//! marker, nor a sub-agent transcript's title, summary, metadata rows or
+//! nested `agent_progress`. A found marker's context line shows the marker,
+//! and a query the dialogue matches shows the dialogue.
 
 use crate::history::Conversation;
-use crate::history::provider::contract_tests::{AgentSession, every_record_sessions};
+use crate::history::provider::SessionStub;
+use crate::history::provider::contract_tests::{
+    AgentSession, ProviderFixture, append_lines, every_record_sessions, list_row, load_under,
+    registered_fixtures, subagent_metadata_cases,
+};
 use crate::search::evidence::build_lexical_evidence;
 use crate::search::lexical::{agent_search, precompute_agent_search_text};
 use crate::search::literal::Literal;
@@ -15,6 +20,7 @@ use crate::search::query::ParsedQuery;
 use crate::search::test_fixtures::{cached_claude_sessions, october};
 use crate::search::{SearchTextsInMemory, precompute_search_text, search_with_texts};
 use crate::time_filter::TimeFilter;
+use serde_json::Value;
 
 /// One session's row as the session list holds it: read from a session
 /// cache, with its search texts in memory.
@@ -199,5 +205,121 @@ fn context_line_shows_dialogue_hit_and_tool_call_only_for_term_dialogue_doesnt_h
     assert!(
         tool_call_line.contains("grep needle haystack.txt"),
         "a term the dialogue doesn't hold shows the tool call: {tool_call_line:?}"
+    );
+}
+
+const SUBAGENT_METADATA_SENTINEL: &str = "SUBAGENT_METADATA_SENTINEL";
+
+/// `fixture`'s every-record session written under `home`, its first
+/// sub-agent transcript ending with `record`. Returns the session's stub.
+fn every_record_session_with_subagent_record(
+    fixture: &dyn ProviderFixture,
+    home: &std::path::Path,
+    record: &Value,
+) -> SessionStub {
+    let session = fixture.every_record_session();
+    fixture.write_every_record_session(home, &session);
+    let stub = fixture
+        .discover_under(home)
+        .into_iter()
+        .find(|stub| !stub.subagents.is_empty())
+        .expect("the every-record session has a sub-agent");
+    append_lines(&stub.subagents[0], &[record.to_string()]);
+    stub
+}
+
+/// True when the agent's read of the sub-agent transcript at `path` has an
+/// entry containing `text`: the agent's format reads the appended record.
+fn subagent_transcript_has_entry_containing(
+    fixture: &dyn ProviderFixture,
+    path: &std::path::Path,
+    text: &str,
+) -> bool {
+    let projection = fixture
+        .storage()
+        .transcript_reader()
+        .read_whole(crate::history::FOR_FIXTURES, path)
+        .unwrap()
+        .expect("the sub-agent transcript is in the agent's format");
+    projection
+        .entries
+        .iter()
+        .any(|(_, entry)| serde_json::to_string(entry).unwrap().contains(text))
+}
+
+/// The positions in `rows` of the sessions the session list's search finds
+/// for `query`, then of those `agent search` counts in its `matched=`.
+fn sessions_found_by_list_and_agent_search(
+    rows: &[Conversation],
+    query: &str,
+) -> (Vec<usize>, Vec<usize>) {
+    let now = october(20, 12);
+    let list = search_with_texts(
+        rows,
+        &precompute_search_text(rows),
+        &SearchTextsInMemory::read(rows),
+        query,
+        now,
+    );
+    let agent = agent_search(
+        rows,
+        &precompute_agent_search_text(rows, &TimeFilter::default()),
+        query,
+        now,
+    );
+    (list, agent)
+}
+
+#[test]
+fn session_matched_only_in_subagent_metadata_isnt_found_by_list_or_agent_search() {
+    let mut gaps = Vec::new();
+    for case in subagent_metadata_cases() {
+        let (source, kind) = (case.source, case.kind);
+        let fixture = registered_fixtures()
+            .into_iter()
+            .find(|fixture| fixture.provider().source() == source)
+            .expect("the agent has a fixture");
+        let home = tempfile::tempdir().unwrap();
+        let stub = every_record_session_with_subagent_record(
+            fixture,
+            home.path(),
+            &(case.record)(SUBAGENT_METADATA_SENTINEL),
+        );
+        assert!(
+            subagent_transcript_has_entry_containing(
+                fixture,
+                &stub.subagents[0],
+                SUBAGENT_METADATA_SENTINEL
+            ),
+            "{source:?}: the sub-agent transcript's read has the appended {kind}"
+        );
+        let cache = tempfile::tempdir().unwrap();
+        let cached = load_under(fixture, home.path(), cache.path());
+        let uncached = vec![list_row(source, &stub.locator, &stub.subagents)];
+        for (rows, read) in [(cached, "cached"), (uncached, "parsed")] {
+            let (list, agent_counted) =
+                sessions_found_by_list_and_agent_search(&rows, SUBAGENT_METADATA_SENTINEL);
+            if !list.is_empty() || !agent_counted.is_empty() {
+                gaps.push(format!(
+                    "{source:?} {read}: the list finds {list:?} and `agent search` counts \
+                     {agent_counted:?} for the sub-agent's {kind}"
+                ));
+            }
+            let (list, agent_counted) =
+                sessions_found_by_list_and_agent_search(&rows, case.subagent_message);
+            if list.is_empty() || list != agent_counted {
+                gaps.push(format!(
+                    "{source:?} {read} with a {kind}: the list finds {list:?} and \
+                     `agent search` counts {agent_counted:?} for the sub-agent's message"
+                ));
+            }
+        }
+    }
+
+    assert!(
+        gaps.is_empty(),
+        "neither search finds a session by a sub-agent's title, summary, metadata row or \
+         nested agent_progress, and both find it by the sub-agent's message:\n{}",
+        gaps.join("\n")
     );
 }

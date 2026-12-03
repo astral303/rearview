@@ -7,9 +7,8 @@ use crate::error::Result;
 use rusqlite::{Connection, OptionalExtension, params};
 
 /// A resumed write's record in `session_appends`. The write rewrote the
-/// search texts of messages from `first_message` on, those outside every
-/// message of entries from `first_entry` on, and the sub-agent metadata; it
-/// kept every other search text.
+/// search texts of messages from `first_message` on and those outside every
+/// message of entries from `first_entry` on; it kept every other search text.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct StoredAppend {
     /// The write rewrote the texts of the messages numbered from this
