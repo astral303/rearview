@@ -788,6 +788,10 @@ pub(crate) mod tests {
         std::fs::write(path, format!("{user}\n{assistant}\n")).unwrap();
     }
 
+    /// The project directory of the every-record session, below
+    /// `tests/fixtures/claude`.
+    pub(crate) const EVERY_RECORD_DIRECTORY: &str = "-tmp-claude-every-record-fixture";
+
     /// The `agentId` of the sub-agent the contract fixture writes.
     const SUBAGENT: &str = "a1111111111111111";
     /// The `agentId` of the sub-agent [`SUBAGENT`] ran.
@@ -925,7 +929,8 @@ pub(crate) mod tests {
 
         fn every_record_session(&self) -> AgentSession {
             let session = Path::new(env!("CARGO_MANIFEST_DIR"))
-                .join("tests/fixtures/claude/-tmp-claude-every-record-fixture")
+                .join("tests/fixtures/claude")
+                .join(EVERY_RECORD_DIRECTORY)
                 .join("5c0f1a2b-3d4e-4f60-8172-93a4b5c6d7e8.jsonl");
             let subagents = subagent_transcripts(&SystemLister, &session, None);
             assert_eq!(

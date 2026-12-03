@@ -33,6 +33,11 @@ pub(crate) struct LineSplits {
 }
 
 impl LineSplits {
+    /// The transcript at `path` as it is now.
+    pub(crate) fn of(path: &Path) -> Self {
+        Self::with_bytes(path, std::fs::read(path).unwrap())
+    }
+
     /// The transcript at `path`, whole as `bytes`.
     pub(crate) fn with_bytes(path: &Path, bytes: Vec<u8>) -> Self {
         Self {
