@@ -9,6 +9,10 @@ use std::path::Path;
 /// An action the user takes with a key, a click or a menu row.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum UserAction {
+    /// Open the selected session in the viewer.
+    Open,
+    /// Select the selected session and exit.
+    Select,
     /// A session action, on the session the open menu acts on, or else the
     /// session the keys act on.
     OnSession(SessionAction),
@@ -57,10 +61,20 @@ impl App {
     /// its actions as it read them on opening.
     pub fn availability(&self, action: UserAction) -> ActionAvailability {
         match action {
+            UserAction::Open | UserAction::Select => self.list_wait(),
             UserAction::OnSession(action) => match &self.dialog_mode {
                 DialogMode::ActionsMenu { availability, .. } => availability.of(action),
                 _ => self.session_action_availability(self.session_to_act_on().as_deref(), action),
             },
+        }
+    }
+
+    /// Waiting while the list loads, available otherwise.
+    fn list_wait(&self) -> ActionAvailability {
+        if self.is_loading() {
+            ActionAvailability::Waiting(Wait::ListLoading)
+        } else {
+            ActionAvailability::Available
         }
     }
 
@@ -169,6 +183,10 @@ impl App {
 /// when the press doesn't show a status.
 fn wait_status_message(action: UserAction, wait: Wait) -> Option<&'static str> {
     match (action, wait) {
+        (UserAction::Open, Wait::ListLoading) => Some("Open is unavailable while the list loads"),
+        (UserAction::Select, Wait::ListLoading) => {
+            Some("Select is unavailable while the list loads")
+        }
         (UserAction::OnSession(SessionAction::Rename), Wait::ListLoading) => {
             Some("Rename is unavailable while the list loads")
         }

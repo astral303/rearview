@@ -228,6 +228,22 @@ const ACTIONS_KEY: &str = "^X";
 /// The status bar's name for `Ctrl+R`; the refresh key has no setting.
 const REFRESH_KEY: &str = "^R";
 
+/// The key and label styles of `action`'s hint: lit when a press runs it,
+/// dimmed otherwise.
+fn hint_styles(app: &App, action: UserAction) -> (Style, Style) {
+    if app.availability(action) == ActionAvailability::Available {
+        (
+            Style::default().fg(rgb(th().accent)),
+            Style::default().fg(rgb(th().text_muted)),
+        )
+    } else {
+        (
+            Style::default().fg(rgb(th().dim_key)),
+            Style::default().fg(rgb(th().dim_label)),
+        )
+    }
+}
+
 fn render_list_status_bar(frame: &mut Frame, app: &App, area: Rect) {
     let is_loading = app.is_loading();
 
@@ -249,6 +265,7 @@ fn render_list_status_bar(frame: &mut Frame, app: &App, area: Rect) {
         None => {}
     }
 
+    let (open_key, open_label) = hint_styles(app, UserAction::Open);
     let (action_key, action_label) = if is_loading {
         (dim_key_style, dim_label_style)
     } else {
@@ -262,8 +279,8 @@ fn render_list_status_bar(frame: &mut Frame, app: &App, area: Rect) {
 
     let mut spans = vec![
         Span::raw("  "),
-        Span::styled("Enter", action_key),
-        Span::styled(" open  ", action_label),
+        Span::styled("Enter", open_key),
+        Span::styled(" open  ", open_label),
         Span::styled(ACTIONS_KEY, action_key),
         Span::styled(" actions  ", action_label),
     ];

@@ -1093,13 +1093,12 @@ impl App {
     }
 
     /// Ask to open the selected session on the next frame; false when nothing
-    /// is pending. While the list loads, show that open is unavailable.
+    /// is pending.
     pub fn request_open(&mut self) -> bool {
         if !matches!(self.app_mode, AppMode::List) || self.dialog_mode != DialogMode::None {
             return false;
         }
-        if self.is_loading() {
-            self.set_status_until_loaded("Open is unavailable while the list loads");
+        if !self.check_available(UserAction::Open) {
             return false;
         }
         let Some(&index) = self
@@ -1158,11 +1157,9 @@ impl App {
             .narrowed_to(passage, &self.list_window)
     }
 
-    /// The action that selects the selected session and exits. While the
-    /// list loads, show that select is unavailable.
+    /// The action that selects the selected session and exits.
     fn request_select(&mut self) -> Option<Action> {
-        if self.is_loading() {
-            self.set_status_until_loaded("Select is unavailable while the list loads");
+        if !self.check_available(UserAction::Select) {
             return None;
         }
         self.get_selected_path().map(Action::Select)
