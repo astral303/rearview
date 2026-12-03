@@ -320,18 +320,11 @@ fn read_subagent(_admitted: Admitted, path: &Path) -> Result<Option<SubagentRead
         return Ok(None);
     }
     let sidecar = SubagentSidecar::read(path);
-    let entries = subagent_report::fold_delivered_handbacks(
-        subagent_report::without_handback_reminder(transcript.entries),
-    );
-    let started = entries
-        .iter()
-        .find_map(|(_, entry)| entry.timestamp())
-        .unwrap_or_default()
-        .to_owned();
+    let shaped = SubagentEntries::of(transcript.entries, &sidecar);
     let header = SessionHeader {
         version: 0,
         id: session_id_of(path).unwrap_or_default().to_owned(),
-        timestamp: started,
+        timestamp: shaped.started,
         cwd: PathBuf::new(),
         thread_label: Some(subagent_label(path, &sidecar)),
         subagent_identity: SubagentIdentity {
@@ -345,7 +338,7 @@ fn read_subagent(_admitted: Admitted, path: &Path) -> Result<Option<SubagentRead
             source: Source::Claude,
             header,
             title: None,
-            entries: subagent_launch::without_fork_copies(entries, &sidecar),
+            entries: shaped.entries,
             leaf_id: None,
             malformed_lines: transcript
                 .malformed_lines
@@ -361,16 +354,42 @@ fn read_subagent(_admitted: Admitted, path: &Path) -> Result<Option<SubagentRead
     }))
 }
 
+/// A sub-agent transcript's entries as its thread shows them, and the
+/// thread's start.
+struct SubagentEntries {
+    entries: Vec<(RecordLine, LogEntry)>,
+    /// The time of the first entry that has one, a fork's copy of its
+    /// launching call included.
+    started: String,
+}
+
+impl SubagentEntries {
+    /// `entries`, read from a sub-agent transcript whose sidecar is
+    /// `sidecar`, without the hand-back reminder, with each delivered
+    /// hand-back folded and without a fork's copies of its launching call.
+    fn of(entries: Vec<(RecordLine, LogEntry)>, sidecar: &SubagentSidecar) -> Self {
+        let entries = subagent_report::fold_delivered_handbacks(
+            subagent_report::without_handback_reminder(entries),
+        );
+        let started = entries
+            .iter()
+            .find_map(|(_, entry)| entry.timestamp())
+            .unwrap_or_default()
+            .to_owned();
+        Self {
+            entries: subagent_launch::without_fork_copies(entries, sidecar),
+            started,
+        }
+    }
+}
+
 /// `entries`, a window of the sub-agent transcript at `path`, as its thread
-/// shows them: as [`read_subagent`] shapes them.
+/// shows them.
 fn subagent_window_entries(
     path: &Path,
     entries: Vec<(RecordLine, LogEntry)>,
 ) -> Vec<(RecordLine, LogEntry)> {
-    let entries = subagent_report::fold_delivered_handbacks(
-        subagent_report::without_handback_reminder(entries),
-    );
-    subagent_launch::without_fork_copies(entries, &SubagentSidecar::read(path))
+    SubagentEntries::of(entries, &SubagentSidecar::read(path)).entries
 }
 
 /// True for a sub-agent's transcript: Claude keeps every one, nested ones
