@@ -14,13 +14,15 @@ use std::collections::{HashMap, HashSet};
 
 /// `query`'s counts over the search texts of each conversation at `indices`,
 /// each of which the session cache holds, by index: for the session list,
-/// from the texts held in memory, and none for a session without texts
-/// held; for `agent search`, from the cache. Without a time window, the
-/// counts also hold the row's title and summary, and a literal in a
-/// conversation's project name counts as found. For `agent search`, also
-/// the hit messages of each conversation read from the cache.
+/// from the texts held in memory of the messages `searchable` keeps, and
+/// none for a session without texts held; for `agent search`, from the
+/// cache. Without a time window, the counts also hold the row's title and
+/// summary, and a literal in a conversation's project name counts as found.
+/// For `agent search`, also the hit messages of each conversation read from
+/// the cache.
 pub(super) fn collect_all<C: Borrow<Conversation> + Sync>(
     conversations: &[C],
+    searchable: &[SearchableConversation],
     indices: &[usize],
     surface: SearchSurface<'_>,
     query: &RawQuery<'_>,
@@ -34,7 +36,10 @@ pub(super) fn collect_all<C: Borrow<Conversation> + Sync>(
         .partition(|(_, texts)| texts.is_some());
     let held = held
         .into_iter()
-        .filter_map(|(index, texts)| Some((index, texts?)))
+        .filter_map(|(index, texts)| {
+            let messages = searchable[index].messages_inside_window.as_deref();
+            Some(chunked::CountedTexts::of_messages(index, texts?, messages))
+        })
         .collect::<Vec<_>>();
     let mut counts = chunked::count_held(&held, query);
     let stored = stored
@@ -56,8 +61,12 @@ pub(super) fn collect_all<C: Borrow<Conversation> + Sync>(
                 failed: Vec::new(),
             }
         }
-        SearchSurface::Agent { retrieval, .. } => {
-            let mut found = count_stored(conversations, &stored, surface, query, retrieval)?;
+        SearchSurface::Agent {
+            window,
+            retrieval,
+            scope,
+        } => {
+            let mut found = count_stored(conversations, &stored, window, scope, query, retrieval)?;
             found.counts.extend(counts);
             found
         }
@@ -65,7 +74,7 @@ pub(super) fn collect_all<C: Borrow<Conversation> + Sync>(
     for counts in stored.counts.values_mut() {
         counts.texts_contain_term = counts.contains_a_term();
     }
-    if !surface.window().is_active() {
+    if !matches!(surface, SearchSurface::Agent { window, .. } if window.is_active()) {
         let mut matcher = query.matcher();
         for (index, counts) in &mut stored.counts {
             let conversation = conversations[*index].borrow();
@@ -106,7 +115,8 @@ impl StoredCounts {
 }
 
 /// `query`'s counts over the search texts of each conversation at `indices`,
-/// read from the session cache in one scan, by index. A conversation's
+/// read from the session cache in one scan of the selection `scope`, by
+/// index; with `window` active, of the messages inside it. A conversation's
 /// counts hold the texts holding some of the query, and `has_text` is true
 /// when any text it holds has more than whitespace. Also each conversation's
 /// messages holding every term `retrieval` requires. A session another write
@@ -116,7 +126,8 @@ impl StoredCounts {
 fn count_stored<C: Borrow<Conversation>>(
     conversations: &[C],
     indices: &[usize],
-    surface: SearchSurface<'_>,
+    window: &TimeFilter,
+    scope: ScanScope,
     query: &RawQuery<'_>,
     retrieval: &RetrievalTerms,
 ) -> Result<StoredCounts> {
@@ -137,13 +148,12 @@ fn count_stored<C: Borrow<Conversation>>(
         .iter()
         .map(|&index| cached_copy(conversations[index].borrow()))
         .collect::<Vec<_>>();
-    let window = surface.window();
     let scanned = scan_search_texts(
         &copies,
-        &window,
-        surface.scan_scope(),
+        window,
+        scope,
         || BodyCounter::new(query),
-        |_, held| Ok((held.generation(), count_alone(held, &window, query)?)),
+        |_, held| Ok((held.generation(), count_alone(held, window, query)?)),
     )?;
     let counts = &mut stored.counts;
     let required = query.required_terms(retrieval);

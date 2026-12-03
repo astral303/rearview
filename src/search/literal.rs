@@ -1,6 +1,8 @@
+use crate::agent::refs::MessageRange;
 use crate::history::Conversation;
 use crate::history::message_texts::push_separated;
 use crate::search::byte_search::{AsciiCaselessFinder, NonAsciiCapitals};
+#[cfg(test)]
 use crate::time_filter::TimeFilter;
 use chrono::{DateTime, Local};
 use memchr::memmem;
@@ -584,6 +586,7 @@ pub fn build_literal_corpus<C: Borrow<Conversation> + Sync>(
 /// [`build_literal_corpus`] without an active `window`. With `window`
 /// active, each session's entry contains only the text of its messages
 /// inside the window.
+#[cfg(test)]
 pub fn build_literal_corpus_within<C: Borrow<Conversation> + Sync>(
     conversations: &[C],
     window: &TimeFilter,
@@ -595,13 +598,30 @@ pub fn build_literal_corpus_within<C: Borrow<Conversation> + Sync>(
         .par_iter()
         .enumerate()
         .map(|(index, conversation)| {
-            let mut text = String::new();
-            for search_text in conversation.borrow().texts_within(window).into_array() {
-                push_separated(&mut text, &search_text);
+            let conversation = conversation.borrow();
+            let messages = conversation.message_times.ranges_within(window);
+            LiteralCorpusEntry {
+                index,
+                text: literal_text_of(conversation, Some(&messages)),
             }
-            LiteralCorpusEntry { index, text }
         })
         .collect()
+}
+
+/// The text quoted text matches in `conversation`: [`literal_text`], or of
+/// its messages numbered `messages` alone.
+pub(crate) fn literal_text_of(
+    conversation: &Conversation,
+    messages: Option<&[MessageRange]>,
+) -> String {
+    let Some(messages) = messages else {
+        return literal_text(conversation);
+    };
+    let mut text = String::new();
+    for search_text in conversation.texts_of(messages).into_array() {
+        push_separated(&mut text, &search_text);
+    }
+    text
 }
 
 pub fn matches_all_literals(text: &str, literals: &[Literal]) -> bool {

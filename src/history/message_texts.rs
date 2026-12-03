@@ -3,7 +3,6 @@
 
 use super::Conversation;
 use crate::agent::refs::MessageRange;
-use crate::time_filter::TimeFilter;
 use serde::{Deserialize, Serialize};
 use std::borrow::Cow;
 use std::ops::Range;
@@ -113,10 +112,6 @@ impl<'a> WindowTexts<'a> {
 }
 
 impl Conversation {
-    pub fn texts_within(&self, window: &TimeFilter) -> WindowTexts<'_> {
-        self.texts_of(&self.message_times.ranges_within(window))
-    }
-
     pub fn texts_of(&self, ranges: &[MessageRange]) -> WindowTexts<'_> {
         let starts = &self.message_text_starts;
         WindowTexts {

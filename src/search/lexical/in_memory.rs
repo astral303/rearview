@@ -5,6 +5,7 @@
 
 use super::raw::{LineBreaks, SearchedText, holds_character_lowercasing_to_ascii};
 use super::stops::LinedText;
+use crate::agent::refs::MessageRange;
 use crate::error::Result;
 use crate::history::Conversation;
 use crate::history::message_texts::PADDED_MESSAGE_SEPARATOR;
@@ -384,6 +385,32 @@ impl SessionSearchTexts {
     /// The byte length of each text, in layout order.
     pub(super) fn text_lengths(&self) -> impl ExactSizeIterator<Item = usize> + '_ {
         self.texts.iter().map(|range| range.len())
+    }
+
+    /// The byte length of the text at `position` in layout order.
+    pub(super) fn text_length(&self, position: usize) -> usize {
+        self.texts[position].len()
+    }
+
+    /// The positions in layout order of the texts of the messages `messages`
+    /// numbers, in runs. Leaves out the texts outside every message.
+    pub(super) fn positions_of_messages(&self, messages: &[MessageRange]) -> Vec<Range<usize>> {
+        let mut positions = Vec::new();
+        let mut group_start = 0;
+        for &group_end in &self.group_ends {
+            let group = &self.placements[group_start..group_end];
+            for range in messages {
+                let start =
+                    group.partition_point(|&placement| placement < Placement::Message(range.start));
+                let end =
+                    group.partition_point(|&placement| placement <= Placement::Message(range.end));
+                if start < end {
+                    positions.push(group_start + start..group_start + end);
+                }
+            }
+            group_start = group_end;
+        }
+        positions
     }
 
     /// Each text with its origin, in order, but the sub-agent metadata's.
