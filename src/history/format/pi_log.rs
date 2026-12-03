@@ -7,14 +7,16 @@
 mod tools;
 
 use super::dropped::{DroppedRecords, SkippedKinds};
-use super::lines::{self, LineCursor, LineReadEnd, visit_line_spans_from};
+use super::lines::{
+    self, LineCursor, LinePass, LineReadEnd, ResumableLines, visit_line_spans_from,
+};
 use super::{
     EarlierTurns, RecordLine, SessionFormat, SessionHeader, SessionProjection, append_exit_code,
     append_output_note, at_own_lines, rfc3339_from_millis, trim_blank_lines,
 };
 use crate::agent::transcript::tool_result_text;
 use crate::error::{AppError, Result};
-use crate::history::provider::{ResumedWindow, Resumption, TranscriptRead, TranscriptReader};
+use crate::history::provider::{Resumption, TranscriptRead, TranscriptReader};
 use crate::history::{MalformedLine, ParsePermit, Source};
 use crate::log_entry::{
     AssistantMessage, ContentBlock, LogEntry, TokenUsage, Tool, UserContent, UserMessage,
@@ -26,7 +28,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use std::collections::{HashMap, HashSet};
 use std::fs::{File, OpenOptions};
-use std::io::{BufRead, BufReader, Seek, SeekFrom, Write};
+use std::io::{BufRead, BufReader, Seek, Write};
 use std::path::{Path, PathBuf};
 
 const MAX_SUPPORTED_VERSION: u64 = 3;
@@ -610,7 +612,7 @@ impl ShownBranch {
 /// The state a read of a Pi-family log carries to the next read, at the
 /// stable cursor.
 #[derive(Clone, Debug, Deserialize, Serialize)]
-struct LogState {
+pub(super) struct LogState {
     version: u64,
     /// True for a log read as OMP's.
     is_omp: bool,
@@ -623,6 +625,12 @@ struct LogState {
 impl LogState {
     fn source(&self) -> Source {
         if self.is_omp { Source::Omp } else { Source::Pi }
+    }
+
+    /// The offset the rewrite check starts at: past the title slot, which
+    /// OMP rewrites in place.
+    fn rewrite_check_start(&self) -> u64 {
+        self.slot_end
     }
 }
 
@@ -658,16 +666,6 @@ fn log_read_end(
             ..state.clone()
         },
     })
-}
-
-/// The [`TranscriptRead`] the next read resumes from, with the rewrite check
-/// starting after the title slot.
-fn log_transcript_read(
-    end: &LineReadEnd<LogState>,
-    identity: Vec<u8>,
-    file: &mut (impl std::io::Read + Seek),
-) -> Result<TranscriptRead> {
-    Ok(end.transcript_read_checked_after(identity, file, end.stable_state.slot_end)?)
 }
 
 /// One reader of the Pi-family log, bound to the source it speaks for.
@@ -742,7 +740,11 @@ fn parse_reader(
                 leaf: None,
             };
             match log_read_end(&raw.entries, &branch, *records_start, cursor, &state) {
-                Some(end) => log_transcript_read(&end, identity.clone(), &mut reader)?,
+                Some(end) => end.transcript_read_checked_after(
+                    identity.clone(),
+                    &mut reader,
+                    end.stable_state.rewrite_check_start(),
+                )?,
                 None => TranscriptRead::full_read(),
             }
         }
@@ -802,7 +804,10 @@ impl TranscriptReader for PiLogFormat {
         if slot_end != Some(state.slot_end) {
             return Ok(true);
         }
-        Ok(lines::rewrite_check_after(&mut file, state.slot_end, cursor)? != read.rewrite_check)
+        Ok(
+            lines::rewrite_check_after(&mut file, state.rewrite_check_start(), cursor)?
+                != read.rewrite_check,
+        )
     }
 
     fn read_from(
@@ -811,46 +816,7 @@ impl TranscriptReader for PiLogFormat {
         source: &Path,
         read: &TranscriptRead,
     ) -> Result<Resumption> {
-        permit.admit(source);
-        let (Some(stable_cursor), Ok(state)) = (
-            LineCursor::decode(&read.stable_cursor),
-            serde_json::from_slice::<LogState>(&read.parser_state),
-        ) else {
-            return Ok(Resumption::FullRead);
-        };
-        let mut reader = BufReader::new(File::open(source)?);
-        reader.seek(SeekFrom::Start(stable_cursor.offset))?;
-        let mut raw = RawEntries::after(
-            state.version,
-            state.source(),
-            state.leaf.clone(),
-            DroppedRecords::default(),
-        );
-        let cursor = visit_log_lines(&mut reader, stable_cursor, |line| raw.push_line(line))?;
-        let branch = ShownBranch::of(&raw.entries);
-        let Some(end) = log_read_end(&raw.entries, &branch, stable_cursor, cursor, &state) else {
-            return Ok(Resumption::ChangesEarlierEntry);
-        };
-        let entries = raw.take_shown(&branch);
-        let bytes_read = reader
-            .get_ref()
-            .metadata()?
-            .len()
-            .saturating_sub(stable_cursor.offset);
-        Ok(Resumption::Window(ResumedWindow {
-            start_line: stable_cursor.line,
-            entries: at_own_lines(entries),
-            malformed_lines: raw
-                .malformed_lines
-                .into_iter()
-                .map(|line_number| MalformedLine {
-                    line_number,
-                    detail: None,
-                })
-                .collect(),
-            read: log_transcript_read(&end, read.identity.clone(), reader.get_mut())?,
-            bytes_read,
-        }))
+        lines::read_lines_from(self, permit, source, read)
     }
 
     fn read_whole(
@@ -871,6 +837,44 @@ impl TranscriptReader for PiLogFormat {
             .map(|(line, entry)| (RecordLine::from(line), entry))
             .into_iter()
             .collect())
+    }
+}
+
+impl ResumableLines for PiLogFormat {
+    type State = LogState;
+
+    fn read_on(
+        &self,
+        _source: &Path,
+        reader: &mut BufReader<File>,
+        from: LineCursor,
+        state: LogState,
+    ) -> Result<LinePass<LogState>> {
+        let mut raw = RawEntries::after(
+            state.version,
+            state.source(),
+            state.leaf.clone(),
+            DroppedRecords::default(),
+        );
+        let cursor = visit_log_lines(reader, from, |line| raw.push_line(line))?;
+        let branch = ShownBranch::of(&raw.entries);
+        let Some(end) = log_read_end(&raw.entries, &branch, from, cursor, &state) else {
+            return Ok(LinePass::ChangesEarlierEntry);
+        };
+        let entries = raw.take_shown(&branch);
+        Ok(LinePass::Read {
+            entries: at_own_lines(entries),
+            malformed_lines: raw
+                .malformed_lines
+                .into_iter()
+                .map(MalformedLine::without_detail)
+                .collect(),
+            end,
+        })
+    }
+
+    fn rewrite_check_start(&self, state: &LogState) -> u64 {
+        state.rewrite_check_start()
     }
 }
 
