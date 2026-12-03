@@ -490,7 +490,7 @@ fn run_with(
         // texts in memory.
         let (searchable, texts) = perf.time("search-data", || {
             (
-                search::precompute_search_text(&conversations),
+                search::precompute_search_text_within(&conversations, &time_filter),
                 search::SearchTextsInMemory::read(&conversations),
             )
         });
@@ -1604,7 +1604,7 @@ mod agent_command_tests {
                 times: None,
                 addresses: Some(agent::address::HitAddresses {
                     hit: agent::refs::ThreadRange::one(agent::refs::Thread::Parent, 2),
-                    thread_length: 3,
+                    last_readable: 3,
                 }),
                 line: None,
             }],

@@ -16,14 +16,15 @@ use crate::agent::service::{
     AgentService, ScopedSessions, lexically_rank_scoped, read_hit_messages,
 };
 use crate::agent::test_support::{agent_command, atom};
-use crate::clock::{Clock, TestClock};
+use crate::clock::{Clock, TestClock, Zone};
 use crate::history::WaitStatus;
 use crate::history::path::CanonicalDirectories;
 use crate::search::mode::SearchMode;
-use crate::search::{SearchTextsInMemory, precompute_search_text, try_debug_search};
+use crate::search::{SearchTextsInMemory, precompute_search_text_within, try_debug_search};
 use crate::semantic::rank::RankedHits;
 use crate::time_filter::TimeFilter;
 use crate::tui::claude_home::ClaudeHome;
+use chrono::DateTime;
 use serde_json::{Value, json};
 
 const LINE: &str = "self.assertNotIn(\"Fix Version\", fields)";
@@ -114,13 +115,13 @@ impl AuthorAndReaders {
     }
 
     /// The session ID of each session the session list's search shows for
-    /// `query`, best first, with its score.
-    fn listed(&self, query: &str) -> Vec<(String, f64)> {
+    /// `query` under `window`, best first, with its score.
+    fn listed(&self, query: &str, window: &TimeFilter) -> Vec<(String, f64)> {
         let rows = self.home.rows(&self.home.environment());
         let now = TestClock::default().wall().with_timezone(&chrono::Local);
         try_debug_search(
             &rows,
-            &precompute_search_text(&rows),
+            &precompute_search_text_within(&rows, window),
             &SearchTextsInMemory::read(&rows),
             query,
             now,
@@ -134,7 +135,10 @@ impl AuthorAndReaders {
     }
 
     fn listed_ids(&self, query: &str) -> Vec<String> {
-        self.listed(query).into_iter().map(|(id, _)| id).collect()
+        self.listed(query, &TimeFilter::default())
+            .into_iter()
+            .map(|(id, _)| id)
+            .collect()
     }
 
     /// The output of a hybrid search for `query`, `flat` or grouped, without
@@ -364,38 +368,74 @@ fn flat_hybrid_search_of_session_cache_names_sessions_in_grouped_order() {
     );
 }
 
+/// `hour` on the sessions' day, as a `--after` or `--before` value in this
+/// machine's zone, and as an instant.
+fn bound_at(hour: u32) -> (String, DateTime<Zone>) {
+    let instant = DateTime::parse_from_rfc3339(&at(hour))
+        .unwrap()
+        .with_timezone(&Zone::System);
+    (instant.format("%Y-%m-%dT%H:%M:%S").to_string(), instant)
+}
+
 #[test]
 fn conversation_score_is_list_score_and_descends_with_rank() {
     let sessions = AuthorAndReaders::new();
+    let (after, after_instant) = bound_at(10);
+    let (before, before_instant) = bound_at(13);
+    // The window leaves out the author's session, written at 09:00.
+    let readers_window = TimeFilter {
+        after: Some(after_instant),
+        before: Some(before_instant),
+    };
+    let windows: [(Vec<&str>, TimeFilter, &[&str]); 2] = [
+        (
+            Vec::new(),
+            TimeFilter::default(),
+            &[AUTHOR, REREADER, READER],
+        ),
+        (
+            vec!["--after", &after, "--before", &before],
+            readers_window,
+            &[REREADER, READER],
+        ),
+    ];
 
-    for query in QUERIES {
-        let output = sessions.agent_search(&[query]);
-        let printed = conversation_records(&output)
-            .into_iter()
-            .map(|record| {
-                (
-                    atom(record, "uuid").unwrap().to_owned(),
-                    atom(record, "score").unwrap().to_owned(),
-                )
-            })
-            .collect::<Vec<_>>();
+    for (window_args, window, listed_ids) in &windows {
+        for query in QUERIES {
+            let output = sessions.agent_search(&[&[query], window_args.as_slice()].concat());
+            let printed = conversation_records(&output)
+                .into_iter()
+                .map(|record| {
+                    (
+                        atom(record, "uuid").unwrap().to_owned(),
+                        atom(record, "score").unwrap().to_owned(),
+                    )
+                })
+                .collect::<Vec<_>>();
 
-        let listed = sessions
-            .listed(query)
-            .into_iter()
-            .map(|(id, score)| (id, format!("{score:.6}")))
-            .collect::<Vec<_>>();
-        assert_eq!(
-            printed, listed,
-            "{query:?}: each `conversation` record's score is the list's score of its session"
-        );
-        let scores = printed
-            .iter()
-            .map(|(_, score)| score.parse::<f64>().unwrap())
-            .collect::<Vec<_>>();
-        assert!(
-            scores.windows(2).all(|pair| pair[0] > pair[1]),
-            "{query:?}: the scores descend with rank: {scores:?}"
-        );
+            let listed = sessions
+                .listed(query, window)
+                .into_iter()
+                .map(|(id, score)| (id, format!("{score:.6}")))
+                .collect::<Vec<_>>();
+            assert_eq!(
+                listed.iter().map(|(id, _)| id.as_str()).collect::<Vec<_>>(),
+                *listed_ids,
+                "{query:?} {window_args:?}: the list's sessions"
+            );
+            assert_eq!(
+                printed, listed,
+                "{query:?} {window_args:?}: each `conversation` record's score is the list's \
+                 score of its session"
+            );
+            let scores = printed
+                .iter()
+                .map(|(_, score)| score.parse::<f64>().unwrap())
+                .collect::<Vec<_>>();
+            assert!(
+                scores.windows(2).all(|pair| pair[0] > pair[1]),
+                "{query:?} {window_args:?}: the scores descend with rank: {scores:?}"
+            );
+        }
     }
 }

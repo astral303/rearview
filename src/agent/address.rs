@@ -396,6 +396,8 @@ fn group_in(parent: &[usize], ordinal: usize) -> usize {
 pub struct HitPlaces {
     messages: HashMap<usize, HitPlace>,
     lengths: HashMap<Thread, usize>,
+    /// The ordinals of the session's own messages, in order.
+    own_messages: Vec<usize>,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -405,18 +407,20 @@ struct HitPlace {
     group: usize,
 }
 
-/// A search hit's `hit=` and the length of its thread. The range its
-/// `read ref=` recipe reads ends at that length at the latest.
+/// A search hit's `hit=`, and the last message of its thread its `read ref=`
+/// recipe may read.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct HitAddresses {
     pub hit: ThreadRange,
-    pub thread_length: usize,
+    /// The thread's length, or for a session listed without hits the last
+    /// message of its first run inside the window.
+    pub last_readable: usize,
 }
 
 impl HitAddresses {
     /// The range the hit's `read ref=` recipe reads: the hit and `context`'s
     /// messages of its thread before and after it, shortened at the
-    /// thread's ends.
+    /// thread's first message and at `last_readable`.
     pub fn recipe_range(&self, context: HitContext) -> ThreadRange {
         let hit = ThreadRange::closed(
             self.hit.thread,
@@ -427,7 +431,7 @@ impl HitAddresses {
         let last = around
             .last
             .expect("the context around a closed range ends in a message");
-        ThreadRange::closed(around.thread, around.first, last.min(self.thread_length))
+        ThreadRange::closed(around.thread, around.first, last.min(self.last_readable))
     }
 }
 
@@ -486,7 +490,11 @@ impl HitPlaces {
             .iter()
             .map(|(&thread, messages)| (thread, messages.len()))
             .collect();
-        Self { messages, lengths }
+        Self {
+            messages,
+            lengths,
+            own_messages: parent.to_vec(),
+        }
     }
 
     /// The addresses of a hit on the messages of `hit`, ordinals: the hit
@@ -505,22 +513,30 @@ impl HitPlaces {
         };
         Some(HitAddresses {
             hit: ThreadRange::closed(thread, start, end),
-            thread_length: self.lengths.get(&thread).copied().unwrap_or(0),
+            last_readable: self.lengths.get(&thread).copied().unwrap_or(0),
         })
     }
 
-    /// The addresses a hit on the session's first message has, for a
-    /// recipe reading the session from its start. `None` when the session's
-    /// own thread doesn't have any messages.
-    pub fn first_message_addresses(&self) -> Option<HitAddresses> {
-        let thread_length = self
-            .lengths
-            .get(&Thread::Parent)
-            .copied()
-            .filter(|&length| length > 0)?;
+    /// The addresses of a recipe reading the first run of the session's own
+    /// messages that `is_inside` accepts: a hit on the run's first message,
+    /// and the run's last message as the last it may read. `is_inside` is
+    /// given each message's ordinal. `None` when it doesn't accept any of the
+    /// session's own messages.
+    pub fn first_message_addresses(
+        &self,
+        is_inside: impl Fn(usize) -> bool,
+    ) -> Option<HitAddresses> {
+        let first = self
+            .own_messages
+            .iter()
+            .position(|&ordinal| is_inside(ordinal))?;
+        let run_length = self.own_messages[first..]
+            .iter()
+            .take_while(|&&ordinal| is_inside(ordinal))
+            .count();
         Some(HitAddresses {
-            hit: ThreadRange::one(Thread::Parent, 1),
-            thread_length,
+            hit: ThreadRange::one(Thread::Parent, first + 1),
+            last_readable: first + run_length,
         })
     }
 }

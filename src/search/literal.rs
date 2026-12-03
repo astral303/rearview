@@ -2,12 +2,10 @@ use crate::agent::refs::MessageRange;
 use crate::history::Conversation;
 use crate::history::message_texts::push_separated;
 use crate::search::byte_search::{AsciiCaselessFinder, NonAsciiCapitals};
-#[cfg(test)]
-use crate::time_filter::TimeFilter;
 use chrono::{DateTime, Local};
 use memchr::memmem;
 use rayon::prelude::*;
-use std::borrow::Borrow;
+use std::borrow::{Borrow, Cow};
 use std::ops::ControlFlow;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -578,49 +576,38 @@ pub fn build_literal_corpus<C: Borrow<Conversation> + Sync>(
         .enumerate()
         .map(|(index, conversation)| LiteralCorpusEntry {
             index,
-            text: literal_text(conversation.borrow()),
+            text: literal_text_of(conversation.borrow(), None),
         })
         .collect()
 }
 
-/// [`build_literal_corpus`] without an active `window`. With `window`
-/// active, each session's entry contains only the text of its messages
-/// inside the window.
-#[cfg(test)]
-pub fn build_literal_corpus_within<C: Borrow<Conversation> + Sync>(
-    conversations: &[C],
-    window: &TimeFilter,
-) -> Vec<LiteralCorpusEntry> {
-    if !window.is_active() {
-        return build_literal_corpus(conversations);
-    }
-    conversations
-        .par_iter()
-        .enumerate()
-        .map(|(index, conversation)| {
-            let conversation = conversation.borrow();
-            let messages = conversation.message_times.ranges_within(window);
-            LiteralCorpusEntry {
-                index,
-                text: literal_text_of(conversation, Some(&messages)),
-            }
-        })
-        .collect()
-}
-
-/// The text quoted text matches in `conversation`: [`literal_text`], or of
-/// its messages numbered `messages` alone.
+/// The text quoted text matches in `conversation`: its title, summary, search
+/// texts and project name, each after a separator so quoted text does not
+/// match across two of them. When `messages` is given, the search texts are
+/// only those of the messages it numbers.
 pub(crate) fn literal_text_of(
     conversation: &Conversation,
     messages: Option<&[MessageRange]>,
 ) -> String {
-    let Some(messages) = messages else {
-        return literal_text(conversation);
+    let search_texts = match messages {
+        None => [
+            Cow::Borrowed(conversation.full_text.as_str()),
+            Cow::Borrowed(conversation.agent_search_text.as_str()),
+            Cow::Borrowed(conversation.thinking_and_tool_call_text.as_str()),
+        ],
+        Some(messages) => conversation.texts_of(messages).into_array(),
     };
     let mut text = String::new();
-    for search_text in conversation.texts_of(messages).into_array() {
-        push_separated(&mut text, &search_text);
+    for piece in conversation
+        .title_and_summary_texts()
+        .chain(search_texts.iter().map(|text| text.as_ref()))
+    {
+        push_separated(&mut text, piece);
     }
+    push_separated(
+        &mut text,
+        conversation.project_name.as_deref().unwrap_or_default(),
+    );
     text
 }
 
@@ -655,24 +642,6 @@ pub fn exact_fallback(
 
     matches.sort_unstable_by_key(|(_, timestamp)| std::cmp::Reverse(*timestamp));
     matches.into_iter().map(|(index, _)| index).collect()
-}
-
-/// A session's texts joined with separators, so quoted text does not match
-/// across two of them.
-fn literal_text(conversation: &Conversation) -> String {
-    let mut text = String::new();
-    for piece in conversation.title_and_summary_texts().chain([
-        conversation.full_text.as_str(),
-        conversation.agent_search_text.as_str(),
-        conversation.thinking_and_tool_call_text.as_str(),
-    ]) {
-        push_separated(&mut text, piece);
-    }
-    push_separated(
-        &mut text,
-        conversation.project_name.as_deref().unwrap_or_default(),
-    );
-    text
 }
 
 #[cfg(test)]
@@ -987,7 +956,7 @@ mod tests {
         let conversation = conversation_with_agent_texts("ends with alpha", "beta starts", "");
 
         assert!(
-            build_literal_corpus_within(&[conversation], &TimeFilter::default())
+            build_literal_corpus(&[conversation])
                 .iter()
                 .all(|entry| !Literal::new("alpha beta".to_owned()).matches(&entry.text))
         );

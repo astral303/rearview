@@ -14,7 +14,7 @@ use crate::history::provider::contract_tests::list_row;
 use crate::history::{Conversation, InteractiveCache, Source};
 use crate::search::lexical::SessionSearchTexts;
 use crate::search::lexical::stops::StopQuery;
-use crate::search::literal::{Literal, build_literal_corpus_within};
+use crate::search::literal::{Literal, build_literal_corpus};
 use crate::time_filter::TimeFilter;
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
@@ -119,12 +119,9 @@ impl Surfaces {
     /// Each surface, true when it matches `query`.
     fn matches(&self, query: &str) -> BTreeMap<&'static str, bool> {
         let literal = Literal::new(query.to_owned());
-        let fresh = build_literal_corpus_within(
-            std::slice::from_ref(&self.fresh_row),
-            &TimeFilter::default(),
-        )
-        .remove(0)
-        .text;
+        let fresh = build_literal_corpus(std::slice::from_ref(&self.fresh_row))
+            .remove(0)
+            .text;
         let cached = SessionSearchTexts::read(self.cached_row.cached_session.as_ref().unwrap())
             .expect("the cache holds the copy");
         let viewer = StopTexts::of(&self.viewer_conversation());

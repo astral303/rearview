@@ -19,7 +19,7 @@ use crate::history::environment::test_support::cache_session;
 use crate::history::parser::normalize_whitespace;
 use crate::history::provider::contract_tests::{every_record_sessions, list_row};
 use crate::history::{Conversation, Source};
-use crate::search::literal::{Literal, build_literal_corpus_within};
+use crate::search::literal::{Literal, build_literal_corpus};
 use crate::search::mode::SearchMode;
 use crate::time_filter::TimeFilter;
 use serde_json::json;
@@ -50,7 +50,7 @@ fn cached_and_searched_text(
 }
 
 fn cached_text(row: &Conversation) -> String {
-    build_literal_corpus_within(std::slice::from_ref(row), &TimeFilter::default())
+    build_literal_corpus(std::slice::from_ref(row))
         .remove(0)
         .text
 }

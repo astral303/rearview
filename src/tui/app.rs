@@ -730,7 +730,7 @@ impl App {
         self.rebuild_conversations_snapshot();
 
         // Now precompute search text (only once, at the end)
-        self.searchable = search::precompute_search_text(&self.conversations);
+        self.searchable = self.search_data_under_list_window();
         self.send_search_data();
 
         self.loading_state = LoadingState::Ready;
@@ -841,9 +841,20 @@ impl App {
         self.show_last = show_last;
     }
 
-    /// Use the time window the load ran under for sessions new to the list.
+    /// Use the time window the load ran under for sessions new to the list,
+    /// and search the rows' messages inside it.
     pub fn set_list_window(&mut self, window: TimeFilter) {
         self.list_window = window;
+        if !self.is_loading() {
+            self.searchable = self.search_data_under_list_window();
+            self.send_search_data();
+            self.invalidate_search_generation();
+        }
+    }
+
+    /// The search data of every row, under the list's window.
+    fn search_data_under_list_window(&self) -> Vec<search::SearchableConversation> {
+        search::precompute_search_text_within(&self.conversations, &self.list_window)
     }
 
     /// A term the load reports — sessions a provider ignores — listed after

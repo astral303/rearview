@@ -408,8 +408,9 @@ pub struct AgentConversationGroup {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct FieldMatch {
     pub fields: MatchedFields,
-    /// The session's first message, as a hit on it: the recipe reads it and
-    /// the context after it.
+    /// The session's first message inside the window, as a hit on it, and
+    /// the last message of its run inside the window: the recipe reads it
+    /// and the context after it, up to that message.
     pub first_message: HitAddresses,
     pub render_options: AgentHitRenderOptions,
     /// In a flat output, the session's records print before the hit at this
@@ -728,17 +729,22 @@ fn matched_fields_atom(field_match: FieldMatch) -> String {
 }
 
 /// The `read` recipe of `group`, a session listed without hits, reading
-/// its first messages and the context after them.
+/// its first message inside the window and the context after it, up to
+/// the last message of that run inside the window.
 fn push_session_without_hits_recipe(
     rendered: &mut String,
     group: &AgentConversationGroup,
     field_match: FieldMatch,
     context: HitContext,
 ) {
+    let context_after = HitContext {
+        before: 0,
+        after: context.after,
+    };
     rendered.push_str(&format!(
         "read ref={}:{}{}\n",
         crate::agent::protocol::escape_atom(&group.conversation_ref),
-        field_match.first_message.recipe_range(context),
+        field_match.first_message.recipe_range(context_after),
         field_match.render_options.recipe_atoms()
     ));
 }
@@ -1182,8 +1188,15 @@ pub fn run_global_lexical_search_reporting(
                     request.window,
                 )
             });
-            let group_without_hits = if hits.is_empty() && !request.window.is_active() {
-                group_without_hits(ranked, conversation, resolved, &searched.places).map(Box::new)
+            let group_without_hits = if hits.is_empty() {
+                group_without_hits(
+                    ranked,
+                    conversation,
+                    resolved,
+                    &searched.places,
+                    &request.window,
+                )
+                .map(Box::new)
             } else {
                 None
             };
@@ -1289,18 +1302,22 @@ pub fn run_global_lexical_search_reporting(
 
 /// The group listing `ranked`, a session without hits, when its title,
 /// summary or project contains a term: at its ranking score, with a recipe
-/// reading its first messages. `places` contains the length of the
-/// session's own thread. `None` when none of the fields contains a term or
-/// the session's own thread doesn't have any messages.
+/// reading its first messages inside `window`. `places` contains the
+/// session's own messages. `None` when none of the fields contains a term or
+/// none of the session's own messages is inside `window`.
 fn group_without_hits(
     ranked: RankedSession,
     conversation: &Conversation,
     resolved: &ResolvedConversation,
     places: &HitPlaces,
+    window: &TimeFilter,
 ) -> Option<AgentConversationGroup> {
     if ranked.matched_fields.is_empty() {
         return None;
     }
+    let first_messages = places.first_message_addresses(|ordinal| {
+        window.contains_message(conversation.message_times.span(ordinal))
+    })?;
     Some(AgentConversationGroup {
         conversation_ref: resolved.reference.canonical(),
         project_id: resolved.key.project_id(),
@@ -1312,7 +1329,7 @@ fn group_without_hits(
         hits: Vec::new(),
         field_match: Some(FieldMatch {
             fields: ranked.matched_fields,
-            first_message: places.first_message_addresses()?,
+            first_message: first_messages,
             render_options: AgentHitRenderOptions::default(),
             flat_place: None,
         }),
@@ -1371,10 +1388,15 @@ enum SessionSearch<'a> {
 
 impl SessionSearch<'_> {
     /// False for a session searched without hits inside `window`, when it has
-    /// bounds; the next-ranked session is searched in its place.
+    /// bounds, and not listed for its title, summary or project; the
+    /// next-ranked session is searched in its place.
     fn takes_a_place(&self, window: TimeFilter) -> bool {
         match self {
-            Self::Searched { hits, .. } => !window.is_active() || !hits.is_empty(),
+            Self::Searched {
+                hits,
+                group_without_hits,
+                ..
+            } => !window.is_active() || !hits.is_empty() || group_without_hits.is_some(),
             Self::Unsearchable | Self::Failed { .. } | Self::NoLongerCached { .. } => true,
         }
     }
@@ -2654,7 +2676,7 @@ pub(crate) mod tests {
     fn parent_addresses(hit: MessageRange, read: MessageRange) -> HitAddresses {
         HitAddresses {
             hit: ThreadRange::closed(Thread::Parent, hit.start, hit.end),
-            thread_length: read.end,
+            last_readable: read.end,
         }
     }
 
@@ -4879,7 +4901,7 @@ pub(crate) mod tests {
                         crate::agent::refs::Thread::Parent,
                         1,
                     ),
-                    thread_length: 3,
+                    last_readable: 3,
                 },
                 render_options: AgentHitRenderOptions::default(),
                 flat_place: None,
@@ -5481,32 +5503,50 @@ pub(crate) mod tests {
         }
     }
 
-    #[test]
-    fn session_without_hits_inside_window_isnt_listed() {
-        let (conversations, keys) = numbered_sessions(3);
-        let mut request = global_request("needle", SearchMode::Lexical, 2, false);
-        request.window = window_from_15_40_to_15_45();
+    /// The lexical run of `request` over sessions 0 to 2, ranked in order,
+    /// session 0's title alone containing the needle. Session 0 has one
+    /// message per time of `written`, at 15:MM on 14 October; the others one
+    /// message containing the needle, written at 15:42.
+    fn run_with_title_matched_session_written_at(
+        request: &AgentSearchRequest,
+        written: &[&str],
+    ) -> LexicalSearchRun {
+        let (mut conversations, keys) = numbered_sessions(3);
         let first = conversations[0].path.clone();
-
-        let run = run_global_lexical_search_reporting(
-            &request,
+        let title_matched = transcript(
+            written
+                .iter()
+                .enumerate()
+                .map(|(index, minute)| {
+                    text_message_at(
+                        index + 1,
+                        AgentMessageRole::User,
+                        "other words",
+                        &format!("2026-10-14T15:{minute}:00Z"),
+                    )
+                })
+                .collect(),
+        );
+        conversations[0].message_times =
+            crate::history::MessageTimes::of_messages(&title_matched.messages);
+        run_global_lexical_search_reporting(
+            request,
             &conversations,
             &keys,
             &ranked_with_titles_matched(&[0, 1, 2], &[0]),
             SessionReader {
                 read: |_, key: &AgentConversationKey| {
-                    let text = if key.path == first {
-                        "other words"
-                    } else {
-                        "needle evidence"
-                    };
                     Ok(Some(
-                        transcript(vec![text_message_at(
-                            1,
-                            AgentMessageRole::User,
-                            text,
-                            "2026-10-14T15:42:00Z",
-                        )])
+                        if key.path == first {
+                            title_matched.clone()
+                        } else {
+                            transcript(vec![text_message_at(
+                                1,
+                                AgentMessageRole::User,
+                                "needle evidence",
+                                "2026-10-14T15:42:00Z",
+                            )])
+                        }
                         .into(),
                     ))
                 },
@@ -5514,17 +5554,82 @@ pub(crate) mod tests {
             },
             None,
         )
-        .unwrap();
+        .unwrap()
+    }
 
-        assert_eq!(
-            run.output
-                .groups
-                .iter()
-                .map(|group| group.session.as_str())
-                .collect::<Vec<_>>(),
-            ["session-1.jsonl", "session-2.jsonl"],
-            "the session without hits inside the window gives its place to the next"
-        );
+    #[test]
+    fn session_matched_in_title_inside_window_is_listed_with_recipe_inside_it() {
+        for flat in [false, true] {
+            let mut request = global_request("needle", SearchMode::Lexical, 2, flat);
+            request.window = window_from_15_40_to_15_45();
+
+            let run =
+                run_with_title_matched_session_written_at(&request, &["30", "42", "43", "50"]);
+            let rendered = format_agent_output(&run.output);
+
+            let reference = &run.session_order[0];
+            let record = if flat {
+                format!(" ref={reference} matched-in=title : needle title\n")
+            } else {
+                format!(
+                    "ref={reference} score=3.000000 hits=0 total=0 matched-in=title : needle title\n"
+                )
+            };
+            assert!(
+                rendered.contains(&record),
+                "the record names the title, flat {flat}: {rendered}"
+            );
+            assert!(
+                rendered.contains(&format!(
+                    "read ref={reference}:m2..m3 tools=false tool-results=false thinking=false \
+                     subagents=false\n"
+                )),
+                "the recipe reads the first two messages inside the window, flat {flat}: \
+                 {rendered}"
+            );
+        }
+    }
+
+    #[test]
+    fn recipe_of_session_matched_in_title_reads_its_first_run_inside_window() {
+        // The window is 15:40 to 15:45.
+        let cases: [(&[&str], usize, &str, &str); 3] = [
+            (
+                &["30", "42", "50"],
+                1,
+                "m2",
+                "one message inside the window",
+            ),
+            (
+                &["30", "42", "43", "44", "50"],
+                5,
+                "m2..m4",
+                "more messages after than the window contains",
+            ),
+            (
+                &["30", "42", "50", "43"],
+                1,
+                "m2",
+                "one message inside, then one outside before another inside",
+            ),
+        ];
+        for (written, after, range, case) in cases {
+            let mut request = global_request("needle", SearchMode::Lexical, 2, false);
+            request.window = window_from_15_40_to_15_45();
+            let run = run_with_title_matched_session_written_at(&request, written);
+            let rendered = format_agent_output_with_warnings(
+                &run.output,
+                HitContext { before: 1, after },
+                &[],
+                crate::agent::test_support::written_at(),
+            );
+
+            let reference = &run.session_order[0];
+            assert!(
+                rendered.contains(&format!("read ref={reference}:{range} tools=false ")),
+                "{case}: the recipe reads {range}: {rendered}"
+            );
+        }
     }
 
     /// The groups of a hybrid search of `ranked` without semantic hits, the
