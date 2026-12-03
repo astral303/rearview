@@ -4,7 +4,6 @@ use std::path::PathBuf;
 use crate::agent::refs::MessageRange;
 use crate::history::Conversation;
 use crate::search::normalize_for_search;
-use chrono::Local;
 
 #[cfg(test)]
 use crate::semantic::types::{
@@ -102,7 +101,7 @@ impl SemanticConversationFixture {
                 .to_owned(),
             path: self.path,
             index: 0,
-            timestamp: Local::now(),
+            timestamp: crate::clock::TestClock::start_local(),
             preview: self.preview,
             preview_first: self.preview_first,
             preview_last: self.preview_last,

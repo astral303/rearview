@@ -1705,6 +1705,7 @@ pub(super) mod tests {
         ));
         let project = PathBuf::from("/tmp/project");
         let launch = SessionLaunch {
+            environment: &RootEnvironment::of_process(),
             path: &path,
             project_path: Some(&project),
             configured_args: &["--claude-only".to_owned()],
@@ -1726,6 +1727,7 @@ pub(super) mod tests {
         assert!(
             resumer
                 .resume_command(&SessionLaunch {
+                    environment: &RootEnvironment::of_process(),
                     path: &stray,
                     project_path: None,
                     configured_args: &[],
@@ -2532,6 +2534,15 @@ pub(super) mod tests {
         );
     }
 
+    /// Sets the modification time of the file at `path` two minutes after
+    /// its own, so a load reads it as changed.
+    fn modify_two_minutes_later(path: &Path) {
+        let file = std::fs::File::options().write(true).open(path).unwrap();
+        let modified = file.metadata().unwrap().modified().unwrap();
+        file.set_modified(modified + std::time::Duration::from_secs(120))
+            .unwrap();
+    }
+
     /// A row a load listed before Codex created its archived tree, read
     /// after another rearview cached a copy whose earlier rollouts Codex
     /// archived since: the viewer finds that copy missing at the row's
@@ -2566,12 +2577,7 @@ pub(super) mod tests {
         for (base, text) in &bases {
             std::fs::write(base, text).unwrap();
         }
-        std::fs::File::options()
-            .write(true)
-            .open(&written.session)
-            .unwrap()
-            .set_modified(std::time::SystemTime::now() + std::time::Duration::from_secs(120))
-            .unwrap();
+        modify_two_minutes_later(&written.session);
         load_rows_in(&test_environment(vec![storage], Some(base.path())), storage);
 
         let mut viewer = viewer_over(row, environment.clone());
@@ -2635,12 +2641,7 @@ pub(super) mod tests {
             .execute(agent_command(&["sessions", "--all"]))
             .unwrap();
         let session: PathBuf = written.session.components().collect();
-        std::fs::File::options()
-            .write(true)
-            .open(&session)
-            .unwrap()
-            .set_modified(std::time::SystemTime::now() + std::time::Duration::from_secs(120))
-            .unwrap();
+        modify_two_minutes_later(&session);
         let sessions_tree = home.path().join("sessions");
         let key_discovery = lister.times_listed(&sessions_tree) + 1;
         lister.run_before_listing(&sessions_tree, key_discovery + 1, move || {

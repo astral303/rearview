@@ -615,7 +615,6 @@ mod tests {
     };
     use crate::semantic::test_fixtures::SemanticConversationFixture;
     use crate::semantic::types::ChunkConfig;
-    use chrono::Local;
 
     /// The reads behind the semantic search flags and cache generation
     /// ([`held_content`] for quoted phrases alone, [`semantic_turns`]
@@ -1120,7 +1119,7 @@ mod tests {
             "literal needle",
             vec![],
         );
-        older.timestamp = Local::now() - chrono::Duration::days(1);
+        older.timestamp = crate::clock::TestClock::start_local() - chrono::Duration::days(1);
         let newer = test_conversation(
             "/projects/project-a/session-2.jsonl",
             "literal needle",

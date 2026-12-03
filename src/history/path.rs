@@ -349,7 +349,7 @@ mod tests {
     fn row_in_project(project_name: Option<&str>) -> Conversation {
         crate::search::test_fixtures::one_message_conversation(
             "hello",
-            chrono::Local::now(),
+            crate::clock::TestClock::start_local(),
             None,
             None,
             project_name,

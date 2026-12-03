@@ -730,7 +730,8 @@ impl SessionLoader<'_> {
         // downgrades after a failed upgrade still finds it.
         let base = self.cache_base().path();
         if base.is_dir() && !operation.has_lost_write_permission() {
-            self.storage.remove_superseded_cache(base);
+            self.storage
+                .remove_superseded_cache(base, &self.environment.root_environment());
         }
         Ok(loaded)
     }

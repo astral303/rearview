@@ -289,8 +289,13 @@ pub(crate) mod tests {
     }
 
     fn session(source: Source, path: &Path, cwd: Option<&Path>) -> Conversation {
-        let mut conversation =
-            one_message_conversation("hello", chrono::Local::now(), None, None, None);
+        let mut conversation = one_message_conversation(
+            "hello",
+            crate::clock::TestClock::start_local(),
+            None,
+            None,
+            None,
+        );
         conversation.source = source;
         conversation.path = path.to_path_buf();
         conversation.cwd = cwd.map(Path::to_path_buf);

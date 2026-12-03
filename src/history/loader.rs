@@ -810,7 +810,7 @@ mod tests {
             path: PathBuf::from(format!("{session_id}.jsonl")),
             session_id: session_id.to_owned(),
             project_name: "project".to_owned(),
-            timestamp: Local::now(),
+            timestamp: crate::clock::TestClock::start_local(),
             preview: None,
             user_messages: 1,
         }

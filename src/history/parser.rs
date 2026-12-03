@@ -3672,8 +3672,14 @@ mod tests {
         ]
         .map(|content| parse_jsonl(&content).unwrap().unwrap());
         let searchable = crate::search::precompute_search_text(&sessions);
-        let list_search =
-            |query| crate::search::search(&sessions, &searchable, query, Local::now());
+        let list_search = |query| {
+            crate::search::search(
+                &sessions,
+                &searchable,
+                query,
+                crate::clock::TestClock::start_local(),
+            )
+        };
 
         assert!(list_search("\"make clean\"").is_empty());
         assert!(list_search("\"half second\"").is_empty());

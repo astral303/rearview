@@ -370,7 +370,8 @@ fn run_with(
     update: fn() -> Result<()>,
     reached: &ReachedBase,
 ) -> Result<()> {
-    config::migrate_pre_rename_config()?;
+    let process_environment = history::provider::RootEnvironment::of_process();
+    config::migrate_pre_rename_config(&process_environment)?;
     // Only the commands that read sessions through the session cache build
     // it, so the others run without a cache directory.
     let user_environment = || {
@@ -399,7 +400,7 @@ fn run_with(
     // as terminal_light queries the terminal for background color
     tui::theme::detect_theme();
 
-    let config = config::load_config()?;
+    let config = config::load_config(&process_environment)?;
 
     // Merge CLI arguments with config file settings. CLI takes precedence.
     let display_config = config.display.unwrap_or_default();
@@ -686,24 +687,25 @@ fn run_with(
 
     let use_local = args.local;
 
-    let current_dir = std::env::current_dir().ok();
-
     if args.show_dir.is_some() || args.show_all_dirs {
-        let Some(ref directory) = current_dir else {
+        let Some(directory) = process_environment.current_dir() else {
             return Err(AppError::Io(std::io::Error::new(
                 std::io::ErrorKind::NotFound,
                 "Failed to get current directory",
             )));
         };
-        let environment = history::provider::RootEnvironment::of_process();
         match args.show_dir {
             Some(agent) => println!(
                 "{}",
-                sessions_dir_cli::agent_sessions_dir(agent.0.provider(), &environment, directory)?
-                    .display()
+                sessions_dir_cli::agent_sessions_dir(
+                    agent.0.provider(),
+                    &process_environment,
+                    directory
+                )?
+                .display()
             ),
             None => sessions_dir_cli::print_all_sessions_dirs(
-                &environment,
+                &process_environment,
                 directory,
                 &mut std::io::stdout(),
                 &mut std::io::stderr(),
@@ -750,6 +752,7 @@ fn run_with(
     .map_err(describe_empty)?;
     let resume = |conversation: &history::Conversation, fork_session| {
         resume_with_agent(
+            &environment,
             conversation.source,
             &conversation.path,
             conversation.project_path.as_ref(),
@@ -792,6 +795,7 @@ fn run_with(
             debug::debug(args.debug, &format!("project_path exists: {}", p.exists()));
         }
         resume_with_agent(
+            &environment,
             conv.source,
             &selected_path,
             conv.project_path.as_ref(),
@@ -912,6 +916,7 @@ fn listed_conversation<'a>(
 }
 
 fn resume_with_agent(
+    environment: &history::Environment,
     source: history::Source,
     selected_path: &Path,
     project_path: Option<&PathBuf>,
@@ -919,6 +924,7 @@ fn resume_with_agent(
     fork_session: bool,
 ) -> Result<()> {
     let launch = history::provider::SessionLaunch {
+        environment: &environment.root_environment(),
         path: selected_path,
         project_path: project_path.map(PathBuf::as_path),
         configured_args: default_args,
@@ -1180,7 +1186,7 @@ mod agent_command_tests {
             path: PathBuf::from("session.jsonl"),
             session_id: "session".to_owned(),
             project_name: "project".to_owned(),
-            timestamp: chrono::Local::now(),
+            timestamp: crate::clock::TestClock::start_local(),
             preview: None,
             user_messages: 1,
         }
@@ -1260,13 +1266,14 @@ mod agent_command_tests {
         let semantic_cache = cache_file::test_support::test_cache_directory().join("semantic");
         std::fs::create_dir_all(&semantic_cache).unwrap();
         std::fs::write(semantic_cache.join("embeddings-v2.sqlite3"), "").unwrap();
-        let claude_folder = history::provider::RootEnvironment::of_process()
+        let process = history::provider::RootEnvironment::of_process();
+        let claude_folder = process
             .home()
             .unwrap()
             .join(".claude")
             .join("projects")
             .join(history::provider::claude::convert_path_to_project_dir_name(
-                &std::env::current_dir().unwrap(),
+                process.current_dir().unwrap(),
             ));
         std::fs::create_dir_all(&claude_folder).unwrap();
         std::fs::copy(&transcript, claude_folder.join("session.jsonl")).unwrap();
@@ -1764,7 +1771,7 @@ mod agent_command_tests {
                 .to_owned(),
             path,
             index: 0,
-            timestamp: chrono::Local::now(),
+            timestamp: crate::clock::TestClock::start_local(),
             preview: "session".to_string(),
             preview_first: "session".to_string(),
             preview_last: "session".to_string(),
@@ -2045,7 +2052,7 @@ mod agent_command_tests {
             &conversations,
             &texts,
             "\"subagent_unique_needle\"",
-            chrono::Local::now(),
+            crate::clock::TestClock::start_local(),
         );
         let request = agent::search::AgentSearchRequest {
             query: "\"subagent_unique_needle\"".to_string(),
@@ -2119,7 +2126,12 @@ mod agent_command_tests {
             &time_filter::TimeFilter::default(),
         );
         let query = "\"check_cache_first_needle\"";
-        let ranked = search::agent_search(&conversations, &texts, query, chrono::Local::now());
+        let ranked = search::agent_search(
+            &conversations,
+            &texts,
+            query,
+            crate::clock::TestClock::start_local(),
+        );
         let request = agent::search::AgentSearchRequest {
             query: query.to_string(),
             top: 1,

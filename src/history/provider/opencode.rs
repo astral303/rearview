@@ -1594,6 +1594,7 @@ pub(super) mod tests {
         let path = PathBuf::from("/data/opencode/opencode.db/ses_launch.jsonl");
         let project = PathBuf::from("/tmp/project");
         let launch = SessionLaunch {
+            environment: &RootEnvironment::of_process(),
             path: &path,
             project_path: Some(&project),
             configured_args: &["--claude-only".to_owned()],
@@ -1627,6 +1628,7 @@ pub(super) mod tests {
         let path = PathBuf::from("/data/opencode/opencode.db/ses_launch.jsonl");
         let project = PathBuf::from("/tmp/project");
         let launch = SessionLaunch {
+            environment: &RootEnvironment::of_process(),
             path: &path,
             project_path: Some(&project),
             configured_args: &[],

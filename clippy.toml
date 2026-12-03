@@ -3,6 +3,9 @@
 # output contract's test module. Provider code reads the environment
 # through `RootEnvironment` and canonicalises paths through the
 # environment's `Canonicaliser`; the call-count tests check those calls.
+# Every read of the wall-clock time goes through a `Clock`. `Instant::now`
+# stays outside the list: it times waits on threads, locks and condition
+# variables, and the cache write `--debug` reports.
 disallowed-methods = [
     { path = "std::env::var", reason = "read it through `RootEnvironment`" },
     { path = "std::env::var_os", reason = "read it through `RootEnvironment`" },
@@ -10,4 +13,8 @@ disallowed-methods = [
     { path = "std::env::temp_dir", reason = "read it through `RootEnvironment`" },
     { path = "std::fs::canonicalize", reason = "resolve it through the environment's `Canonicaliser`" },
     { path = "std::path::Path::canonicalize", reason = "resolve it through the environment's `Canonicaliser`" },
+    { path = "std::env::current_dir", reason = "read it through `RootEnvironment` or the `Environment`'s working directory" },
+    { path = "chrono::Utc::now", reason = "read it through a `Clock`" },
+    { path = "chrono::Local::now", reason = "read it through a `Clock`" },
+    { path = "std::time::SystemTime::now", reason = "read it through a `Clock`" },
 ]

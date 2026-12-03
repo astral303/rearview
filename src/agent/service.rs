@@ -1106,7 +1106,11 @@ impl AgentService {
         args: &A::CliArgs,
         keys: Option<&[agent::refs::AgentConversationKey]>,
     ) -> Result<OpenedTargets<A>> {
-        let checked = A::check(args, config::load_config()?, self.clock().as_ref())?;
+        let checked = A::check(
+            args,
+            config::load_config(&self.environment.root_environment())?,
+            self.clock().as_ref(),
+        )?;
         let operation = command_operation(self.environment.cache_base(), self.perf.load_meter());
         let discovered;
         let mut warnings = A::ignored_flag_warnings(args);
@@ -1854,7 +1858,7 @@ impl AgentService {
     fn search(&self, args: &cli::AgentSearchArgs) -> Result<CommandOutput> {
         let perf = &self.perf;
         let reads = perf.search_reads();
-        let config = config::load_config()?;
+        let config = config::load_config(&self.environment.root_environment())?;
         let search_config = config.search.unwrap_or_default();
         let agent_config = config.agent.unwrap_or_default();
         let embedding_budget = configured_embedding_budget(&config.semantic.unwrap_or_default());
@@ -2164,7 +2168,9 @@ impl AgentService {
     }
 
     fn run_sessions(&self, args: &cli::AgentSessionsArgs) -> Result<CommandOutput> {
-        let agent_config = config::load_config()?.agent.unwrap_or_default();
+        let agent_config = config::load_config(&self.environment.root_environment())?
+            .agent
+            .unwrap_or_default();
         let rules = SelectionRules::new(
             args.time.resolve(self.clock().as_ref())?,
             &args.scope,

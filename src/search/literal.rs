@@ -658,6 +658,7 @@ fn literal_text(conversation: &Conversation) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::clock::TestClock;
     use crate::search::test_fixtures::one_message_conversation;
     use chrono::{Duration, Local};
 
@@ -871,7 +872,7 @@ mod tests {
 
     #[test]
     fn corpus_preserves_punctuation_and_metadata() {
-        let now = Local::now();
+        let now = TestClock::start_local();
         let conversations = vec![make_conv_full(
             "body_with_under_score and punctuation: yes",
             Some("project_name/raw-value"),
@@ -891,7 +892,7 @@ mod tests {
 
     #[test]
     fn corpus_does_not_duplicate_title_and_summary() {
-        let now = Local::now();
+        let now = TestClock::start_local();
         let conversations = vec![make_conv_full(
             "body sentinel",
             None,
@@ -907,7 +908,7 @@ mod tests {
 
     #[test]
     fn exact_fallback_returns_scoped_matches_newest_first() {
-        let now = Local::now();
+        let now = TestClock::start_local();
         let conversations = vec![
             make_conv_full("needle phrase", None, None, None, now - Duration::days(1)),
             make_conv_full("needle phrase", None, None, None, now),
@@ -928,7 +929,7 @@ mod tests {
 
     #[test]
     fn exact_fallback_requires_all_literals() {
-        let now = Local::now();
+        let now = TestClock::start_local();
         let conversations = vec![
             make_conv_full("alpha beta", None, None, None, now),
             make_conv_full("alpha gamma", None, None, None, now),
@@ -954,7 +955,8 @@ mod tests {
         agent_search_text: &str,
         thinking_and_tool_call_text: &str,
     ) -> Conversation {
-        let mut conversation = make_conv_full(full_text, None, None, None, Local::now());
+        let mut conversation =
+            make_conv_full(full_text, None, None, None, TestClock::start_local());
         conversation.agent_search_text = agent_search_text.to_owned();
         conversation.thinking_and_tool_call_text = thinking_and_tool_call_text.to_owned();
         conversation

@@ -308,7 +308,9 @@ mod tests {
         let query = "granite quarry seam";
         let run_pass = |over_rows: &mut WorkerOverRows| {
             let search = over_rows.search(query);
-            let _ = over_rows.worker.run(search, chrono::Local::now(), &|| None);
+            let _ = over_rows
+                .worker
+                .run(search, crate::clock::TestClock::start_local(), &|| None);
             let results = over_rows
                 .results
                 .try_recv()

@@ -1,4 +1,5 @@
 use crate::error::{AppError, Result};
+use crate::history::provider::RootEnvironment;
 use crate::search::mode::SearchMode;
 use crossterm::event::{KeyCode, KeyModifiers};
 use serde::Deserialize;
@@ -492,18 +493,16 @@ const PRE_RENAME_CONFIG_DIR: &str = "claude-history";
 
 /// Returns the path to the configuration file: ~/.config/rearview/config.toml
 /// This path is used for all platforms.
-fn get_config_path() -> Option<PathBuf> {
-    Some(config_root()?.join(CONFIG_DIR).join("config.toml"))
+fn get_config_path(environment: &RootEnvironment) -> Option<PathBuf> {
+    Some(
+        config_root(environment)?
+            .join(CONFIG_DIR)
+            .join("config.toml"),
+    )
 }
 
-/// Under the home directory [`RootEnvironment::of_process`] names: in a test
-/// build, the running test's own.
-///
-/// [`RootEnvironment::of_process`]: crate::history::provider::RootEnvironment::of_process
-fn config_root() -> Option<PathBuf> {
-    crate::history::provider::RootEnvironment::of_process()
-        .home()
-        .map(|home| home.join(".config"))
+fn config_root(environment: &RootEnvironment) -> Option<PathBuf> {
+    environment.home().map(|home| home.join(".config"))
 }
 
 /// Copies a `~/.config/claude-history/config.toml` written before the rename
@@ -511,8 +510,8 @@ fn config_root() -> Option<PathBuf> {
 /// exists or no pre-rename one does. The pre-rename file is left in place for
 /// an upstream `claude-history` that may still read it. A failed copy is an
 /// error rather than a silent start with defaults.
-pub fn migrate_pre_rename_config() -> Result<()> {
-    let Some(config_root) = config_root() else {
+pub fn migrate_pre_rename_config(environment: &RootEnvironment) -> Result<()> {
+    let Some(config_root) = config_root(environment) else {
         return Ok(());
     };
     if let Some(copied_to) = copy_pre_rename_config_in(&config_root)? {
@@ -543,12 +542,13 @@ fn copy_pre_rename_config_in(config_root: &Path) -> Result<Option<PathBuf>> {
     Ok(Some(current))
 }
 
-/// Loads the configuration from the config file.
+/// Loads the configuration from the config file under `environment`'s home
+/// directory.
 ///
 /// Returns a default `ConfigFile` if the file or home directory doesn't exist.
 /// Returns an error if the file exists but cannot be read or parsed.
-pub fn load_config() -> Result<ConfigFile> {
-    let config_path = match get_config_path() {
+pub fn load_config(environment: &RootEnvironment) -> Result<ConfigFile> {
+    let config_path = match get_config_path(environment) {
         Some(path) => path,
         None => return Ok(ConfigFile::default()), // No home dir, so no config.
     };

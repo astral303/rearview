@@ -262,7 +262,9 @@ pub fn timed_messages_conversation(
         .iter()
         .map(|(_, time)| Some(TimeSpan::from_seconds(time.timestamp(), time.timestamp())))
         .collect::<Vec<_>>();
-    let timestamp = messages.last().map_or_else(Local::now, |(_, time)| *time);
+    let timestamp = messages
+        .last()
+        .map_or_else(crate::clock::TestClock::start_local, |(_, time)| *time);
     Conversation {
         search_text_lower: normalize_for_search(&full_text),
         full_text,

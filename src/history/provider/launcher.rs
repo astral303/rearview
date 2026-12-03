@@ -1,11 +1,16 @@
 //! Starting an agent on a session the browser selected.
 
+use super::RootEnvironment;
 use crate::error::Result;
 use std::path::Path;
 use std::process::Command;
 
 /// What a launcher needs in order to hand a session back to its agent.
 pub struct SessionLaunch<'a> {
+    /// The environment the launch reads rearview's current directory and the
+    /// agent's session location from. The agent's process inherits rearview's
+    /// own environment.
+    pub environment: &'a RootEnvironment<'a>,
     pub path: &'a Path,
     /// The directory the session ran in, when it still exists.
     pub project_path: Option<&'a Path>,
@@ -73,6 +78,7 @@ mod tests {
         let path = PathBuf::from("/tmp/session.jsonl");
         let project = PathBuf::from("/tmp/project");
         let launch = SessionLaunch {
+            environment: &RootEnvironment::of_process(),
             path: &path,
             project_path: Some(&project),
             configured_args: &["--dangerously-skip-permissions".to_owned()],

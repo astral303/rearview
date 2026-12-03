@@ -2442,7 +2442,6 @@ pub(crate) mod tests {
         ChunkHits, EmbeddedChunk, SemanticChunkIdentity, SemanticExplanation, SemanticQuality,
         SemanticRationaleKind,
     };
-    use chrono::Local;
     use std::collections::BTreeSet;
     use std::path::PathBuf;
     use std::sync::Mutex;
@@ -2465,7 +2464,7 @@ pub(crate) mod tests {
             session_id: String::new(),
             path: PathBuf::from(path),
             index: 0,
-            timestamp: Local::now(),
+            timestamp: crate::clock::TestClock::start_local(),
             preview: title.to_string(),
             preview_first: title.to_string(),
             preview_last: title.to_string(),

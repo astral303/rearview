@@ -409,18 +409,6 @@ pub(crate) mod test_support {
     }
 }
 
-/// A resolved session root whose transcripts are plain files `depth` directory
-/// levels below it: 0 beside the root itself, 1 in a directory per project,
-/// 3 in Codex's `YYYY/MM/DD` tree.
-///
-/// The pairing lives with the code that resolved the root; the core only ever
-/// sees the [`SessionRoot`] inside.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct FileRoot {
-    pub root: SessionRoot,
-    pub depth: usize,
-}
-
 /// The transcripts at one depth of a tree: the plain ones to read, and a
 /// count of the ones an agent compressed.
 #[derive(Debug, Default, Eq, PartialEq)]

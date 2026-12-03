@@ -1434,6 +1434,7 @@ pub(super) mod tests {
         let locator = write_session(home.path(), SESSION);
         let project = PathBuf::from("/tmp/grok-project");
         let launch = SessionLaunch {
+            environment: &RootEnvironment::of_process(),
             path: &locator,
             project_path: Some(&project),
             configured_args: &["--claude-only".to_owned()],

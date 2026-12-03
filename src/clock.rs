@@ -226,6 +226,7 @@ impl SystemClock {
 }
 
 impl Clock for SystemClock {
+    #[allow(clippy::disallowed_methods)]
     fn wall(&self) -> DateTime<Utc> {
         Utc::now()
     }
@@ -262,6 +263,12 @@ struct TestTime {
 impl TestClock {
     pub(crate) fn start_wall() -> DateTime<Utc> {
         Utc.with_ymd_and_hms(2026, 7, 1, 12, 0, 0).unwrap()
+    }
+
+    /// [`Self::start_wall`] in the system's time zone, for a test that
+    /// dates sessions and searches them without a clock.
+    pub(crate) fn start_local() -> DateTime<Local> {
+        Self::start_wall().with_timezone(&Local)
     }
 
     /// A clock at [`Self::start_wall`] whose local times are in `zone`.

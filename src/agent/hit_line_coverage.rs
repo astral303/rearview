@@ -143,8 +143,13 @@ fn list_line(row: &Conversation, query: &str) -> Option<(SearchOrigin, String)> 
     let searchable = crate::search::precompute_search_text(rows);
     let texts = SearchTextsInMemory::read(rows);
     let stop_query = StopQuery::parse(query);
-    let results =
-        crate::search::search_list(rows, &searchable, &texts, query, chrono::Local::now());
+    let results = crate::search::search_list(
+        rows,
+        &searchable,
+        &texts,
+        query,
+        crate::clock::TestClock::start_local(),
+    );
     let mut lines = every_term_lines(rows, &texts, &results, &stop_query);
     for (result, held) in results_without_lines(rows, &texts, &results, &lines) {
         if let Some(line) =

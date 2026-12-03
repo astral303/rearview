@@ -13,7 +13,8 @@ use std::sync::{Arc, OnceLock};
 pub struct RootEnvironment<'a> {
     variable: &'a dyn Fn(&str) -> Option<OsString>,
     home: Option<PathBuf>,
-    current_dir: Option<PathBuf>,
+    /// The current directory, or the error from reading it.
+    current_dir: std::io::Result<PathBuf>,
     temp_dir: Option<PathBuf>,
     /// The `CanonicalDirectories` this environment canonicalises directories
     /// through: the command's, when an
@@ -33,14 +34,14 @@ impl RootEnvironment<'static> {
         return Self::with_directories(
             &no_variable,
             Some(test_home::directory()),
-            std::env::current_dir().ok(),
+            std::env::current_dir(),
             Some(std::env::temp_dir()),
         );
         #[cfg(not(test))]
         Self::with_directories(
             &process_variable,
             home::home_dir(),
-            std::env::current_dir().ok(),
+            std::env::current_dir(),
             Some(std::env::temp_dir()),
         )
     }
@@ -81,6 +82,12 @@ impl<'a> RootEnvironment<'a> {
         home: Option<PathBuf>,
         current_dir: Option<PathBuf>,
     ) -> Self {
+        let current_dir = current_dir.ok_or_else(|| {
+            std::io::Error::new(
+                std::io::ErrorKind::NotFound,
+                "the test environment doesn't name a current directory",
+            )
+        });
         Self::with_directories(variable, home, current_dir, None)
     }
 
@@ -97,7 +104,7 @@ impl<'a> RootEnvironment<'a> {
     fn with_directories(
         variable: &'a dyn Fn(&str) -> Option<OsString>,
         home: Option<PathBuf>,
-        current_dir: Option<PathBuf>,
+        current_dir: std::io::Result<PathBuf>,
         temp_dir: Option<PathBuf>,
     ) -> Self {
         Self {
@@ -148,6 +155,11 @@ impl<'a> RootEnvironment<'a> {
     }
 
     pub fn current_dir(&self) -> Option<&Path> {
+        self.current_dir.as_deref().ok()
+    }
+
+    /// The current directory, or the error reading it.
+    pub fn current_dir_or_error(&self) -> Result<&Path, &std::io::Error> {
         self.current_dir.as_deref()
     }
 
@@ -178,7 +190,8 @@ pub enum RootOrigin {
 /// own session cache, keyed by its [canonical path](Self::canonical_path):
 /// every spelling of one directory shares that cache. How sessions are found
 /// inside it is the provider's own knowledge, stated in its
-/// [`discover`](super::SessionStorage::discover).
+/// [`discover`](super::SessionStorage::discover); a Pi or OMP root also
+/// records the layout its resolution found.
 ///
 /// Roots are [`RootOrigin::Redirected`] unless [`SessionRoot::in_agent_tree`]
 /// says otherwise. That default is the cautious one: a provider that does not
@@ -187,6 +200,10 @@ pub enum RootOrigin {
 pub struct SessionRoot {
     pub path: PathBuf,
     origin: RootOrigin,
+    /// True for a Pi or OMP session directory override, which contains its
+    /// sessions directly; false for every other root. Only the resolution
+    /// that produced the root knows it.
+    sessions_directly_inside: bool,
     /// `path` as [`Self::canonical_path`] canonicalised it. Each load gets
     /// roots of its own from the storage and canonicalises each of them once.
     canonical: OnceLock<Option<PathBuf>>,
@@ -200,7 +217,9 @@ pub struct SessionRoot {
 
 impl PartialEq for SessionRoot {
     fn eq(&self, other: &Self) -> bool {
-        self.path == other.path && self.origin == other.origin
+        self.path == other.path
+            && self.origin == other.origin
+            && self.sessions_directly_inside == other.sessions_directly_inside
     }
 }
 
@@ -212,6 +231,7 @@ impl SessionRoot {
         Self {
             path: with_platform_separators(path.into()),
             origin: RootOrigin::Redirected,
+            sessions_directly_inside: false,
             canonical: OnceLock::new(),
             beside: Vec::new(),
         }
@@ -289,6 +309,7 @@ impl SessionRoot {
         Self {
             path: self.path.clone(),
             origin: self.origin,
+            sessions_directly_inside: self.sessions_directly_inside,
             canonical,
             beside: self
                 .beside
@@ -310,5 +331,19 @@ impl SessionRoot {
 
     pub fn origin(&self) -> RootOrigin {
         self.origin
+    }
+
+    /// Mark this root as containing its sessions directly, not in a
+    /// directory per working directory.
+    #[must_use]
+    pub fn with_sessions_directly_inside(self) -> Self {
+        Self {
+            sessions_directly_inside: true,
+            ..self
+        }
+    }
+
+    pub fn has_sessions_directly_inside(&self) -> bool {
+        self.sessions_directly_inside
     }
 }

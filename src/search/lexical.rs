@@ -1171,6 +1171,7 @@ fn freshness_bonus(timestamp: DateTime<Local>, now: DateTime<Local>) -> f64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::clock::TestClock;
     use crate::search::test_fixtures::{
         october, one_message_conversation, timed_messages_conversation, window_on_october_10,
         with_agent_texts,
@@ -1203,7 +1204,7 @@ mod tests {
 
     #[test]
     fn empty_quoted_query_browses_results() {
-        let now = Local::now();
+        let now = TestClock::start_local();
         let convs = vec![
             make_conv("older text", now),
             make_conv("newer text", now - Duration::days(1)),
@@ -1217,7 +1218,7 @@ mod tests {
 
     #[test]
     fn quoted_identifier_matches_exact_literal_only() {
-        let now = Local::now();
+        let now = TestClock::start_local();
         let convs = vec![
             make_conv("literal RESTAURANT_SIGNALS identifier", now),
             make_conv("restaurant signals normalized words only", now),
@@ -1231,7 +1232,7 @@ mod tests {
 
     #[test]
     fn mixed_query_scores_unquoted_intent_and_requires_literal() {
-        let now = Local::now();
+        let now = TestClock::start_local();
         let convs = vec![
             make_conv_full(
                 "alpha alpha alpha RESTAURANT_SIGNALS",
@@ -1252,7 +1253,7 @@ mod tests {
 
     #[test]
     fn quoted_only_query_uses_exact_fallback_newest_first() {
-        let now = Local::now();
+        let now = TestClock::start_local();
         let convs = vec![
             make_conv_full("needle_literal", None, None, None, now - Duration::days(1)),
             make_conv_full("needle_literal", None, None, None, now),
@@ -1267,7 +1268,7 @@ mod tests {
 
     #[test]
     fn quoted_phrase_with_run_of_spaces_matches_and_highlights_in_list() {
-        let now = Local::now();
+        let now = TestClock::start_local();
         let convs = vec![
             make_conv("deploy, then retry backoff window", now),
             make_conv("retrybackoff written without a space", now),
@@ -1285,7 +1286,7 @@ mod tests {
 
     #[test]
     fn quoted_literals_use_smart_case_in_lexical_search() {
-        let now = Local::now();
+        let now = TestClock::start_local();
         let convs = vec![
             make_conv("RESTAURANT_SIGNALS uppercase", now - Duration::hours(1)),
             make_conv("restaurant_signals lowercase", now),
@@ -1301,7 +1302,7 @@ mod tests {
 
     #[test]
     fn unquoted_identifier_requires_exact_underscore_match() {
-        let now = Local::now();
+        let now = TestClock::start_local();
         let convs = vec![
             make_conv("restaurant signals normalized words only", now),
             make_conv("restaurant_signals identifier", now - Duration::hours(1)),
@@ -1319,7 +1320,7 @@ mod tests {
 
     #[test]
     fn debug_search_enforces_literal_filters() {
-        let now = Local::now();
+        let now = TestClock::start_local();
         let convs = vec![
             make_conv("alpha RESTAURANT_SIGNALS", now),
             make_conv("alpha restaurant signals", now),
@@ -1348,7 +1349,7 @@ mod tests {
 
     #[test]
     fn search_matches_underscore_separated() {
-        let now = Local::now();
+        let now = TestClock::start_local();
         let convs = vec![make_conv("HARDENED_RUNTIME config", now)];
         let searchable = precompute_search_text(&convs);
         let results = search(&convs, &searchable, "harden runtime", now);
@@ -1357,7 +1358,7 @@ mod tests {
 
     #[test]
     fn search_matches_different_case() {
-        let now = Local::now();
+        let now = TestClock::start_local();
         let convs = vec![make_conv("Hardened Runtime enabled", now)];
         let searchable = precompute_search_text(&convs);
         let results = search(&convs, &searchable, "harden runtime", now);
@@ -1366,7 +1367,7 @@ mod tests {
 
     #[test]
     fn search_prefix_matches_words() {
-        let now = Local::now();
+        let now = TestClock::start_local();
         let convs = vec![make_conv("hardened security", now)];
         let searchable = precompute_search_text(&convs);
         let results = search(&convs, &searchable, "harden", now);
@@ -1375,7 +1376,7 @@ mod tests {
 
     #[test]
     fn search_requires_all_words() {
-        let now = Local::now();
+        let now = TestClock::start_local();
         let convs = vec![make_conv("hardened security", now)];
         let searchable = precompute_search_text(&convs);
         let results = search(&convs, &searchable, "harden runtime", now);
@@ -1384,7 +1385,7 @@ mod tests {
 
     #[test]
     fn search_with_underscore_in_query_requires_whole_identifier() {
-        let now = Local::now();
+        let now = TestClock::start_local();
         let convs = vec![
             make_conv("hardened runtime enabled", now),
             make_conv("hardened_runtime enabled", now - Duration::hours(1)),
@@ -1399,7 +1400,7 @@ mod tests {
 
     #[test]
     fn freshness_decays_over_time() {
-        let now = Local::now();
+        let now = TestClock::start_local();
         let fresh = freshness_bonus(now - Duration::hours(1), now);
         let week_old = freshness_bonus(now - Duration::days(7), now);
         let month_old = freshness_bonus(now - Duration::days(30), now);
@@ -1417,14 +1418,14 @@ mod tests {
 
     #[test]
     fn future_timestamp_gets_max_freshness() {
-        let now = Local::now();
+        let now = TestClock::start_local();
         let timestamp = now + Duration::hours(1);
         assert_eq!(freshness_bonus(timestamp, now), 2.0);
     }
 
     #[test]
     fn continuous_freshness_no_cliff() {
-        let now = Local::now();
+        let now = TestClock::start_local();
         let score_23h = freshness_bonus(now - Duration::hours(23), now);
         let score_25h = freshness_bonus(now - Duration::hours(25), now);
         let diff = (score_23h - score_25h).abs();
@@ -1438,7 +1439,7 @@ mod tests {
 
     #[test]
     fn search_matches_project_name() {
-        let now = Local::now();
+        let now = TestClock::start_local();
         let convs = vec![make_conv_with_project(
             "some conversation",
             "workmux/main-worktree-fix",
@@ -1461,7 +1462,7 @@ mod tests {
 
     #[test]
     fn project_name_is_lexical_search_metadata_only() {
-        let now = Local::now();
+        let now = TestClock::start_local();
         let convs = vec![make_conv_full(
             "visible dialogue sentinel",
             Some("project lexical sentinel"),
@@ -1489,8 +1490,13 @@ mod tests {
 
     #[test]
     fn body_field_holds_agent_text_but_not_project_name() {
-        let mut conv =
-            one_message_conversation("visible dialogue", Local::now(), None, None, Some("proj"));
+        let mut conv = one_message_conversation(
+            "visible dialogue",
+            TestClock::start_local(),
+            None,
+            None,
+            Some("proj"),
+        );
         conv.agent_search_text = "Sub-Agent text".to_string();
 
         let searchable = precompute_agent_search_text(&[conv], &TimeFilter::default())
@@ -1510,7 +1516,7 @@ mod tests {
     /// Asserts that the session list's search and `agent search` each find
     /// `conv`, a row outside the session cache, for each of `queries`.
     fn assert_list_and_agent_search_find(conv: Conversation, queries: &[&str]) {
-        let now = Local::now();
+        let now = TestClock::start_local();
         let convs = vec![conv];
         let list_searchable = precompute_search_text(&convs);
         let agent_searchable = precompute_agent_search_text(&convs, &TimeFilter::default());
@@ -1530,7 +1536,7 @@ mod tests {
 
     #[test]
     fn list_and_agent_search_find_subagent_progress_kept_out_of_full_text() {
-        let mut conv = make_conv("visible dialogue", Local::now());
+        let mut conv = make_conv("visible dialogue", TestClock::start_local());
         conv.agent_search_text = "subagent_progress_needle".to_string();
 
         assert!(!conv.full_text.contains("subagent_progress_needle"));
@@ -1542,7 +1548,7 @@ mod tests {
 
     #[test]
     fn list_and_agent_search_find_session_matching_only_in_thinking() {
-        let mut conv = make_conv("visible dialogue", Local::now());
+        let mut conv = make_conv("visible dialogue", TestClock::start_local());
         conv.thinking_and_tool_call_text = "weighing the stale index".to_string();
 
         assert_list_and_agent_search_find(conv, &["stale", "\"stale index\""]);
@@ -1550,7 +1556,7 @@ mod tests {
 
     #[test]
     fn list_and_agent_search_find_session_matching_only_in_tool_name() {
-        let mut conv = make_conv("visible dialogue", Local::now());
+        let mut conv = make_conv("visible dialogue", TestClock::start_local());
         conv.thinking_and_tool_call_text = "WebFetch: https://example.com".to_string();
 
         assert_list_and_agent_search_find(conv, &["webfetch", "\"WebFetch\""]);
@@ -1790,7 +1796,7 @@ mod tests {
 
     #[test]
     fn search_matches_hyphenated_words() {
-        let now = Local::now();
+        let now = TestClock::start_local();
         let convs = vec![make_conv("main-worktree-fix discussion", now)];
         let searchable = precompute_search_text(&convs);
         let results = search(&convs, &searchable, "worktree fix", now);
@@ -1861,7 +1867,7 @@ mod tests {
 
     #[test]
     fn search_matches_chinese_text_with_punctuation() {
-        let now = Local::now();
+        let now = TestClock::start_local();
         let convs = vec![make_conv(
             "\u{9000}\u{51FA}\u{7801} 143 \u{5C31}\u{662F} SIGTERM\u{FF0C}\u{5C5E}\u{4E8E}\u{9884}\u{671F}\u{884C}\u{4E3A}\u{3002}\u{5F53}\u{524D}\u{65B0}\u{8FDB}",
             now,
@@ -1883,7 +1889,7 @@ mod tests {
 
     #[test]
     fn search_matches_chinese_substring_within_token() {
-        let now = Local::now();
+        let now = TestClock::start_local();
         let convs = vec![make_conv(
             "\u{8FD9}\u{662F}\u{4E00}\u{4E2A}\u{6D4B}\u{8BD5}\u{4F1A}\u{8BDD}\u{5185}\u{5BB9}",
             now,
@@ -1909,7 +1915,7 @@ mod tests {
 
     #[test]
     fn exact_project_match_beats_recent_body_mention() {
-        let now = Local::now();
+        let now = TestClock::start_local();
         let old_exact = make_conv_full(
             "discussion about agents config",
             Some("workmux/agents-config"),
@@ -1932,7 +1938,7 @@ mod tests {
 
     #[test]
     fn title_match_beats_body_only() {
-        let now = Local::now();
+        let now = TestClock::start_local();
         let with_title = make_conv_full(
             "some body text about agents and config",
             None,
@@ -1955,7 +1961,7 @@ mod tests {
 
     #[test]
     fn repeated_term_beats_single_mention() {
-        let now = Local::now();
+        let now = TestClock::start_local();
         let repeated = make_conv_full(
             "config config config setup config again",
             None,
@@ -1972,7 +1978,7 @@ mod tests {
 
     #[test]
     fn adjacent_terms_beat_separated() {
-        let now = Local::now();
+        let now = TestClock::start_local();
         let adjacent = make_conv_full("the agents config is important", None, None, None, now);
         let separated = make_conv_full(
             "the agents did something and later we changed config",
@@ -1992,7 +1998,7 @@ mod tests {
         // Markdown punctuation (`*`, parens, dots) should be treated as a
         // word boundary for both prefix matching and adjacency detection,
         // so `**media pipeline**` scores the same as `media pipeline`.
-        let now = Local::now();
+        let now = TestClock::start_local();
         let bolded = make_conv_full("the **media pipeline** is the gap.", None, None, None, now);
         let plain_separated = make_conv_full(
             "media is mentioned. then later pipeline is mentioned separately.",
@@ -2014,7 +2020,7 @@ mod tests {
     fn prefix_match_after_markdown_punctuation() {
         // Word starting after `*`, `(`, `:` etc. should still count toward
         // prefix matches — they're word boundaries, not just whitespace.
-        let now = Local::now();
+        let now = TestClock::start_local();
         let convs = vec![make_conv("look at *media* and (pipeline) and `media`", now)];
         let searchable = precompute_search_text(&convs);
         let results = search(&convs, &searchable, "media pipeline", now);
@@ -2027,7 +2033,7 @@ mod tests {
 
     #[test]
     fn freshness_does_not_overpower_relevance() {
-        let now = Local::now();
+        let now = TestClock::start_local();
         // Old but highly relevant (project name match + body mentions)
         let old_relevant = make_conv_full(
             "agents config agents config agents config",

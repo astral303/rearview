@@ -831,9 +831,7 @@ fn fixture_environment_listed_by(
     )
 }
 
-/// The provider's storage pinned to `home`, with discovery answered by the
-/// fixture's `discover_listed_by`: Pi's and OMP's own discovery reads its
-/// walk depth from the environment.
+/// The provider's storage pinned to `home`.
 struct FixtureStorage<'a> {
     fixture: &'a dyn ProviderFixture,
     home: &'a Path,
@@ -1301,7 +1299,7 @@ impl Naming {
                         crate::history::FOR_FIXTURES,
                         locator,
                         title,
-                        chrono::Utc::now(),
+                        crate::clock::TestClock::start_wall(),
                     )
                     .unwrap();
             }
@@ -1655,6 +1653,7 @@ fn fork_command_starts_agent_on_session() {
         let recorded_project = tempfile::tempdir().unwrap();
         let session = fixture.write_session(home.path(), fixture.ids().session);
         let launch = SessionLaunch {
+            environment: &RootEnvironment::of_process(),
             path: &session,
             project_path: Some(recorded_project.path()),
             configured_args: &[CONFIGURED_ARGUMENT.to_owned()],
@@ -1686,6 +1685,7 @@ fn provider_declaring_fork_not_capable_refuses_fork_session() {
         let session = fixture.write_session(home.path(), fixture.ids().session);
         let provider = fixture.provider();
         let launch = SessionLaunch {
+            environment: &RootEnvironment::of_process(),
             path: &session,
             project_path: None,
             configured_args: &[],
