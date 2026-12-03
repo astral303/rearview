@@ -217,6 +217,8 @@ pub struct App {
     /// The other rearview the running load or background job waits for;
     /// `None` while neither waits.
     cache_wait: Option<crate::history::OtherRearview>,
+    /// True once the launch has sent `Listed`.
+    is_launch_listed: bool,
     /// The storages, session cache and clock this TUI reads. The drawing
     /// thread reads the session cache only through
     /// [`Self::interactive_cache`].
@@ -457,6 +459,7 @@ impl App {
                 session_store::SessionStore::default()
             },
             cache_wait: None,
+            is_launch_listed: false,
             environment: parts.environment,
             _drawing_thread: DrawingThread::mark_this_thread(),
             show_last: false,
@@ -1107,6 +1110,7 @@ impl App {
         else {
             return false;
         };
+        self.anchor_selection_while_loading();
         let row = &self.conversations[index];
         self.pending_open = Some(PendingOpen {
             path: row.path.clone(),

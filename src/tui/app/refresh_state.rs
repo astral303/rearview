@@ -314,6 +314,13 @@ impl App {
         self.apply_finished_refresh();
     }
 
+    /// Record that the launch has listed every session of the cache as it
+    /// is, behind another rearview's refresh, and reads the changes once
+    /// that refresh ends.
+    pub fn mark_launch_listed(&mut self) {
+        self.is_launch_listed = true;
+    }
+
     /// The launch's cache writes stopped part way: ask for a session refresh
     /// of every row without a copy, parsed by the launch with a write that
     /// failed, and of each of `stale`, the sessions it read from older

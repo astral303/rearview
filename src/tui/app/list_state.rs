@@ -203,10 +203,15 @@ impl App {
         self.choose_row(row);
     }
 
-    /// Select `row` as the user's choice. While the list loads, anchor the
-    /// selection to the row's session, so the load's end keeps it selected.
+    /// Select `row` as the user's choice.
     fn choose_row(&mut self, row: usize) {
         self.place_selection(SelectionTarget::row(row));
+        self.anchor_selection_while_loading();
+    }
+
+    /// While the list loads, anchor the selection to the selected session,
+    /// so the load's end keeps it selected.
+    pub(super) fn anchor_selection_while_loading(&mut self) {
         if self.is_loading() {
             self.selection_anchor = self
                 .get_selected_path()

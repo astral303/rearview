@@ -120,6 +120,8 @@
 - Show the session list at once while another rearview refreshes the session
   cache, under `Another rearview is refreshing…`. The list updates when that
   refresh completes.
+  - Open (`Enter` or a click) works on the listed sessions before the list
+    has loaded.
   - While another rearview rebuilds the session cache, the list waits under
     `Another rearview is rebuilding the session cache…`.
 - Open a changed session without waiting for it to be read again: the viewer

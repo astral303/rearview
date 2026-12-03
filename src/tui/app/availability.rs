@@ -3,7 +3,7 @@
 
 use super::list_state::SESSION_BEING_DELETED;
 use super::{App, AppMode, DialogMode};
-use crate::history::Source;
+use crate::history::{OtherRearview, Source};
 use crate::tui::actions_menu::SessionAction;
 use std::path::Path;
 
@@ -77,7 +77,7 @@ impl App {
     /// its actions as it read them on opening.
     pub fn availability(&self, action: UserAction) -> ActionAvailability {
         match action {
-            UserAction::Open => self.list_wait(),
+            UserAction::Open => self.open_availability(),
             UserAction::Select | UserAction::ActionsMenu => ActionAvailability::Available,
             UserAction::RefreshList => self.list_refresh_availability(),
             UserAction::RefreshSession => self.session_refresh_availability(),
@@ -88,9 +88,13 @@ impl App {
         }
     }
 
-    /// Waiting while the list loads, available otherwise.
-    fn list_wait(&self) -> ActionAvailability {
-        if self.is_loading() {
+    /// Open waits for the list's load until the launch has sent `Listed`:
+    /// the listed rows are the cache's copies and the viewer reads them from
+    /// the cache. While another rearview rebuilds the cache, open waits.
+    fn open_availability(&self) -> ActionAvailability {
+        let opens_listed_rows =
+            self.is_launch_listed && self.cache_wait != Some(OtherRearview::Rebuilding);
+        if self.is_loading() && !opens_listed_rows {
             ActionAvailability::Waiting(Wait::ListLoading)
         } else {
             ActionAvailability::Available

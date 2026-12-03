@@ -864,6 +864,30 @@ fn row_click_while_list_loads_shows_open_is_unavailable_as_enter_does() {
     assert_eq!(status_text(&clicked), status_text(&pressed));
 }
 
+/// While the launch streams the cache behind another rearview's refresh,
+/// open waits until the launch has sent `Listed`, and again while another
+/// rearview rebuilds the cache.
+#[test]
+fn open_waits_until_launch_lists_cache_and_while_another_rearview_rebuilds() {
+    let mut app = app_loading_with_row(PathBuf::from("plain.jsonl"));
+    app.set_cache_wait(Some(crate::history::OtherRearview::Refreshing));
+    let while_streaming = app.availability(UserAction::Open);
+    app.mark_launch_listed();
+    let once_listed = app.availability(UserAction::Open);
+
+    app.set_cache_wait(Some(crate::history::OtherRearview::Rebuilding));
+
+    assert_eq!(
+        while_streaming,
+        ActionAvailability::Waiting(Wait::ListLoading)
+    );
+    assert_eq!(once_listed, ActionAvailability::Available);
+    assert_eq!(
+        app.availability(UserAction::Open),
+        ActionAvailability::Waiting(Wait::ListLoading)
+    );
+}
+
 #[test]
 fn row_click_while_list_loads_selects_clicked_row() {
     let mut app = app_loading_with_row(PathBuf::from("first.jsonl"));

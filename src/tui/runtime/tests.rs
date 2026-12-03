@@ -13,12 +13,13 @@ use crate::history::sqlite_cache::refresh::tests::{
 };
 use crate::history::{CacheBase, InteractiveCache, ProcessIdentity};
 use crate::tui::SessionAction;
-use crate::tui::app::AppMode;
+use crate::tui::app::ActionAvailability;
 use crate::tui::app::claude_home::{
     ClaudeHome, admitted_cache, another_rearview, held_open_by_another_rearview,
     two_agents_first_fill,
 };
 use crate::tui::app::delete_tests::codex_sessions_under;
+use crate::tui::app::{AppMode, UserAction};
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ratatui::backend::TestBackend;
 use std::path::{Path, PathBuf};
@@ -2016,6 +2017,242 @@ fn rename_and_delete_stay_available_while_launch_waits_for_another_rearviews_ref
     );
     drop(other_refresh);
     tick_until(&mut runtime, &mut terminal, |app| !app.is_loading());
+}
+
+/// The TUI launched over `home`'s sessions `a` and `b`, ticked until the
+/// launch has listed them from the cache and waits for `other_refresh`,
+/// another rearview's refresh, with open available.
+fn listed_behind_another_rearviews_refresh(
+    home: &ClaudeHome,
+    cache: &Path,
+    terminal: &mut Terminal<TestBackend>,
+) -> (Runtime, AnotherRearviewsRefresh) {
+    let a = home.write("a", 5, &["a"]);
+    home.write("b", 7, &["b"]);
+    let environment = home.environment_with_cache(
+        cache,
+        ProcessIdentity::default(),
+        Arc::new(TestClock::default()),
+    );
+    home.rows(&environment);
+    home.append(&a, 6, "written after the cache");
+    let other_refresh = another_rearviews_refresh(cache);
+    let mut runtime = launched_in(environment);
+    assert!(
+        ticks_reach(&mut runtime, terminal, BACKGROUND_WORK_LIMIT, |app| {
+            app.is_loading()
+                && listed_ids(app).len() == 2
+                && app.availability(UserAction::Open) == ActionAvailability::Available
+        }),
+        "the launch lists the cached sessions while it waits for another rearview's refresh"
+    );
+    (runtime, other_refresh)
+}
+
+/// The session the list's selection is on.
+fn selected_id(app: &App) -> &str {
+    let selected = app.selected().expect("a row is selected");
+    listed_ids(app)[selected]
+}
+
+/// The session the viewer shows.
+fn viewed_id(app: &App) -> &str {
+    let AppMode::View(state) = app.app_mode() else {
+        panic!("the viewer is open");
+    };
+    state
+        .conversation_path
+        .file_stem()
+        .and_then(|stem| stem.to_str())
+        .expect("the transcript's name is its session")
+}
+
+/// True when the bottom bar draws `key`, a hint's key, in the accent
+/// colour: a press acts.
+fn is_hint_key_lit(terminal: &Terminal<TestBackend>, key: &str) -> bool {
+    let rows = shown_rows(terminal);
+    let bar = rows
+        .iter()
+        .rposition(|row| row.contains(key))
+        .unwrap_or_else(|| panic!("no {key:?} on screen: {rows:#?}"));
+    let byte = rows[bar].find(key).unwrap();
+    let column = rows[bar][..byte].chars().count();
+    let (red, green, blue) = crate::tui::theme::detect_theme().accent;
+    terminal.backend().buffer()[(column as u16, bar as u16)].fg
+        == ratatui::style::Color::Rgb(red, green, blue)
+}
+
+/// While the launch waits for another rearview's refresh, a session it
+/// lists from the cache opens (`Enter`) and selects (`Ctrl+O`).
+#[test]
+fn open_and_select_while_launch_waits_for_another_rearviews_refresh() {
+    let home = ClaudeHome::new();
+    let cache = admitted_cache();
+    let mut terminal = terminal();
+    let (mut runtime, other_refresh) =
+        listed_behind_another_rearviews_refresh(&home, cache.path(), &mut terminal);
+    let selected = selected_id(runtime.app()).to_owned();
+
+    tick_with(
+        &mut runtime,
+        &mut terminal,
+        vec![key(KeyCode::Enter, KeyModifiers::NONE)],
+    );
+    tick_until(&mut runtime, &mut terminal, |app| {
+        matches!(app.app_mode(), AppMode::View(_))
+    });
+    let opened_while_loading = runtime.app().is_loading();
+    let opened = viewed_id(runtime.app()).to_owned();
+    tick_with(
+        &mut runtime,
+        &mut terminal,
+        vec![key(KeyCode::Esc, KeyModifiers::NONE)],
+    );
+    let tick = tick_with(
+        &mut runtime,
+        &mut terminal,
+        vec![key(KeyCode::Char('o'), KeyModifiers::CONTROL)],
+    );
+
+    assert!(opened_while_loading, "the session opens during the wait");
+    assert_eq!(opened, selected, "the viewer shows the selected session");
+    let Tick::Exit(Action::Select(path)) = tick else {
+        panic!("Ctrl+O selects the session");
+    };
+    assert_eq!(
+        path.file_stem().and_then(|stem| stem.to_str()),
+        Some(selected.as_str())
+    );
+    drop(other_refresh);
+}
+
+/// The launch's end, arriving while the viewer shows a session opened
+/// during the wait for another rearview's refresh, leaves the list's
+/// selection on that session when the load's sort moves its row: the
+/// launch lists an older Claude Code session before a newer Codex one.
+#[test]
+fn launch_ending_under_open_viewer_keeps_selection_on_opened_session() {
+    use crate::history::provider::contract_tests::{kept_storage_under, registered_fixtures};
+    let january_message = |minute: u32, text: &str| {
+        serde_json::json!({
+            "type": "user",
+            "timestamp": format!("2026-01-01T12:{minute:02}:00Z"),
+            "message": {"role": "user", "content": text}
+        })
+    };
+    let claude_home = ClaudeHome::new();
+    claude_home.write_records("older", &[january_message(0, "older")]);
+    let codex = registered_fixtures()
+        .into_iter()
+        .find(|fixture| fixture.provider().source() == crate::history::Source::Codex)
+        .unwrap();
+    let codex_home = tempfile::tempdir().unwrap();
+    codex.write_session(codex_home.path(), codex.ids().session);
+    let cache = admitted_cache();
+    let environment = Environment::new(
+        vec![
+            claude_home.storage(),
+            kept_storage_under(codex, codex_home.path()),
+        ],
+        cache.path().to_path_buf(),
+        ProcessIdentity::default(),
+        Arc::new(TestClock::default()),
+        Arc::new(crate::history::provider::walk::SystemLister),
+    );
+    let mut terminal = terminal();
+    let mut first_launch = launched_in(environment.clone());
+    tick_until(&mut first_launch, &mut terminal, |app| !app.is_loading());
+    drop(first_launch);
+    claude_home.write_records(
+        "older",
+        &[
+            january_message(0, "older"),
+            january_message(1, "written after the cache"),
+        ],
+    );
+    let other_refresh = another_rearviews_refresh(cache.path());
+    let mut runtime = launched_in(environment);
+    assert!(
+        ticks_reach(&mut runtime, &mut terminal, BACKGROUND_WORK_LIMIT, |app| {
+            app.is_loading() && app.availability(UserAction::Open) == ActionAvailability::Available
+        }),
+        "the launch lists the cached sessions while it waits for another rearview's refresh"
+    );
+    let listed_while_loading = listed_ids(runtime.app()).len();
+    let opened = selected_id(runtime.app()).to_owned();
+    tick_with(
+        &mut runtime,
+        &mut terminal,
+        vec![key(KeyCode::Enter, KeyModifiers::NONE)],
+    );
+    tick_until(&mut runtime, &mut terminal, |app| {
+        matches!(app.app_mode(), AppMode::View(_))
+    });
+
+    drop(other_refresh);
+    tick_until(&mut runtime, &mut terminal, |app| !app.is_loading());
+    let viewer_stays = matches!(runtime.app().app_mode(), AppMode::View(_));
+    tick_with(
+        &mut runtime,
+        &mut terminal,
+        vec![key(KeyCode::Esc, KeyModifiers::NONE)],
+    );
+
+    assert_eq!(listed_while_loading, 2);
+    assert_eq!(opened, "older");
+    assert!(viewer_stays, "the viewer stays open when the launch ends");
+    assert_eq!(
+        listed_ids(runtime.app()),
+        [codex.ids().session, "older"],
+        "the load's sort moves the opened session"
+    );
+    assert_eq!(selected_id(runtime.app()), opened);
+}
+
+/// After another rearview's refresh ends, while the launch reads the
+/// changes under its own refresh, a session it listed from the cache opens
+/// (`Enter`), and the bar shows the open hint lit.
+#[test]
+fn open_after_another_rearviews_refresh_ends_while_launch_reads_changes() {
+    let home = ClaudeHome::new();
+    let cache = admitted_cache();
+    let mut terminal = terminal();
+    let (mut runtime, other_refresh) =
+        listed_behind_another_rearviews_refresh(&home, cache.path(), &mut terminal);
+    let (release_write, write_released) = std::sync::mpsc::channel::<()>();
+    let write_released = std::sync::Mutex::new(write_released);
+    let held_write = test_hooks::run_at_the_first_data_commit(cache.path(), move || {
+        let _ = write_released.lock().unwrap().recv();
+    });
+    drop(other_refresh);
+    assert!(
+        ticks_reach(&mut runtime, &mut terminal, BACKGROUND_WORK_LIMIT, |app| {
+            app.is_loading() && !app.is_waiting_for_another_rearview()
+        }),
+        "the launch reads the changes under its own refresh"
+    );
+    tick_with(&mut runtime, &mut terminal, Vec::new());
+    let is_open_hint_lit = is_hint_key_lit(&terminal, "Enter");
+    let selected = selected_id(runtime.app()).to_owned();
+
+    tick_with(
+        &mut runtime,
+        &mut terminal,
+        vec![key(KeyCode::Enter, KeyModifiers::NONE)],
+    );
+    tick_until(&mut runtime, &mut terminal, |app| {
+        matches!(app.app_mode(), AppMode::View(_))
+    });
+
+    assert!(is_open_hint_lit, "the open hint is lit");
+    assert!(
+        runtime.app().is_loading(),
+        "the session opens before the launch ends"
+    );
+    assert_eq!(viewed_id(runtime.app()), selected);
+    drop(release_write);
+    tick_until(&mut runtime, &mut terminal, |app| !app.is_loading());
+    drop(held_write);
 }
 
 /// Press `Ctrl+R` in the list while `hold` keeps the list refresh from

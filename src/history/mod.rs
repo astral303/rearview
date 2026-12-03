@@ -309,6 +309,10 @@ pub enum LoaderMessage {
     Ignored(FilterTerm),
     /// Sessions the load read without listing them, and the unreadable ones
     SkippedSessions(SkippedSessions),
+    /// The batches so far list every session of the cache inside the time
+    /// window as it was while another rearview refreshed it;
+    /// [`Self::Changes`] follows once the load owns the refresh
+    Listed,
     /// The batches so far came from the cache as it was while another
     /// rearview refreshed it; these are the changes the load read under its
     /// own refresh ownership since, applied as a list refresh applies them
