@@ -141,7 +141,7 @@ impl TranscriptReader for CodexRolloutFormat {
             .saturating_sub(stable_cursor.offset);
         Ok(Resumption::Window(ResumedWindow {
             start_line: stable_cursor.line,
-            read: newest.transcript_read(&opening, reader.get_mut())?,
+            read: newest.transcript_read(read.identity.clone(), reader.get_mut())?,
             entries: thread.entries,
             malformed_lines: thread
                 .malformed_lines
@@ -937,7 +937,7 @@ fn parse_thread(
     thread.read_earlier_rollouts(admitted, earlier_rollouts(path, &opening.header), parallel);
     let newest = thread.read_newest(&opening, &mut reader, opening.records_start, parallel)?;
     let transcript_read = if opening.can_resume() {
-        newest.transcript_read(&opening, reader.get_mut())?
+        newest.transcript_read(opening.identity(), reader.get_mut())?
     } else {
         TranscriptRead::full_read()
     };
@@ -1001,12 +1001,12 @@ impl NewestRead {
     }
 
     /// The [`TranscriptRead`] the next read resumes from, with `file`
-    /// holding the rollout `opening` opens.
-    fn transcript_read(&self, opening: &RolloutOpening, file: &mut File) -> Result<TranscriptRead> {
+    /// holding the rollout and `identity` the rollout's identity.
+    fn transcript_read(&self, identity: Vec<u8>, file: &mut File) -> Result<TranscriptRead> {
         Ok(TranscriptRead {
             cursor: self.cursor.encode(),
             stable_cursor: self.stable_cursor.encode(),
-            identity: opening.identity(),
+            identity,
             rewrite_check: lines::rewrite_check(file, self.cursor)?,
             parser_state: serde_json::to_vec(&self.stable_state)
                 .expect("a record state serializes"),
@@ -5657,6 +5657,43 @@ mod tests {
 
             assert_ne!(reader().identity(&path).unwrap(), read.identity);
             assert!(matches!(resumed(&path, &read), Resumption::FullRead));
+        }
+
+        /// The header changes after `resume` compared identities, and the
+        /// window is read under the new header while the entries before it
+        /// were read under the old one. The next read reads the rollout
+        /// whole.
+        #[test]
+        fn window_of_rollout_whose_header_changed_keeps_stored_identity() {
+            const CWD_KEY: &[u8] = b"\"cwd\":\"";
+            let directory = tempfile::tempdir().unwrap();
+            let path = directory.path().join("rollout.jsonl");
+            let (read, _) = rollout_read(&path);
+            let mut after = rollout_bytes();
+            let cwd = after
+                .windows(CWD_KEY.len())
+                .position(|bytes| bytes == CWD_KEY)
+                .unwrap()
+                + CWD_KEY.len();
+            after[cwd] = if after[cwd] == b'a' { b'b' } else { b'a' };
+            after.extend_from_slice(turn("appended", "2026-08-01T11:00:00.000Z").as_bytes());
+            std::fs::write(&path, &after).unwrap();
+            assert_ne!(reader().identity(&path).unwrap(), read.identity);
+
+            let window = window(
+                reader()
+                    .read_from(crate::history::FOR_FIXTURES, &path, &read)
+                    .unwrap(),
+            );
+
+            assert_eq!(
+                window.read.identity, read.identity,
+                "the window keeps the identity of the read it resumed"
+            );
+            assert!(
+                matches!(resumed(&path, &window.read), Resumption::FullRead),
+                "the next read reads the rollout whole"
+            );
         }
 
         /// The read of the rollout fixture, written at `path`, and the
