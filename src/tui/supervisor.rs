@@ -295,3 +295,53 @@ impl Drop for TaskSupervisor {
             .wait_for_checks(SPACE_CHECK_WAIT);
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::history::environment::test_support::test_environment;
+    use std::time::Instant;
+
+    const JOB_LIMIT: Duration = Duration::from_secs(60);
+
+    #[test]
+    fn refresh_job_that_panics_fails_as_stopped_and_the_next_job_runs() {
+        let mut supervisor =
+            TaskSupervisor::start(test_environment(Vec::new(), None), Arc::default());
+
+        supervisor.refresh(|_, _| panic!("the refresh job panics"));
+
+        assert!(
+            matches!(
+                finished_refresh_of(&mut supervisor),
+                Err(RefreshFailure {
+                    error: AppError::RefreshStopped,
+                    ..
+                })
+            ),
+            "the panicked refresh fails as one that stopped before finishing"
+        );
+        assert!(supervisor.can_take_job());
+        supervisor.refresh(|_, _| Ok(RefreshOutcome::Cached(Vec::new())));
+        assert!(
+            matches!(
+                finished_refresh_of(&mut supervisor),
+                Ok(RefreshOutcome::Cached(sessions)) if sessions.is_empty()
+            ),
+            "the worker runs the refresh after the one that panicked"
+        );
+    }
+
+    fn finished_refresh_of(
+        supervisor: &mut TaskSupervisor,
+    ) -> std::result::Result<RefreshOutcome, RefreshFailure> {
+        let started = Instant::now();
+        loop {
+            if let Some(outcome) = supervisor.finished_refresh() {
+                return outcome;
+            }
+            assert!(started.elapsed() < JOB_LIMIT, "the refresh job ends");
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
+}
