@@ -892,17 +892,18 @@ fn click_below_last_shown_row_doesnt_open_next_pages_session() {
 }
 
 #[test]
-fn ctrl_o_while_list_loads_shows_select_is_unavailable_and_doesnt_type() {
-    let mut app = app_loading_with_row(PathBuf::from("plain.jsonl"));
+fn ctrl_o_while_list_loads_selects_selected_session_and_doesnt_type() {
+    let path = PathBuf::from("plain.jsonl");
+    let mut app = app_loading_with_row(path.clone());
 
     let action = press_with(&mut app, KeyCode::Char('o'), KeyModifiers::CONTROL);
 
-    assert!(action.is_none(), "the key doesn't select a session");
-    assert_eq!(app.query(), "", "the key doesn't type into the query");
-    assert_eq!(
-        status_text(&app),
-        Some("Select is unavailable while the list loads")
+    assert!(
+        matches!(action, Some(Action::Select(selected)) if selected == path),
+        "the key selects the selected session"
     );
+    assert_eq!(app.query(), "", "the key doesn't type into the query");
+    assert_eq!(status_text(&app), None);
 }
 
 #[test]
@@ -1333,10 +1334,9 @@ fn first_result_is_selected_after_selection_moved_on_loaded_list_while_search_ru
 }
 
 #[test]
-fn load_end_clears_open_select_and_rename_statuses() {
+fn load_end_clears_open_and_rename_statuses() {
     for (code, modifiers) in [
         (KeyCode::Enter, KeyModifiers::empty()),
-        (KeyCode::Char('o'), KeyModifiers::CONTROL),
         (KeyCode::F(2), KeyModifiers::empty()),
     ] {
         let mut app = app_loading_with_row(PathBuf::from("plain.jsonl"));

@@ -67,7 +67,8 @@ impl App {
     /// its actions as it read them on opening.
     pub fn availability(&self, action: UserAction) -> ActionAvailability {
         match action {
-            UserAction::Open | UserAction::Select | UserAction::ActionsMenu => self.list_wait(),
+            UserAction::Open | UserAction::ActionsMenu => self.list_wait(),
+            UserAction::Select => ActionAvailability::Available,
             UserAction::RefreshList => self.list_refresh_availability(),
             UserAction::OnSession(action) => match &self.dialog_mode {
                 DialogMode::ActionsMenu { availability, .. } => availability.of(action),
@@ -203,9 +204,6 @@ impl App {
 fn wait_status_message(action: UserAction, wait: Wait) -> Option<&'static str> {
     match (action, wait) {
         (UserAction::Open, Wait::ListLoading) => Some("Open is unavailable while the list loads"),
-        (UserAction::Select, Wait::ListLoading) => {
-            Some("Select is unavailable while the list loads")
-        }
         (UserAction::OnSession(SessionAction::Rename), Wait::ListLoading) => {
             Some("Rename is unavailable while the list loads")
         }
