@@ -2817,8 +2817,10 @@ fn transcript_changed_while_refresh_waits_for_ownership_is_read_again_after_its_
     // the next refresh while acquisitions still fail.
     let started = Instant::now();
     let outcome = loop {
-        if let Some(outcome) = runtime.supervisor.finished_refresh() {
-            break outcome;
+        match runtime.supervisor.next_message() {
+            Some(JobMessage::Refresh(outcome)) => break outcome,
+            Some(_) => panic!("the running job is a refresh"),
+            None => {}
         }
         assert!(
             started.elapsed() < BACKGROUND_WORK_LIMIT,

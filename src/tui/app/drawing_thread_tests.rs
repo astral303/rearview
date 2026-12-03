@@ -792,19 +792,9 @@ fn session_refresh_caches_session_ctrl_r_read_and_updates_its_row() {
     let sessions = app
         .begin_session_refresh()
         .expect("the session read outside the database is handed on");
-    let cache_base = rearview(base.path());
-    let outcome = std::thread::spawn(move || {
-        let operation = crate::history::OperationScope::new(
-            &cache_base,
-            crate::history::Patience::UntilAcquired,
-            Arc::default(),
-        );
-        let outcome = sessions.refresh(&operation);
-        let ended = operation.finish().fail_if_low_space();
-        ended.map_err(super::RefreshFailure::from).and(outcome)
-    })
-    .join()
-    .unwrap();
+    let request = crate::tui::supervisor::JobRequest::session_refresh(sessions);
+    let outcome = crate::tui::supervisor::test_support::run_job_and_wait(&app.environment, request)
+        .into_refresh();
     app.finish_refresh(outcome);
 
     assert_eq!(

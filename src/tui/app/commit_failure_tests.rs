@@ -24,10 +24,11 @@ use crate::history::sqlite_cache::connection::test_hooks;
 use crate::history::sqlite_cache::refresh::RefreshOwnership;
 use crate::history::sqlite_cache::refresh::tests::{allow_owner_commits, fail_owner_commits};
 use crate::history::{
-    AwaitedRefresh, Cancellation, LoaderMessage, NextStep, OperationScope, Patience,
-    ProcessIdentity, RefreshOptions, RefreshOutcome, Source, refresh_sessions,
+    AwaitedRefresh, Cancellation, LoaderMessage, NextStep, ProcessIdentity, RefreshOptions, Source,
     stream_all_conversations,
 };
+use crate::tui::supervisor::JobRequest;
+use crate::tui::supervisor::test_support::run_job_and_wait;
 use rusqlite::hooks::Action;
 use std::collections::HashSet;
 use std::path::Path;
@@ -475,20 +476,9 @@ fn sorted_names<'a>(paths: impl Iterator<Item = &'a Path>) -> Vec<String> {
 /// A list `Ctrl+R` of `app`, run as the background worker runs it.
 fn refresh_the_list(app: &mut App) {
     let known = app.begin_refresh().expect("a list refresh begins");
-    let environment = app.environment.clone();
-    let outcome = std::thread::spawn(move || {
-        let operation = OperationScope::new(
-            environment.cache_base(),
-            Patience::UntilAcquired,
-            Arc::default(),
-        );
-        let outcome = refresh_sessions(&environment, &known, RefreshOptions::default(), &operation)
-            .map(|changes| RefreshOutcome::Changes(Box::new(changes)));
-        operation.finish().fail_if_low_space().and(outcome)
-    })
-    .join()
-    .unwrap();
-    app.finish_refresh(outcome.map_err(Into::into));
+    let request = JobRequest::list_refresh(known, RefreshOptions::default());
+    let outcome = run_job_and_wait(&app.environment, request).into_refresh();
+    app.finish_refresh(outcome);
 }
 
 /// A session refresh of every listed row of `app`.

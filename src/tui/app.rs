@@ -46,6 +46,7 @@ mod view_state;
 mod viewer_render;
 mod viewer_search;
 pub use list_lines::{RowCounts, RowLine};
+pub(crate) use refresh_state::SessionRefresh;
 #[allow(unused_imports)]
 use search_state::{SemanticSearchState, SessionIdQuery};
 #[allow(unused_imports)]
@@ -53,7 +54,7 @@ use search_worker::{
     ResultLines, SearchCommand, SearchCommands, SearchResponse, SearchWorker, TextsHeld,
     spawn_search_worker,
 };
-pub(crate) use session_store::RefreshFailure;
+pub(crate) use session_store::{RefreshFailure, RefreshResult};
 #[allow(unused_imports)]
 pub use types::{
     Action, AppMode, CopyIdentity, CountHighlight, DialogMode, DirectFile, Focus, HeaderRow,
@@ -654,27 +655,15 @@ impl App {
     /// the read fails.
     #[cfg(test)]
     pub(crate) fn serve_direct_file_read(&mut self) {
+        use crate::tui::supervisor::{JobRequest, test_support::run_job_and_wait};
         let path = self
             .begin_direct_file_read()
             .expect("a read of the file opened directly waits for the worker");
-        let environment = self.environment.clone();
-        let show_last = self.show_last;
-        let read = std::thread::spawn(move || {
-            let operation = crate::history::OperationScope::new(
-                environment.cache_base(),
-                crate::history::Patience::UntilAcquired,
-                Arc::default(),
-            );
-            let read = crate::history::provider::open_direct_file(
-                &environment,
-                &path,
-                show_last,
-                &operation,
-            );
-            operation.finish().fail_if_low_space().and(read)
-        })
-        .join()
-        .unwrap();
+        let request = JobRequest::DirectFile {
+            path,
+            show_last: self.show_last,
+        };
+        let read = run_job_and_wait(&self.environment, request).into_direct_file_read();
         self.finish_direct_file_read(read)
             .expect("the file opened directly reads");
     }
