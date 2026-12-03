@@ -420,6 +420,9 @@ impl App {
         applied |= self.receive_found_lines();
         if let Some(rx) = self.semantic_search.worker_rx.take() {
             let active_generation = self.search_generation.current();
+            // Dispatched once `rx` is back: a dispatch while it is taken
+            // would start another worker.
+            let mut search_after_prewarm = None;
             while let Ok(message) = rx.try_recv() {
                 match message {
                     SemanticSearchMessage::Progress {
@@ -452,10 +455,7 @@ impl App {
                                     self.semantic_search.pending_status = None;
                                     self.semantic_search.show_results(response);
                                     if !self.query.trim().is_empty() {
-                                        self.dispatch_semantic_search(
-                                            self.query.trim().to_string(),
-                                            false,
-                                        );
+                                        search_after_prewarm = Some(self.query.trim().to_string());
                                     }
                                 }
                                 applied = true;
@@ -479,6 +479,9 @@ impl App {
                 }
             }
             self.semantic_search.worker_rx = Some(rx);
+            if let Some(query) = search_after_prewarm {
+                self.dispatch_semantic_search(query, false);
+            }
         }
         applied
     }

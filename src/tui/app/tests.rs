@@ -596,6 +596,39 @@ fn app_with_single_visible_conversation_and_semantic_worker() -> (
 }
 
 #[test]
+fn query_typed_during_prewarm_searches_on_the_worker_that_prewarmed() {
+    let (mut app, request_rx, response_tx) =
+        app_with_single_visible_conversation_and_semantic_worker();
+    app.search_generation.advance_to(7);
+    app.semantic_search.prewarm_generation = Some(7);
+    app.semantic_search.pending_generation = Some(7);
+    app.query = "needle".to_string();
+    response_tx
+        .send(
+            crate::tui::semantic_worker::SemanticSearchMessage::Complete(
+                crate::tui::semantic_worker::SemanticSearchResponse {
+                    generation: 7,
+                    filtered: vec![0],
+                    metadata: HashMap::new(),
+                    error: None,
+                    progress: SemanticProgress::Complete,
+                    prewarm: true,
+                    without_turns: Default::default(),
+                },
+            ),
+        )
+        .unwrap();
+
+    app.receive_search_results();
+
+    assert_eq!(
+        last_semantic_search(&drain_semantic_commands(&request_rx)).map(|search| search.1),
+        Some("needle"),
+        "the query's search goes to the worker that finished the prewarm"
+    );
+}
+
+#[test]
 fn semantic_nonempty_query_dispatches_worker_request() {
     let (mut app, request_rx, _response_tx) =
         app_with_single_visible_conversation_and_semantic_worker();
