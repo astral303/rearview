@@ -230,6 +230,9 @@
 - Fix the list's lexical search with a time window finding a session by its
   messages outside the window. It now searches the messages inside the
   window, and ranks the session by its last message inside it.
+- Fix the list's semantic search continuing to use CPU after the user
+  cleared the query, switched to lexical mode or left the list. On Windows it
+  could keep embedding while a resumed session's agent ran.
 - Fix confirming a delete (`y`) deleting a session the user didn't choose. The
   actions menu (`Ctrl+X`), the delete prompt and the name box now act on the
   session they were opened for, and close when it is removed from the list.

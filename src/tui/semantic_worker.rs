@@ -39,6 +39,9 @@ pub enum SemanticWorkerCommand {
         /// The list's time window: the search ranks only passages with a
         /// message inside it, as `agent search` does.
         window: TimeFilter,
+        /// Cancelled once the app no longer awaits this search: the worker
+        /// doesn't start it, or stops it at its next check.
+        cancellation: SemanticCancellationToken,
     },
 }
 
@@ -50,6 +53,7 @@ struct SemanticSearchRequest {
     scope_version: u64,
     prewarm: bool,
     window: TimeFilter,
+    cancellation: SemanticCancellationToken,
 }
 
 pub enum SemanticSearchMessage {
@@ -77,7 +81,6 @@ pub fn spawn_semantic_worker(
 ) -> (
     mpsc::Sender<SemanticWorkerCommand>,
     mpsc::Receiver<SemanticSearchMessage>,
-    SemanticCancellationToken,
 ) {
     spawn_semantic_worker_with(clock, Arc::new(load_fastembed))
 }
@@ -89,12 +92,9 @@ fn spawn_semantic_worker_with(
 ) -> (
     mpsc::Sender<SemanticWorkerCommand>,
     mpsc::Receiver<SemanticSearchMessage>,
-    SemanticCancellationToken,
 ) {
     let (cmd_tx, cmd_rx) = mpsc::channel::<SemanticWorkerCommand>();
     let (res_tx, res_rx) = mpsc::channel::<SemanticSearchMessage>();
-    let cancellation = SemanticCancellationToken::new();
-    let worker_cancellation = cancellation.clone();
 
     // Counted before the thread starts, so an exit right after this call
     // sees the worker.
@@ -102,18 +102,11 @@ fn spawn_semantic_worker_with(
     std::thread::Builder::new()
         .name("semantic-worker".into())
         .spawn(move || {
-            run_semantic_worker(
-                counted,
-                cmd_rx,
-                res_tx,
-                worker_cancellation,
-                clock,
-                load_model,
-            );
+            run_semantic_worker(counted, cmd_rx, res_tx, clock, load_model);
         })
         .expect("failed to spawn semantic search worker thread");
 
-    (cmd_tx, res_rx, cancellation)
+    (cmd_tx, res_rx)
 }
 
 /// `_counted` is the first parameter: it drops after the worker has freed
@@ -122,7 +115,6 @@ fn run_semantic_worker(
     _counted: CountedThread,
     cmd_rx: mpsc::Receiver<SemanticWorkerCommand>,
     res_tx: mpsc::Sender<SemanticSearchMessage>,
-    cancellation_source: SemanticCancellationToken,
     clock: Arc<dyn Clock>,
     load_model: ModelLoader,
 ) {
@@ -134,13 +126,13 @@ fn run_semantic_worker(
     };
 
     while let Ok(command) = cmd_rx.recv() {
-        let mut request = worker.corpus.apply_command(command, &cancellation_source);
+        let mut request = worker.corpus.apply_command(command);
         while let Ok(pending) = cmd_rx.try_recv() {
-            if let Some(search) = worker.corpus.apply_command(pending, &cancellation_source) {
+            if let Some(search) = worker.corpus.apply_command(pending) {
                 request = Some(search);
             }
         }
-        worker.respond_to(request, &cancellation_source);
+        worker.respond_to(request);
     }
 }
 
@@ -157,11 +149,7 @@ impl SemanticWorker {
     /// Sends the response to `request`, the newest search the commands sent,
     /// once its corpus and scope versions have arrived. Drops the turns and
     /// the index built for an earlier corpus once the corpus is empty.
-    fn respond_to(
-        &mut self,
-        request: Option<SemanticSearchRequest>,
-        cancellation_source: &SemanticCancellationToken,
-    ) {
+    fn respond_to(&mut self, request: Option<SemanticSearchRequest>) {
         if self.corpus.rows.is_empty() {
             self.corpus.semantic_turns.clear();
             self.index.clear_corpus();
@@ -177,18 +165,22 @@ impl SemanticWorker {
             }
             Some(VersionState::Stale) | None => return,
         }
-        let response = self.response_to(&request, &cancellation_source.child());
+        let response = self.response_to(&request);
         let _ = self.results.send(SemanticSearchMessage::Complete(response));
     }
 
     /// The response to `request`. A prewarm works on the full corpus, a
-    /// search on its scope; when that is empty, completes without reading
-    /// turns or loading the model.
-    fn response_to(
-        &mut self,
-        request: &SemanticSearchRequest,
-        cancellation: &SemanticCancellationToken,
-    ) -> SemanticSearchResponse {
+    /// search on its scope; when that is empty, or the request was cancelled
+    /// before it started, completes without reading turns or loading the
+    /// model.
+    fn response_to(&mut self, request: &SemanticSearchRequest) -> SemanticSearchResponse {
+        if request.cancellation.is_cancelled() {
+            return failed_semantic_response(
+                request.generation,
+                request.prewarm,
+                AppError::SemanticSearchCancelled.to_string(),
+            );
+        }
         if request.query.is_effectively_empty() && !request.prewarm {
             return SemanticSearchResponse {
                 generation: request.generation,
@@ -210,17 +202,14 @@ impl SemanticWorker {
         }
         // Start loading the model while the corpus is read.
         self.model.start_loading(request.generation);
-        self.read_and_rank(request, cancellation)
+        self.read_and_rank(request)
     }
 
     /// The response to `request` over the corpus's turns, read now: its
     /// ranked rows or its prewarm. Only a request with chunks to work on
     /// waits for the model.
-    fn read_and_rank(
-        &mut self,
-        request: &SemanticSearchRequest,
-        cancellation: &SemanticCancellationToken,
-    ) -> SemanticSearchResponse {
+    fn read_and_rank(&mut self, request: &SemanticSearchRequest) -> SemanticSearchResponse {
+        let cancellation = &request.cancellation;
         let LoadedCorpus {
             candidates: full_corpus,
             without_turns,
@@ -561,11 +550,7 @@ enum VersionState {
 }
 
 impl WorkerCorpus {
-    fn apply_command(
-        &mut self,
-        command: SemanticWorkerCommand,
-        cancellation: &SemanticCancellationToken,
-    ) -> Option<SemanticSearchRequest> {
+    fn apply_command(&mut self, command: SemanticWorkerCommand) -> Option<SemanticSearchRequest> {
         match command {
             SemanticWorkerCommand::UpdateCorpus {
                 corpus_version,
@@ -574,7 +559,6 @@ impl WorkerCorpus {
                 if corpus_version >= self.corpus_version {
                     self.corpus_version = corpus_version;
                     self.rows = conversations;
-                    cancellation.cancel();
                 }
                 self.take_ready_pending()
             }
@@ -587,7 +571,6 @@ impl WorkerCorpus {
                     self.scope_corpus_version = corpus_version;
                     self.scope_version = scope_version;
                     self.scope = indices;
-                    cancellation.cancel();
                 }
                 self.take_ready_pending()
             }
@@ -598,17 +581,16 @@ impl WorkerCorpus {
                 scope_version,
                 prewarm,
                 window,
-            } => {
-                cancellation.cancel();
-                Some(SemanticSearchRequest {
-                    generation,
-                    query,
-                    corpus_version,
-                    scope_version,
-                    prewarm,
-                    window,
-                })
-            }
+                cancellation,
+            } => Some(SemanticSearchRequest {
+                generation,
+                query,
+                corpus_version,
+                scope_version,
+                prewarm,
+                window,
+                cancellation,
+            }),
         }
     }
 
@@ -726,13 +708,10 @@ impl WorkerCorpus {
 #[cfg(test)]
 pub(crate) fn session_list_candidates(rows: &[Conversation]) -> Vec<SemanticIndexCandidate> {
     let mut corpus = WorkerCorpus::default();
-    corpus.apply_command(
-        SemanticWorkerCommand::UpdateCorpus {
-            corpus_version: 1,
-            conversations: Arc::new(rows.iter().cloned().map(Arc::new).collect()),
-        },
-        &SemanticCancellationToken::new(),
-    );
+    corpus.apply_command(SemanticWorkerCommand::UpdateCorpus {
+        corpus_version: 1,
+        conversations: Arc::new(rows.iter().cloned().map(Arc::new).collect()),
+    });
     corpus.loaded_corpus_candidates().candidates
 }
 
@@ -878,7 +857,6 @@ pub(crate) mod test_support {
     ) -> (
         mpsc::Sender<SemanticWorkerCommand>,
         mpsc::Receiver<SemanticSearchMessage>,
-        SemanticCancellationToken,
     ) {
         spawn_semantic_worker_with(clock, Arc::new(|| Ok(Box::new(MarkedPassageEmbedder))))
     }
@@ -933,6 +911,7 @@ mod tests {
             scope_version: 1,
             prewarm,
             window: TimeFilter::default(),
+            cancellation: SemanticCancellationToken::new(),
         })
         .expect("send semantic request");
     }
@@ -987,7 +966,7 @@ mod tests {
     #[test]
     fn empty_visible_dialogue_returns_before_embedder_initialization() {
         let (loader, load_model) = GatedLoader::new(unit_embedder);
-        let (tx, rx, _cancellation) =
+        let (tx, rx) =
             spawn_semantic_worker_with(Arc::new(crate::clock::TestClock::default()), load_model);
         send_worker_setup(&tx, vec![], "alpha", false);
         let response = recv_empty_complete(&rx);
@@ -997,8 +976,7 @@ mod tests {
 
     #[test]
     fn empty_quoted_search_returns_idle_without_embedding() {
-        let (tx, rx, _cancellation) =
-            spawn_semantic_worker(Arc::new(crate::clock::TestClock::default()));
+        let (tx, rx) = spawn_semantic_worker(Arc::new(crate::clock::TestClock::default()));
         send_worker_setup(&tx, vec!["visible dialogue"], "\"\"", false);
         let response = recv_empty_complete(&rx);
         assert_eq!(response.progress, SemanticProgress::Idle);
@@ -1006,7 +984,7 @@ mod tests {
 
     #[test]
     fn empty_prewarm_search_builds_cache_without_idle_short_circuit() {
-        let (tx, rx, _cancellation) = spawn_semantic_worker_with(
+        let (tx, rx) = spawn_semantic_worker_with(
             Arc::new(crate::clock::TestClock::default()),
             Arc::new(|| unit_embedder(0)),
         );
@@ -1033,25 +1011,18 @@ mod tests {
     #[test]
     fn worker_builds_distinct_full_corpus_and_scoped_candidates() {
         let mut worker = WorkerCorpus::default();
-        let cancellation = SemanticCancellationToken::new();
-        worker.apply_command(
-            SemanticWorkerCommand::UpdateCorpus {
-                corpus_version: 1,
-                conversations: corpus(vec![
-                    conversation("/projects/project-a/session-a.jsonl", vec!["hidden"]),
-                    conversation("/projects/project-a/session-b.jsonl", vec!["visible"]),
-                ]),
-            },
-            &cancellation,
-        );
-        worker.apply_command(
-            SemanticWorkerCommand::UpdateScope {
-                corpus_version: 1,
-                scope_version: 1,
-                indices: Arc::new(vec![1]),
-            },
-            &cancellation,
-        );
+        worker.apply_command(SemanticWorkerCommand::UpdateCorpus {
+            corpus_version: 1,
+            conversations: corpus(vec![
+                conversation("/projects/project-a/session-a.jsonl", vec!["hidden"]),
+                conversation("/projects/project-a/session-b.jsonl", vec!["visible"]),
+            ]),
+        });
+        worker.apply_command(SemanticWorkerCommand::UpdateScope {
+            corpus_version: 1,
+            scope_version: 1,
+            indices: Arc::new(vec![1]),
+        });
 
         let full_corpus = worker.full_corpus_candidates();
         let candidates = worker.semantic_candidates();
@@ -1066,13 +1037,10 @@ mod tests {
 
     /// `rows`, as the corpus of version `version`.
     fn update_corpus(worker: &mut WorkerCorpus, version: u64, rows: &[Conversation]) {
-        worker.apply_command(
-            SemanticWorkerCommand::UpdateCorpus {
-                corpus_version: version,
-                conversations: Arc::new(rows.iter().cloned().map(Arc::new).collect()),
-            },
-            &SemanticCancellationToken::new(),
-        );
+        worker.apply_command(SemanticWorkerCommand::UpdateCorpus {
+            corpus_version: version,
+            conversations: Arc::new(rows.iter().cloned().map(Arc::new).collect()),
+        });
     }
 
     fn question(text: &str) -> serde_json::Value {
@@ -1308,25 +1276,18 @@ mod tests {
     #[test]
     fn stale_search_is_not_current_after_scope_advances() {
         let mut worker = WorkerCorpus::default();
-        let cancellation = SemanticCancellationToken::new();
-        worker.apply_command(
-            SemanticWorkerCommand::UpdateCorpus {
-                corpus_version: 1,
-                conversations: corpus(vec![conversation(
-                    "/projects/project-a/session-a.jsonl",
-                    vec!["visible"],
-                )]),
-            },
-            &cancellation,
-        );
-        worker.apply_command(
-            SemanticWorkerCommand::UpdateScope {
-                corpus_version: 1,
-                scope_version: 2,
-                indices: Arc::new(vec![0]),
-            },
-            &cancellation,
-        );
+        worker.apply_command(SemanticWorkerCommand::UpdateCorpus {
+            corpus_version: 1,
+            conversations: corpus(vec![conversation(
+                "/projects/project-a/session-a.jsonl",
+                vec!["visible"],
+            )]),
+        });
+        worker.apply_command(SemanticWorkerCommand::UpdateScope {
+            corpus_version: 1,
+            scope_version: 2,
+            indices: Arc::new(vec![0]),
+        });
         let request = SemanticSearchRequest {
             generation: 1,
             query: ParsedQuery::parse("visible"),
@@ -1334,6 +1295,7 @@ mod tests {
             scope_version: 1,
             prewarm: false,
             window: TimeFilter::default(),
+            cancellation: SemanticCancellationToken::new(),
         };
 
         assert!(matches!(
@@ -1447,15 +1409,45 @@ mod tests {
         query: &str,
         generation: u64,
     ) {
-        let search = SemanticWorkerCommand::Search {
+        let search = search_command(
+            query,
+            generation,
+            corpus_version,
+            &SemanticCancellationToken::new(),
+        );
+        send_rows_then(tx, rows, corpus_version, scope, search);
+    }
+
+    /// [`send_search`], stopped once `requests` is cancelled.
+    fn send_search_stopped_by(
+        tx: &mpsc::Sender<SemanticWorkerCommand>,
+        rows: &[Conversation],
+        query: &str,
+        generation: u64,
+        requests: &SemanticCancellationToken,
+    ) {
+        let every_row = (0..rows.len()).collect();
+        let search = search_command(query, generation, 1, requests);
+        send_rows_then(tx, rows, 1, every_row, search);
+    }
+
+    /// A search for `query` of `generation` over the corpus and scope of
+    /// `corpus_version`, stopped once `requests` is cancelled.
+    fn search_command(
+        query: &str,
+        generation: u64,
+        corpus_version: u64,
+        requests: &SemanticCancellationToken,
+    ) -> SemanticWorkerCommand {
+        SemanticWorkerCommand::Search {
             generation,
             query: ParsedQuery::parse(query),
             corpus_version,
             scope_version: corpus_version,
             prewarm: false,
             window: TimeFilter::default(),
-        };
-        send_rows_then(tx, rows, corpus_version, scope, search);
+            cancellation: requests.child(),
+        }
     }
 
     /// Sends `rows` as the corpus of `corpus_version`, the rows at `scope` as
@@ -1528,7 +1520,7 @@ mod tests {
         });
         let gate =
             crate::tui::app::test_waits::ConnectionGate::closed(sessions.cache_path(), |_| true);
-        let (tx, rx, _cancellation) =
+        let (tx, rx) =
             spawn_semantic_worker_with(Arc::new(crate::clock::TestClock::default()), load_model);
 
         send_search(&tx, &sessions.rows, "alpha", 1);
@@ -1560,7 +1552,7 @@ mod tests {
                 "the model is unavailable".to_owned(),
             ))
         });
-        let (tx, rx, _cancellation) =
+        let (tx, rx) =
             spawn_semantic_worker_with(Arc::new(crate::clock::TestClock::default()), load_model);
         let rows = [conversation(
             "/projects/project-a/session-a.jsonl",
@@ -1602,7 +1594,7 @@ mod tests {
         ]);
         sessions.store_turns(0, &[0xff]);
         let (loader, load_model) = GatedLoader::new(unit_embedder);
-        let (tx, rx, _cancellation) =
+        let (tx, rx) =
             spawn_semantic_worker_with(Arc::new(crate::clock::TestClock::default()), load_model);
 
         send_search(&tx, &sessions.rows, "alpha", 1);
@@ -1625,7 +1617,7 @@ mod tests {
     #[test]
     fn search_without_chunks_doesnt_wait_for_its_load_and_next_search_uses_that_load() {
         let (loader, load_model) = GatedLoader::new(unit_embedder);
-        let (tx, rx, _cancellation) =
+        let (tx, rx) =
             spawn_semantic_worker_with(Arc::new(crate::clock::TestClock::default()), load_model);
         let without_turns = [conversation("/projects/project-a/session-a.jsonl", vec![])];
         let with_turns = [conversation(
@@ -1661,7 +1653,7 @@ mod tests {
             )),
             _ => unit_embedder(load),
         });
-        let (tx, rx, _cancellation) =
+        let (tx, rx) =
             spawn_semantic_worker_with(Arc::new(crate::clock::TestClock::default()), load_model);
         let without_turns = [conversation("/projects/project-a/session-a.jsonl", vec![])];
         let with_turns = [conversation(
@@ -1706,7 +1698,7 @@ mod tests {
         let gate =
             crate::tui::app::test_waits::ConnectionGate::closed(sessions.cache_path(), |_| true);
         let (loader, load_model) = GatedLoader::new(unit_embedder);
-        let (tx, rx, _cancellation) =
+        let (tx, rx) =
             spawn_semantic_worker_with(Arc::new(crate::clock::TestClock::default()), load_model);
 
         send_search_in_scope(&tx, &sessions.rows, 1, vec![], "alpha", 1);
@@ -1728,7 +1720,7 @@ mod tests {
     #[test]
     fn prewarm_with_an_empty_scope_prewarms_the_full_corpus() {
         let (loader, load_model) = GatedLoader::new(unit_embedder);
-        let (tx, rx, _cancellation) =
+        let (tx, rx) =
             spawn_semantic_worker_with(Arc::new(crate::clock::TestClock::default()), load_model);
         let rows = corpus(vec![conversation(
             "/projects/project-a/session-a.jsonl",
@@ -1756,7 +1748,7 @@ mod tests {
     #[test]
     fn emptied_corpus_drops_the_earlier_rows_without_reading_or_loading() {
         let (loader, load_model) = GatedLoader::new(unit_embedder);
-        let (tx, rx, _cancellation) =
+        let (tx, rx) =
             spawn_semantic_worker_with(Arc::new(crate::clock::TestClock::default()), load_model);
         let rows = corpus(vec![conversation(
             "/projects/project-a/session-a.jsonl",
@@ -1811,6 +1803,7 @@ mod tests {
                 scope_version: version,
                 prewarm,
                 window: TimeFilter::default(),
+                cancellation: SemanticCancellationToken::new(),
             },
         ] {
             tx.send(command).expect("send command");
@@ -1984,7 +1977,7 @@ mod tests {
             nearest_passage_before_noon(),
         )]);
         let window = from_noon_on_october_10();
-        let (tx, rx, _cancellation) =
+        let (tx, rx) =
             test_support::spawn_marked_passage_worker(Arc::new(crate::clock::TestClock::default()));
         send_rows_then(
             &tx,
@@ -1998,6 +1991,7 @@ mod tests {
                 scope_version: 1,
                 prewarm: false,
                 window,
+                cancellation: SemanticCancellationToken::new(),
             },
         );
         let response = recv_complete(&rx);
@@ -2020,7 +2014,7 @@ mod tests {
     #[test]
     fn search_whose_scope_doesnt_hold_turns_completes_while_its_load_is_held() {
         let (loader, load_model) = GatedLoader::new(unit_embedder);
-        let (tx, rx, _cancellation) =
+        let (tx, rx) =
             spawn_semantic_worker_with(Arc::new(crate::clock::TestClock::default()), load_model);
         let rows = rows_with_turns_in_the_first();
 
@@ -2049,17 +2043,18 @@ mod tests {
     #[test]
     fn cancelled_search_stops_waiting_for_the_model_and_the_next_search_uses_its_load() {
         let (loader, load_model) = GatedLoader::new(unit_embedder);
-        let (tx, rx, cancellation) =
+        let (tx, rx) =
             spawn_semantic_worker_with(Arc::new(crate::clock::TestClock::default()), load_model);
         let rows = [conversation(
             "/projects/project-a/session-a.jsonl",
             vec!["alpha question"],
         )];
+        let requests = SemanticCancellationToken::new();
 
-        send_search(&tx, &rows, "alpha", 1);
+        send_search_stopped_by(&tx, &rows, "alpha", 1, &requests);
         recv_initializing_model(&rx, 1);
-        cancellation.cancel();
-        send_search(&tx, &rows, "", 2);
+        requests.cancel();
+        send_search_stopped_by(&tx, &rows, "", 2, &requests);
         let cancelled = recv_complete(&rx);
         let without_query = recv_complete(&rx);
         loader.release();
@@ -2087,5 +2082,107 @@ mod tests {
             (3, None, vec![0], 1),
             "the next search ranks with the load the cancelled one started"
         );
+    }
+
+    /// A stand-in model: embeds as [`UnitEmbedder`], and counts its calls
+    /// that embed passages or a query.
+    struct CountingEmbedder {
+        embed_calls: Arc<AtomicUsize>,
+    }
+
+    impl SemanticEmbedder for CountingEmbedder {
+        fn dimensions(&self) -> usize {
+            UnitEmbedder.dimensions()
+        }
+
+        fn embed_passages(&mut self, passages: &[String]) -> Result<Vec<Vec<f32>>> {
+            self.embed_calls.fetch_add(1, Ordering::SeqCst);
+            UnitEmbedder.embed_passages(passages)
+        }
+
+        fn embed_query(&mut self, query: &str) -> Result<Option<Vec<f32>>> {
+            self.embed_calls.fetch_add(1, Ordering::SeqCst);
+            UnitEmbedder.embed_query(query)
+        }
+    }
+
+    #[test]
+    fn search_queued_behind_a_running_search_stops_with_it_and_never_embeds() {
+        let embed_calls = Arc::new(AtomicUsize::new(0));
+        let counted = Arc::clone(&embed_calls);
+        let (loader, load_model) = GatedLoader::new(move |_load| {
+            Ok(Box::new(CountingEmbedder {
+                embed_calls: Arc::clone(&counted),
+            }))
+        });
+        let (tx, rx) =
+            spawn_semantic_worker_with(Arc::new(crate::clock::TestClock::default()), load_model);
+        let rows = [conversation(
+            "/projects/project-a/session-a.jsonl",
+            vec!["alpha question"],
+        )];
+        let requests = SemanticCancellationToken::new();
+
+        send_search_stopped_by(&tx, &rows, "alpha", 1, &requests);
+        recv_initializing_model(&rx, 1);
+        tx.send(search_command("alpha", 2, 1, &requests))
+            .expect("queue a search behind the running one");
+        requests.cancel();
+        let running = recv_complete(&rx);
+        loader.release();
+        let queued = recv_complete(&rx);
+
+        let cancelled = Some(AppError::SemanticSearchCancelled.to_string());
+        assert_eq!(
+            (running.generation, running.progress, running.error),
+            (1, SemanticProgress::Failed, cancelled.clone()),
+            "the running search stops while the load is held"
+        );
+        assert_eq!(
+            (queued.generation, queued.progress, queued.error),
+            (2, SemanticProgress::Failed, cancelled),
+            "the queued search stops before it starts"
+        );
+        assert_eq!(
+            embed_calls.load(Ordering::SeqCst),
+            0,
+            "neither search embeds a passage or the query"
+        );
+    }
+
+    #[test]
+    fn search_cancelled_before_it_starts_doesnt_read_the_corpus_or_load_the_model() {
+        let sessions = crate::search::test_fixtures::cached_claude_sessions(&[(
+            "read",
+            vec![question("alpha question")],
+        )]);
+        let (load_started_tx, load_started_rx) = mpsc::channel();
+        let load_model: ModelLoader = Arc::new(move || {
+            let _ = load_started_tx.send(());
+            Ok(Box::new(UnitEmbedder) as Embedder)
+        });
+        let gate =
+            crate::tui::app::test_waits::ConnectionGate::closed(sessions.cache_path(), |_| true);
+        let (tx, rx) =
+            spawn_semantic_worker_with(Arc::new(crate::clock::TestClock::default()), load_model);
+        let requests = SemanticCancellationToken::new();
+        let search = search_command("alpha", 1, 1, &requests);
+        requests.cancel();
+
+        send_rows_then(&tx, &sessions.rows, 1, vec![0], search);
+        let response = recv_complete(&rx);
+        let load_started = load_started_rx.try_recv().is_ok();
+        gate.open();
+
+        assert_eq!(
+            (response.generation, response.progress, response.error),
+            (
+                1,
+                SemanticProgress::Failed,
+                Some(AppError::SemanticSearchCancelled.to_string())
+            ),
+            "the search ends while the corpus read would wait at the gate"
+        );
+        assert!(!load_started, "the search doesn't load the model");
     }
 }
