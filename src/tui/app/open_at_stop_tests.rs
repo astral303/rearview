@@ -1042,7 +1042,7 @@ fn semantic_search_under_list_window_ranks_shows_and_opens_passage_inside_window
     receive_until(&mut app, |app| !app.is_reading_search_texts());
     app.set_list_window(from_second_message);
     app.list_search_mode = ListSearchMode::Semantic;
-    let (worker_tx, worker_rx, _cancellation) =
+    let (worker_tx, worker_rx) =
         spawn_marked_passage_worker(Arc::new(crate::clock::TestClock::default()));
     app.semantic_search.worker_tx = Some(worker_tx);
     app.semantic_search.worker_rx = Some(worker_rx);

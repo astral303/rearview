@@ -771,7 +771,7 @@ impl App {
         if let Some(worker) = &self.viewer_render {
             worker.stop();
         }
-        self.semantic_search.cancel_active_request();
+        self.semantic_search.cancel_sent_requests();
     }
 
     /// Consume the app and return its conversations

@@ -2131,55 +2131,144 @@ fn prewarm_generation_keeps_search_polling_until_completion() {
     assert!(app.has_search_work_in_flight());
 }
 
-/// An app in semantic mode searching for "needle", and the cancellation of
-/// the semantic worker's active request.
-fn app_with_active_semantic_request() -> (App, crate::semantic::types::SemanticCancellationToken) {
-    let mut app = app_with_options(
+/// The query and the cancellation token of each search in `commands`.
+fn sent_searches(
+    commands: Vec<SemanticWorkerCommand>,
+) -> Vec<(String, crate::semantic::types::SemanticCancellationToken)> {
+    commands
+        .into_iter()
+        .filter_map(|command| match command {
+            SemanticWorkerCommand::Search {
+                query,
+                cancellation,
+                ..
+            } => Some((query.raw().to_string(), cancellation)),
+            _ => None,
+        })
+        .collect()
+}
+
+const SENT_SEARCH_SESSION_ID: &str = "22222222-2222-4222-8222-222222222222";
+
+/// An app in semantic mode with one session, listed with the session ID
+/// [`SENT_SEARCH_SESSION_ID`].
+fn semantic_app_with_one_session() -> App {
+    app_with_options(
         vec![conversation(
             Some("Visible"),
             "-tmp-visible",
-            "22222222-2222-4222-8222-222222222222",
+            SENT_SEARCH_SESSION_ID,
             "needle",
         )],
         vec![],
         TuiSearchOptions {
             default_mode: ListSearchMode::Semantic,
         },
-    );
-    let (request_tx, _request_rx) = mpsc::channel();
-    let (_response_tx, response_rx) = mpsc::channel();
-    app.semantic_search.worker_tx = Some(request_tx);
-    app.semantic_search.worker_rx = Some(response_rx);
-    app.list_search_mode = ListSearchMode::Semantic;
+    )
+}
+
+/// A [`semantic_app_with_one_session`] that sent the semantic worker a
+/// search for "needle" and awaits it, the worker's end of the command
+/// channel, and that search's cancellation token.
+fn app_with_sent_semantic_request() -> (
+    App,
+    mpsc::Receiver<SemanticWorkerCommand>,
+    crate::semantic::types::SemanticCancellationToken,
+) {
+    let mut app = semantic_app_with_one_session();
+    let (_request_tx, request_rx, _response_tx) = connect_semantic_search_channels(&mut app);
     app.query = "needle".to_string();
-    let cancellation = crate::semantic::types::SemanticCancellationToken::new();
-    let active_request = cancellation.child();
-    app.semantic_search.cancellation = Some(cancellation);
-    (app, active_request)
+    app.dispatch_search();
+    let Some((_, sent_request)) = sent_searches(drain_semantic_commands(&request_rx)).pop() else {
+        panic!("the app sends the semantic worker a search");
+    };
+    (app, request_rx, sent_request)
 }
 
 #[test]
-fn switching_to_lexical_mode_cancels_the_active_semantic_request() {
-    let (mut app, active_request) = app_with_active_semantic_request();
+fn switching_to_lexical_mode_cancels_the_sent_semantic_request() {
+    let (mut app, _worker_commands, sent_request) = app_with_sent_semantic_request();
 
     app.toggle_list_search_mode();
 
     assert_eq!(app.list_search_mode, ListSearchMode::Lexical);
     assert!(
-        active_request.is_cancelled(),
+        sent_request.is_cancelled(),
         "the semantic request is cancelled"
     );
 }
 
 #[test]
-fn leaving_the_tui_cancels_the_active_semantic_request() {
-    let (app, active_request) = app_with_active_semantic_request();
+fn semantic_search_is_cancelled_by_the_next_query_and_the_next_by_lexical_mode() {
+    let mut app = semantic_app_with_one_session();
+    let (_request_tx, request_rx, _response_tx) = connect_semantic_search_channels(&mut app);
+
+    app.handle_key(KeyCode::Char('n'), KeyModifiers::NONE, 10);
+    app.handle_key(KeyCode::Char('e'), KeyModifiers::NONE, 10);
+    let searches = sent_searches(drain_semantic_commands(&request_rx));
+    let [(first_query, first), (second_query, second)] = searches.as_slice() else {
+        panic!("two semantic searches: {searches:?}");
+    };
+    let after_second_query = (first.is_cancelled(), second.is_cancelled());
+    app.toggle_list_search_mode();
+
+    assert_eq!((first_query.as_str(), second_query.as_str()), ("n", "ne"));
+    assert_eq!(
+        after_second_query,
+        (true, false),
+        "the second query cancels the search sent before it, not its own"
+    );
+    assert!(
+        second.is_cancelled(),
+        "lexical mode cancels the second query's search"
+    );
+}
+
+#[test]
+fn quoted_only_query_cancels_the_semantic_search_before_it_and_sends_none() {
+    let mut app = semantic_app_with_one_session();
+    let (_request_tx, request_rx, _response_tx) = connect_semantic_search_channels(&mut app);
+    app.handle_key(KeyCode::Char('n'), KeyModifiers::NONE, 10);
+    let Some((_, first)) = sent_searches(drain_semantic_commands(&request_rx)).pop() else {
+        panic!("`n` sends the semantic worker a search");
+    };
+
+    app.set_query_for_test("\"needle\"");
+    app.dispatch_search();
+
+    assert!(
+        first.is_cancelled(),
+        "the quoted-only query cancels the search sent before it"
+    );
+    assert_eq!(
+        sent_searches(drain_semantic_commands(&request_rx)).len(),
+        0,
+        "the search worker answers the quoted-only query"
+    );
+}
+
+#[test]
+fn leaving_the_tui_cancels_the_sent_semantic_request() {
+    let (app, _worker_commands, sent_request) = app_with_sent_semantic_request();
 
     app.into_conversations();
 
     assert!(
-        active_request.is_cancelled(),
+        sent_request.is_cancelled(),
         "the semantic request is cancelled"
+    );
+}
+
+#[test]
+fn cancelling_sent_requests_reaches_a_request_sent_before_a_worker_restart() {
+    let (mut app, _worker_commands, sent_request) = app_with_sent_semantic_request();
+
+    app.reset_semantic_worker();
+    app.semantic_search.cancel_sent_requests();
+
+    assert!(
+        sent_request.is_cancelled(),
+        "the new worker's requests share the token of the old worker's"
     );
 }
 
@@ -2208,15 +2297,13 @@ fn semantic_query_interrupts_prewarm_and_keeps_activity_until_query_starts() {
         completed: 3,
         total: 10,
     });
-    let cancellation = crate::semantic::types::SemanticCancellationToken::new();
-    let active_cancellation = cancellation.child();
-    app.semantic_search.cancellation = Some(cancellation);
+    let prewarm_request = app.semantic_search.sent_requests.child();
     app.query = "needle".to_string();
 
     app.dispatch_search();
     let real_generation = app.search_generation();
 
-    assert!(active_cancellation.is_cancelled());
+    assert!(prewarm_request.is_cancelled());
     assert_eq!(app.semantic_search.prewarm_generation, Some(9));
     assert_eq!(
         app.semantic_activity_status_text().as_deref(),

@@ -31,23 +31,23 @@ pub(super) struct SemanticSearchState {
     pub(super) without_turns: Option<crate::search::SessionsWithoutTexts>,
     pub(super) worker_tx: Option<mpsc::Sender<SemanticWorkerCommand>>,
     pub(super) worker_rx: Option<mpsc::Receiver<SemanticSearchMessage>>,
-    pub(super) cancellation: Option<SemanticCancellationToken>,
+    /// Each search sent to a semantic worker carries a child of this token.
+    pub(super) sent_requests: SemanticCancellationToken,
 }
 
-/// Leaving the TUI cancels the semantic worker's active request.
+/// Leaving the TUI cancels the requests sent to the semantic worker.
 impl Drop for SemanticSearchState {
     fn drop(&mut self) {
-        self.cancel_active_request();
+        self.cancel_sent_requests();
     }
 }
 
 impl SemanticSearchState {
-    /// Cancels the semantic worker's active request. The worker keeps its
-    /// model, loading or loaded, for the next request.
-    pub(super) fn cancel_active_request(&self) {
-        if let Some(cancellation) = &self.cancellation {
-            cancellation.cancel();
-        }
+    /// Cancels every request sent to the semantic worker: a running one stops
+    /// at its next check, and a queued one doesn't start. The worker keeps
+    /// its model, loading or loaded, for the next request.
+    pub(super) fn cancel_sent_requests(&self) {
+        self.sent_requests.cancel();
     }
 
     fn clear_results(&mut self) {
@@ -105,10 +105,9 @@ impl App {
 
     fn ensure_semantic_worker(&mut self) {
         if self.semantic_search.worker_tx.is_none() || self.semantic_search.worker_rx.is_none() {
-            let (tx, rx, cancellation) = spawn_semantic_worker(self.environment.clock().clone());
+            let (tx, rx) = spawn_semantic_worker(self.environment.clock().clone());
             self.semantic_search.worker_tx = Some(tx);
             self.semantic_search.worker_rx = Some(rx);
-            self.semantic_search.cancellation = Some(cancellation);
             self.semantic_sent_corpus_version = 0;
             self.semantic_sent_scope_signature = None;
         }
@@ -154,11 +153,10 @@ impl App {
         Arc::new(self.filter_indices(0..self.conversations.len()))
     }
 
-    fn reset_semantic_worker(&mut self) {
-        let (tx, rx, cancellation) = spawn_semantic_worker(self.environment.clock().clone());
+    pub(super) fn reset_semantic_worker(&mut self) {
+        let (tx, rx) = spawn_semantic_worker(self.environment.clock().clone());
         self.semantic_search.worker_tx = Some(tx);
         self.semantic_search.worker_rx = Some(rx);
-        self.semantic_search.cancellation = Some(cancellation);
         self.semantic_sent_corpus_version = 0;
         self.semantic_sent_scope_signature = None;
     }
@@ -278,7 +276,7 @@ impl App {
         self.semantic_search.pending_generation = None;
         self.semantic_search.pending_status = None;
         self.semantic_search.error = None;
-        self.semantic_search.cancel_active_request();
+        self.semantic_search.cancel_sent_requests();
     }
 
     fn dispatch_semantic_search(&mut self, query: String, prewarm: bool) {
@@ -304,7 +302,7 @@ impl App {
         if prewarm {
             self.semantic_search.clear_results();
         }
-        self.semantic_search.cancel_active_request();
+        self.semantic_search.cancel_sent_requests();
         if !prewarm && ParsedQuery::parse(&query).is_quoted_only() {
             // The search worker answers it over the texts it holds.
             let _ = self.search_tx.send(SearchCommand::Search {
@@ -332,6 +330,7 @@ impl App {
                 mode: ListSearchMode::Semantic,
             });
         }
+        let cancellation = self.semantic_search.sent_requests.child();
         if !self.send_semantic_command(SemanticWorkerCommand::Search {
             generation,
             query: ParsedQuery::parse(&query),
@@ -339,6 +338,7 @@ impl App {
             scope_version,
             prewarm,
             window: self.list_window,
+            cancellation: cancellation.clone(),
         }) {
             self.reset_semantic_worker();
             let Some((corpus_version, scope_version)) = self.send_semantic_state() else {
@@ -352,6 +352,7 @@ impl App {
                 scope_version,
                 prewarm,
                 window: self.list_window,
+                cancellation,
             }) {
                 self.fail_semantic_search();
             }
@@ -500,7 +501,6 @@ impl App {
         let search = &mut self.semantic_search;
         search.worker_tx = None;
         search.worker_rx = None;
-        search.cancellation = None;
         let is_quoted_only_query = self
             .dispatched_query
             .as_deref()
@@ -737,7 +737,7 @@ impl App {
             ListSearchMode::Semantic => ListSearchMode::Lexical,
         };
         if self.list_search_mode == ListSearchMode::Lexical {
-            self.semantic_search.cancel_active_request();
+            self.semantic_search.cancel_sent_requests();
         }
         self.invalidate_search_generation();
         if self.list_search_mode == ListSearchMode::Semantic && self.query.trim().is_empty() {
