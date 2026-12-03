@@ -1,11 +1,10 @@
+use crate::agent::refs::MessageRange;
 use crate::error::Result;
 use crate::history::Conversation;
 use crate::history::message_texts::{PADDED_MESSAGE_SEPARATOR, push_separated};
 use crate::history::parser::normalize_whitespace;
 pub(crate) use crate::history::sqlite_cache::ScanScope;
-use crate::search::literal::{
-    Literal, LiteralCorpusEntry, build_literal_corpus_within, matches_all_literals,
-};
+use crate::search::literal::{Literal, LiteralCorpusEntry, literal_text_of, matches_all_literals};
 use crate::search::query::ParsedQuery;
 pub use crate::text_match::normalize_for_search;
 use crate::time_filter::TimeFilter;
@@ -33,13 +32,12 @@ pub(crate) use in_memory::{
 pub use in_memory::{SearchTextsInMemory, SessionSearchTexts};
 use raw::RawQuery;
 
-/// Precomputed search data for a conversation
+/// Precomputed search data for a conversation, built for one time window.
 #[derive(Clone)]
 pub struct SearchableConversation {
     /// The text Stage 1 rejects a session on when a query word is missing
-    /// from it: the body, then the project name. Under a time window it holds
-    /// the body alone. Shared, so a copy of the search data handed to a
-    /// worker does not copy each session's text.
+    /// from it: the body, then the project name. Shared, so a copy of the
+    /// search data handed to a worker does not copy each session's text.
     pub text_lower: Arc<str>,
     /// Normalized custom_title only (small, typically <100 chars)
     pub title_lower: String,
@@ -49,9 +47,16 @@ pub struct SearchableConversation {
     pub project_lower: String,
     /// Original conversation index
     pub index: usize,
-    /// The length of the body at the start of `text_lower`: all of it under
-    /// a time window.
+    /// The length of the body at the start of `text_lower`.
     body_len: usize,
+    /// The runs of the session's messages inside the window; `None` without
+    /// a window.
+    messages_inside_window: Option<Arc<[MessageRange]>>,
+    /// The time the session's freshness and ties read: its last activity,
+    /// or under a window its last message inside it, or its last activity
+    /// when no message is inside it. Activity after `--before` does not raise
+    /// its rank.
+    ranked_time: DateTime<Local>,
 }
 
 impl SearchableConversation {
@@ -60,6 +65,37 @@ impl SearchableConversation {
     pub fn body_lower(&self) -> &str {
         &self.text_lower[..self.body_len]
     }
+
+    /// The runs of the session's messages inside the window; `None` without
+    /// a window.
+    pub fn messages_inside_window(&self) -> Option<&Arc<[MessageRange]>> {
+        self.messages_inside_window.as_ref()
+    }
+}
+
+/// The runs of `conversation`'s messages inside `window`; `None` when
+/// `window` is not active.
+fn messages_inside(
+    conversation: &Conversation,
+    window: &TimeFilter,
+) -> Option<Arc<[MessageRange]>> {
+    window
+        .is_active()
+        .then(|| conversation.message_times.ranges_within(window).into())
+}
+
+/// The time `conversation` ranks by under `window`: its last message inside
+/// the window, or its last activity without a window or when no message is
+/// inside it.
+fn ranked_time(conversation: &Conversation, window: &TimeFilter) -> DateTime<Local> {
+    if !window.is_active() {
+        return conversation.timestamp;
+    }
+    conversation
+        .message_times
+        .last_second_within(window)
+        .and_then(|second| Local.timestamp_opt(second, 0).single())
+        .unwrap_or(conversation.timestamp)
 }
 
 /// Check if a query looks like a UUID (e.g., e7d318b1-4274-4ee2-a341-e94893b5df49)
@@ -105,17 +141,24 @@ pub fn session_id_for_lookup(query: &str) -> Cow<'_, str> {
 /// normalised the dialogue; this normalises the sub-agents' text, thinking
 /// and tool calls.
 pub fn precompute_search_text(conversations: &[Conversation]) -> Vec<SearchableConversation> {
+    precompute_search_text_within(conversations, &TimeFilter::default())
+}
+
+/// The search data of each of `conversations` for `window`.
+pub fn precompute_search_text_within(
+    conversations: &[Conversation],
+    window: &TimeFilter,
+) -> Vec<SearchableConversation> {
     conversations
         .par_iter()
         .enumerate()
-        .map(|(index, conversation)| searchable_conversation(conversation, index))
+        .map(|(index, conversation)| searchable_conversation_within(conversation, index, window))
         .collect()
 }
 
-/// `agent search`'s texts for each session, built for one time window. With
-/// the window active, a session matches only when every query word is in the
-/// text of its messages inside the window; its title, summary and project
-/// name then add to its score.
+/// `agent search`'s texts for each session, built for one time window, as
+/// the list builds its own: with the window active, of its messages inside
+/// the window, beside its title, summary and project name.
 pub struct AgentSearchTexts {
     searchable: Vec<SearchableConversation>,
     window: TimeFilter,
@@ -125,39 +168,9 @@ pub fn precompute_agent_search_text(
     conversations: &[Conversation],
     window: &TimeFilter,
 ) -> AgentSearchTexts {
-    let searchable = if window.is_active() {
-        conversations
-            .par_iter()
-            .enumerate()
-            .map(|(index, conv)| searchable_conversation_within(conv, index, window))
-            .collect()
-    } else {
-        precompute_search_text(conversations)
-    };
     AgentSearchTexts {
-        searchable,
+        searchable: precompute_search_text_within(conversations, window),
         window: *window,
-    }
-}
-
-fn searchable_conversation_within(
-    conv: &Conversation,
-    index: usize,
-    window: &TimeFilter,
-) -> SearchableConversation {
-    let texts = conv.texts_within(window);
-    let mut text_lower = normalize_for_search(&texts.full_text);
-    for agent_text in [&texts.agent_search_text, &texts.thinking_and_tool_call_text] {
-        push_separated(&mut text_lower, &normalize_for_search(agent_text));
-    }
-    let body_len = text_lower.len();
-    SearchableConversation {
-        text_lower: Arc::from(text_lower),
-        title_lower: normalized_field(conv.custom_title.as_deref()),
-        summary_lower: normalized_field(conv.summary.as_deref()),
-        project_lower: normalized_field(conv.project_name.as_deref()),
-        index,
-        body_len,
     }
 }
 
@@ -165,17 +178,38 @@ fn normalized_field(field: Option<&str>) -> String {
     field.map(normalize_for_search).unwrap_or_default()
 }
 
-/// The search data of the conversation at `index`, as
-/// [`precompute_search_text`] builds it for each conversation: its body
-/// holds the dialogue, then sub-agents' text, thinking and tool calls.
-pub fn searchable_conversation(conv: &Conversation, index: usize) -> SearchableConversation {
+/// The search data of the conversation at `index` for `window`, as
+/// [`precompute_search_text_within`] builds it for each conversation: its
+/// body contains the dialogue, then sub-agents' text, thinking and tool
+/// calls; with `window` active, of its messages inside the window alone.
+pub fn searchable_conversation_within(
+    conv: &Conversation,
+    index: usize,
+    window: &TimeFilter,
+) -> SearchableConversation {
     let title_lower = normalized_field(conv.custom_title.as_deref());
     let summary_lower = normalized_field(conv.summary.as_deref());
     let project_lower = normalized_field(conv.project_name.as_deref());
-    let agent_texts = [
-        normalize_for_search(&conv.agent_search_text),
-        normalize_for_search(&conv.thinking_and_tool_call_text),
-    ];
+    let messages_inside_window = messages_inside(conv, window);
+    let (dialogue_lower, agent_texts) = match &messages_inside_window {
+        None => (
+            Cow::Borrowed(conv.search_text_lower.as_str()),
+            [
+                normalize_for_search(&conv.agent_search_text),
+                normalize_for_search(&conv.thinking_and_tool_call_text),
+            ],
+        ),
+        Some(messages) => {
+            let texts = conv.texts_of(messages);
+            (
+                Cow::Owned(normalize_for_search(&texts.full_text)),
+                [
+                    normalize_for_search(&texts.agent_search_text),
+                    normalize_for_search(&texts.thinking_and_tool_call_text),
+                ],
+            )
+        }
+    };
 
     // The title and the summary are read with whitespace collapsed, as a
     // search of the session cache's texts reads them. A cached row leaves
@@ -195,14 +229,14 @@ pub fn searchable_conversation(conv: &Conversation, index: usize) -> SearchableC
             .chain(&agent_texts)
             .map(|text| text.len() + PADDED_MESSAGE_SEPARATOR.len())
             .sum::<usize>()
-            + conv.search_text_lower.len()
+            + dialogue_lower.len()
             + project_lower.len()
             + 1,
     );
     for text in title_and_summary_lower
         .iter()
         .map(String::as_str)
-        .chain([conv.search_text_lower.as_str()])
+        .chain([dialogue_lower.as_ref()])
     {
         push_separated(&mut text_lower, text);
     }
@@ -222,6 +256,8 @@ pub fn searchable_conversation(conv: &Conversation, index: usize) -> SearchableC
         project_lower,
         index,
         body_len,
+        messages_inside_window,
+        ranked_time: ranked_time(conv, window),
     }
 }
 
@@ -474,12 +510,13 @@ pub fn try_agent_search(
 enum SearchSurface<'w> {
     /// The session list's: the conversation's dialogue, its sub-agents'
     /// text, thinking and tool calls, and its project name, read from memory
-    /// for each session whose texts are held there.
+    /// for each session whose texts are held there; under the window its
+    /// search data was built for, of the messages inside it.
     List(&'w SearchTextsInMemory),
     /// `agent search`'s: the same texts, read from the session cache; with
-    /// the window active, only the text of the messages inside it. The scan
-    /// also finds the messages holding every term `retrieval` requires.
-    /// `scope` is the selection the searched sessions came from.
+    /// the window active, of the messages inside it. The scan also finds the
+    /// messages holding every term `retrieval` requires. `scope` is the
+    /// selection the searched sessions came from.
     Agent {
         window: &'w TimeFilter,
         retrieval: &'w RetrievalTerms,
@@ -488,29 +525,6 @@ enum SearchSurface<'w> {
 }
 
 impl<'w> SearchSurface<'w> {
-    /// The selection a scan of the cache for this surface reads.
-    fn scan_scope(self) -> ScanScope {
-        match self {
-            Self::List(_) => ScanScope::AllWorkspaces,
-            Self::Agent { scope, .. } => scope,
-        }
-    }
-
-    fn literal_corpus<C: Borrow<Conversation> + Sync>(
-        self,
-        conversations: &[C],
-    ) -> Vec<LiteralCorpusEntry> {
-        build_literal_corpus_within(conversations, &self.window())
-    }
-
-    /// The surface's time window: none for the session list.
-    fn window(self) -> TimeFilter {
-        match self {
-            Self::List(_) => TimeFilter::default(),
-            Self::Agent { window, .. } => *window,
-        }
-    }
-
     /// `conversation`'s texts held in memory, for the session list's search.
     fn texts_in_memory(self, conversation: &Conversation) -> Option<&'w SessionSearchTexts> {
         match self {
@@ -518,20 +532,24 @@ impl<'w> SearchSurface<'w> {
             Self::Agent { .. } => None,
         }
     }
+}
 
-    /// The time a session's freshness and ties read. With the window active,
-    /// its last message inside the window, so activity after `--before`
-    /// does not raise its rank.
-    fn ranked_time(self, conversation: &Conversation) -> DateTime<Local> {
-        match self {
-            Self::Agent { window, .. } if window.is_active() => conversation
-                .message_times
-                .last_second_within(window)
-                .and_then(|second| Local.timestamp_opt(second, 0).single())
-                .unwrap_or(conversation.timestamp),
-            _ => conversation.timestamp,
-        }
-    }
+/// The texts quoted text matches in, of each conversation `searchable`
+/// holds, by its index: under a window, of its messages inside it.
+fn literal_corpus<C: Borrow<Conversation> + Sync>(
+    conversations: &[C],
+    searchable: &[SearchableConversation],
+) -> Vec<LiteralCorpusEntry> {
+    searchable
+        .par_iter()
+        .map(|s| LiteralCorpusEntry {
+            index: s.index,
+            text: literal_text_of(
+                conversations[s.index].borrow(),
+                s.messages_inside_window.as_deref(),
+            ),
+        })
+        .collect()
 }
 
 pub struct LexicalDebugSearch {
@@ -607,18 +625,22 @@ struct Searched {
 /// alone.
 fn exact_debug_results<C: Borrow<Conversation> + Sync>(
     conversations: &[C],
+    searchable: &[SearchableConversation],
     literals: &[Literal],
     now: DateTime<Local>,
     surface: SearchSurface<'_>,
     scope: impl Fn(usize) -> bool + Sync,
 ) -> Result<Searched> {
-    let corpus = surface.literal_corpus(conversations);
+    let corpus = literal_corpus(conversations, searchable);
     let query = RawQuery::new(&[], &[], literals);
-    let in_scope = (0..conversations.len())
+    let in_scope = searchable
+        .iter()
+        .map(|s| s.index)
         .filter(|index| scope(*index))
         .collect::<Vec<_>>();
     let stored = streamed::collect_all(
         conversations,
+        searchable,
         &cached_among(conversations, &in_scope),
         surface,
         &query,
@@ -627,7 +649,7 @@ fn exact_debug_results<C: Borrow<Conversation> + Sync>(
         .into_par_iter()
         .filter(|index| !stored.leaves_out(*index))
         .filter_map(|index| {
-            let time = surface.ranked_time(conversations[index].borrow());
+            let time = searchable[index].ranked_time;
             let score = match stored.counts.get(&index) {
                 Some(body) => streamed::score_literals(body, literals, time, now),
                 None => matches_all_literals(&corpus[index].text, literals)
@@ -668,10 +690,12 @@ fn cached_among<C: Borrow<Conversation>>(conversations: &[C], indices: &[usize])
         .collect()
 }
 
+/// Every conversation in scope, in order, scored by its freshness. A row
+/// without search data, while the list loads, ranks by its last activity.
 fn browse_debug_results<C: Borrow<Conversation>>(
     conversations: &[C],
+    searchable: &[SearchableConversation],
     now: DateTime<Local>,
-    surface: SearchSurface<'_>,
     scope: impl Fn(usize) -> bool + Sync,
 ) -> Vec<(usize, ScoreDebug)> {
     conversations
@@ -679,7 +703,9 @@ fn browse_debug_results<C: Borrow<Conversation>>(
         .enumerate()
         .filter(|(index, _)| scope(*index))
         .map(|(index, conversation)| {
-            let time = surface.ranked_time(conversation.borrow());
+            let time = searchable
+                .get(index)
+                .map_or(conversation.borrow().timestamp, |s| s.ranked_time);
             (index, freshness_only(time, now))
         })
         .collect()
@@ -803,7 +829,7 @@ fn search_debug_with_query<C: Borrow<Conversation> + Sync>(
     let query_words = terms.words();
     if query_words.is_empty() {
         if literal_filters.is_empty() {
-            let results = browse_debug_results(conversations, now, surface, &scope);
+            let results = browse_debug_results(conversations, searchable, now, &scope);
             let hit_messages = match surface {
                 SearchSurface::Agent { .. } => HitMessages::none_of(
                     results
@@ -819,10 +845,17 @@ fn search_debug_with_query<C: Borrow<Conversation> + Sync>(
                 failed_reads: Vec::new(),
             });
         }
-        return exact_debug_results(conversations, literal_filters, now, surface, scope);
+        return exact_debug_results(
+            conversations,
+            searchable,
+            literal_filters,
+            now,
+            surface,
+            scope,
+        );
     }
 
-    let corpus = (!literal_filters.is_empty()).then(|| surface.literal_corpus(conversations));
+    let corpus = (!literal_filters.is_empty()).then(|| literal_corpus(conversations, searchable));
 
     let adjacent_pairs: Vec<String> = if query_words.len() > 1 {
         query_words
@@ -840,6 +873,7 @@ fn search_debug_with_query<C: Borrow<Conversation> + Sync>(
         .collect::<Vec<_>>();
     let stored = streamed::collect_all(
         conversations,
+        searchable,
         &cached_among(conversations, &in_scope),
         surface,
         &raw_query,
@@ -851,21 +885,12 @@ fn search_debug_with_query<C: Borrow<Conversation> + Sync>(
             if !scope(s.index) || stored.leaves_out(s.index) {
                 return Ok(None);
             }
-            let row = conversations[s.index].borrow();
-            let time = surface.ranked_time(row);
+            let time = s.ranked_time;
             if let Some(body) = stored.counts.get(&s.index) {
-                let include_project =
-                    !matches!(surface, SearchSurface::Agent { window, .. } if window.is_active());
-                return Ok(streamed::score(
-                    s,
-                    body,
-                    &query_words,
-                    &adjacent_pairs,
-                    time,
-                    now,
-                    include_project,
-                )
-                .map(|debug| (s.index, debug, time)));
+                return Ok(
+                    streamed::score(s, body, &query_words, &adjacent_pairs, time, now)
+                        .map(|debug| (s.index, debug, time)),
+                );
             }
             if corpus
                 .as_ref()
@@ -873,7 +898,6 @@ fn search_debug_with_query<C: Borrow<Conversation> + Sync>(
             {
                 return Ok(None);
             }
-            let time = surface.ranked_time(conversations[s.index].borrow());
             Ok(
                 score_text_debug(s, s.body_lower(), &query_words, &adjacent_pairs, time, now)
                     .map(|debug| (s.index, debug, time)),
@@ -1562,10 +1586,24 @@ mod tests {
         assert_list_and_agent_search_find(conv, &["webfetch", "\"WebFetch\""]);
     }
 
-    /// `convs` in `agent search`'s order for `query` within `window`.
+    /// `convs` in `agent search`'s order for `query` within `window`, once
+    /// the session list's search under `window` ranks them in that order.
     fn agent_ranking(convs: &[Conversation], query: &str, window: &TimeFilter) -> Vec<usize> {
-        let texts = precompute_agent_search_text(convs, window);
-        agent_search(convs, &texts, query, october(10, 23))
+        let now = october(10, 23);
+        let agent = agent_search(
+            convs,
+            &precompute_agent_search_text(convs, window),
+            query,
+            now,
+        );
+        let list = search(
+            convs,
+            &precompute_search_text_within(convs, window),
+            query,
+            now,
+        );
+        assert_eq!(list, agent, "the list ranks {query:?} as agent search does");
+        agent
     }
 
     #[test]
@@ -1708,7 +1746,7 @@ mod tests {
     }
 
     #[test]
-    fn title_adds_to_match_inside_window_but_doesnt_match_alone() {
+    fn title_matches_inside_window_as_without_it() {
         let convs = [
             timed_messages_conversation(
                 &[("lunch plans", october(10, 12))],
@@ -1723,12 +1761,32 @@ mod tests {
 
         assert_eq!(
             agent_ranking(&convs, "flaky test", &window_on_october_10()),
-            [2, 1]
+            [2, 0, 1]
         );
         assert_eq!(
             agent_ranking(&convs, "flaky test", &TimeFilter::default()),
             [2, 0, 1]
         );
+    }
+
+    #[test]
+    fn project_name_matches_inside_window_as_without_it() {
+        let in_project = |text, project| Conversation {
+            project_name: Some(project),
+            ..timed_messages_conversation(&[(text, october(10, 12))], None)
+        };
+        let convs = [
+            in_project("lunch plans", "rearview".to_owned()),
+            in_project("the rearview list", "other".to_owned()),
+        ];
+
+        for window in [window_on_october_10(), TimeFilter::default()] {
+            assert_eq!(
+                agent_ranking(&convs, "rearview", &window),
+                [0, 1],
+                "the project name ranks above the body, window {window:?}"
+            );
+        }
     }
 
     #[test]

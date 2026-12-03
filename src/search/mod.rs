@@ -19,9 +19,9 @@ pub use evidence::{LexicalEvidence, build_session_list_evidence};
 pub use lexical::{
     AgentRanking, ListResult, MatchedFields, RankedSession, RetrievalTerms, SearchTextsInMemory,
     SearchableConversation, SessionHitMessages, SessionSearchTexts, is_uuid,
-    precompute_agent_search_text, precompute_search_text, search_list, search_with_texts,
-    searchable_conversation, session_id_for_lookup, session_id_matches, try_agent_search,
-    try_debug_search,
+    precompute_agent_search_text, precompute_search_text, precompute_search_text_within,
+    search_list, search_with_texts, searchable_conversation_within, session_id_for_lookup,
+    session_id_matches, try_agent_search, try_debug_search,
 };
 pub(crate) use lexical::{
     BatchReply, CopiesToRead, ReadFailure, ScanScope, SessionsWithoutTexts, TextsRead,

@@ -864,7 +864,7 @@ impl App {
             SessionRead::Listed(conv) if self.lists(SessionOrigin::FoundById, &conv) => {
                 let idx = self.conversations.len();
                 self.conversations.push(*conv);
-                self.searchable = search::precompute_search_text(&self.conversations);
+                self.searchable = self.search_data_under_list_window();
                 self.rebuild_conversations_snapshot();
                 self.send_search_data();
                 Some(SessionLookup::Listed(idx))
@@ -895,7 +895,7 @@ impl App {
 
     pub(super) fn refresh_search_data(&mut self) {
         self.rebuild_conversations_snapshot();
-        self.searchable = search::precompute_search_text(&self.conversations);
+        self.searchable = self.search_data_under_list_window();
         self.send_search_data();
         self.invalidate_search_generation();
     }

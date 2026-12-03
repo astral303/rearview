@@ -490,7 +490,7 @@ fn run_with(
         // texts in memory.
         let (searchable, texts) = perf.time("search-data", || {
             (
-                search::precompute_search_text(&conversations),
+                search::precompute_search_text_within(&conversations, &time_filter),
                 search::SearchTextsInMemory::read(&conversations),
             )
         });
@@ -508,7 +508,13 @@ fn run_with(
             .map(|(index, score)| search::ListResult::new(*index, score))
             .collect::<Vec<_>>();
         let shown = perf.time("evidence", || {
-            search::list_line::lines_and_evidence(&conversations, &texts, &list_results, query)
+            search::list_line::lines_and_evidence(
+                &conversations,
+                &searchable,
+                &texts,
+                &list_results,
+                query,
+            )
         });
         // The search worker finds these lines after the results show, and
         // the counts' thread counts the selected result's stops.
@@ -1604,7 +1610,7 @@ mod agent_command_tests {
                 times: None,
                 addresses: Some(agent::address::HitAddresses {
                     hit: agent::refs::ThreadRange::one(agent::refs::Thread::Parent, 2),
-                    thread_length: 3,
+                    last_readable: 3,
                 }),
                 line: None,
             }],

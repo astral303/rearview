@@ -440,9 +440,10 @@ pub(super) struct OpenedRow {
 #[derive(Clone, Debug)]
 pub(super) struct CarriedQuery {
     pub(super) query: String,
-    /// The messages of the semantic result's passage, where the open goes;
-    /// `None` opens at the query's first stop.
-    pub(super) passage: Option<crate::agent::refs::MessageRange>,
+    /// The runs of messages of the result's passage, where the open goes: a
+    /// semantic result's passage, or under the list's window the result's
+    /// runs of messages inside it. `None` opens at the query's first stop.
+    pub(super) passage: Option<Arc<[crate::agent::refs::MessageRange]>>,
 }
 
 impl OpenedRow {
@@ -469,7 +470,9 @@ impl OpenedRow {
             cache,
             address,
             &self.publication,
-            self.carried.as_ref().and_then(|carried| carried.passage),
+            self.carried
+                .as_ref()
+                .and_then(|carried| carried.passage.as_deref()),
         ))
     }
 }
@@ -560,7 +563,7 @@ impl OpeningSearch {
     /// the thread that read it, before its first render.
     ///
     /// The open goes to the first stop by precedence among the stops in
-    /// `passage_entries`, a semantic result's passage; without one, to the
+    /// `passage_entries`, a result's passage; without one, to the
     /// passage's first shown block, the search before the next stop.
     /// Without passage entries, it goes to the query's first stop.
     fn find(

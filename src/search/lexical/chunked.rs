@@ -6,6 +6,7 @@
 use super::in_memory::SessionSearchTexts;
 use super::origin_counts::OriginCounts;
 use super::raw::RawQuery;
+use crate::agent::refs::MessageRange;
 use rayon::prelude::*;
 use std::collections::HashMap;
 use std::ops::Range;
@@ -29,15 +30,55 @@ fn text_cost(length: usize) -> usize {
     length + COST_PER_TEXT
 }
 
-/// `query`'s counts over the texts of each of `sessions`, by the index each
-/// is paired with.
+/// One session's texts a count reads, in layout order.
+pub(super) struct CountedTexts<'t> {
+    index: usize,
+    texts: &'t SessionSearchTexts,
+    /// The runs of positions of the texts read; `None` reads every text.
+    message_positions: Option<Vec<Range<usize>>>,
+}
+
+impl<'t> CountedTexts<'t> {
+    /// The texts of the conversation at `index`: every text, or with
+    /// `messages`, those of the messages it numbers.
+    pub(super) fn of_messages(
+        index: usize,
+        texts: &'t SessionSearchTexts,
+        messages: Option<&[MessageRange]>,
+    ) -> Self {
+        Self {
+            index,
+            texts,
+            message_positions: messages.map(|messages| texts.positions_of_messages(messages)),
+        }
+    }
+
+    /// The runs of positions of the texts read, in layout order.
+    fn runs(&self) -> impl Iterator<Item = Range<usize>> + '_ {
+        let every_text = self
+            .message_positions
+            .is_none()
+            .then(|| 0..self.texts.text_lengths().len());
+        every_text
+            .into_iter()
+            .chain(self.message_positions.iter().flatten().cloned())
+    }
+
+    /// The byte length of each text counted.
+    fn text_lengths(&self) -> impl Iterator<Item = usize> + '_ {
+        self.runs()
+            .flat_map(|positions| positions.map(|position| self.texts.text_length(position)))
+    }
+}
+
+/// `query`'s counts over the texts of each of `sessions`, by its index.
 pub(super) fn count_held(
-    sessions: &[(usize, &SessionSearchTexts)],
+    sessions: &[CountedTexts<'_>],
     query: &RawQuery<'_>,
 ) -> HashMap<usize, OriginCounts> {
     let total_cost: usize = sessions
         .iter()
-        .flat_map(|(_, texts)| texts.text_lengths())
+        .flat_map(CountedTexts::text_lengths)
         .map(text_cost)
         .sum();
     let chunk_cost =
@@ -48,14 +89,14 @@ pub(super) fn count_held(
 /// [`count_held`], each chunk holding texts costing at least `chunk_cost`,
 /// or the rest.
 fn count_in_chunks(
-    sessions: &[(usize, &SessionSearchTexts)],
+    sessions: &[CountedTexts<'_>],
     query: &RawQuery<'_>,
     chunk_cost: usize,
 ) -> HashMap<usize, OriginCounts> {
     let matcher = query.matcher();
     let mut counts: HashMap<usize, OriginCounts> = sessions
         .iter()
-        .map(|(index, _)| (*index, OriginCounts::new(&matcher)))
+        .map(|session| (session.index, OriginCounts::new(&matcher)))
         .collect();
     let chunk_counts = chunks(sessions, chunk_cost)
         .into_par_iter()
@@ -96,38 +137,36 @@ struct Run<'t> {
     positions: Range<usize>,
 }
 
-/// The texts of `sessions` in order, split into chunks once each contains
-/// texts costing `chunk_cost`.
-fn chunks<'t>(
-    sessions: &[(usize, &'t SessionSearchTexts)],
-    chunk_cost: usize,
-) -> Vec<Vec<Run<'t>>> {
+/// The counted texts of `sessions` in order, split into chunks once each
+/// contains texts costing `chunk_cost`.
+fn chunks<'t>(sessions: &[CountedTexts<'t>], chunk_cost: usize) -> Vec<Vec<Run<'t>>> {
     let mut chunks = Vec::new();
     let mut chunk = Vec::new();
     let mut cost = 0;
-    for &(index, texts) in sessions {
-        let mut start = 0;
-        let lengths = texts.text_lengths();
-        let count = lengths.len();
-        for (position, length) in lengths.enumerate() {
-            cost += text_cost(length);
-            if cost >= chunk_cost {
+    for session in sessions {
+        let (index, texts) = (session.index, session.texts);
+        for positions in session.runs() {
+            let mut start = positions.start;
+            for position in positions.clone() {
+                cost += text_cost(texts.text_length(position));
+                if cost >= chunk_cost {
+                    chunk.push(Run {
+                        index,
+                        texts,
+                        positions: start..position + 1,
+                    });
+                    chunks.push(std::mem::take(&mut chunk));
+                    cost = 0;
+                    start = position + 1;
+                }
+            }
+            if start < positions.end {
                 chunk.push(Run {
                     index,
                     texts,
-                    positions: start..position + 1,
+                    positions: start..positions.end,
                 });
-                chunks.push(std::mem::take(&mut chunk));
-                cost = 0;
-                start = position + 1;
             }
-        }
-        if start < count {
-            chunk.push(Run {
-                index,
-                texts,
-                positions: start..count,
-            });
         }
     }
     if !chunk.is_empty() {
@@ -188,7 +227,7 @@ mod tests {
         let literals = [Literal::new("a needle".to_owned())];
         let pairs = ["word word".to_owned()];
         let query = RawQuery::new(&["word", "needle", "missing"], &pairs, &literals);
-        let sessions = [(7, &held)];
+        let sessions = [CountedTexts::of_messages(7, &held, None)];
 
         let one_thread = summary(&count_in_chunks(&sessions, &query, usize::MAX)[&7]);
         let said = &one_thread.0[SearchOrigin::Said.index()];
@@ -211,6 +250,30 @@ mod tests {
     }
 
     #[test]
+    fn count_of_some_messages_reads_their_texts_alone_in_chunks_of_any_cost() {
+        let records = ["needle one", "haystack", "needle two", "haystack again"]
+            .iter()
+            .enumerate()
+            .map(|(hour, text)| claude_user_record(text, october(1, hour as u32)))
+            .collect();
+        let sessions = cached_claude_sessions(&[("session", records)]);
+        let held =
+            SessionSearchTexts::read(sessions.rows[0].cached_session.as_ref().unwrap()).unwrap();
+        let query = RawQuery::new(&["needle", "haystack"], &[], &[]);
+        let inside = [MessageRange { start: 2, end: 3 }];
+        let counted = [CountedTexts::of_messages(0, &held, Some(&inside))];
+
+        for chunk_cost in [1, usize::MAX] {
+            let counts = count_in_chunks(&counted, &query, chunk_cost);
+            assert_eq!(
+                counts[&0].of(SearchOrigin::Said).prefixes,
+                [1, 1],
+                "m2 and m3 contain one needle and one haystack, in chunks costing {chunk_cost}"
+            );
+        }
+    }
+
+    #[test]
     fn sessions_of_short_texts_spread_over_chunks_by_their_count_and_count_as_one_thread_does() {
         let short_texts = |word: &str| {
             (0..12)
@@ -226,8 +289,11 @@ mod tests {
             .iter()
             .map(|row| SessionSearchTexts::read(row.cached_session.as_ref().unwrap()).unwrap())
             .collect::<Vec<_>>();
-        let sessions = [(0, &held[0]), (1, &held[1])];
-        let bytes: usize = held.iter().flat_map(|texts| texts.text_lengths()).sum();
+        let sessions = [
+            CountedTexts::of_messages(0, &held[0], None),
+            CountedTexts::of_messages(1, &held[1], None),
+        ];
+        let bytes: usize = sessions.iter().flat_map(CountedTexts::text_lengths).sum();
         let chunk_cost = 4 * COST_PER_TEXT;
         assert!(
             bytes < chunk_cost && chunks(&sessions, chunk_cost).len() > 2,

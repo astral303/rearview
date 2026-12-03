@@ -216,8 +216,8 @@ The window selects messages by their time:
 - The session list and `agent sessions` show each session with a message
   inside the window.
 - `agent search` finds hits only in messages inside the window.
-- Lexical and exact search rank each session only on those messages. A title,
-  project name or summary adds to the rank only when those messages match.
+- Lexical and exact search rank each session on those messages and on its
+  title, project name and summary, which match as they do without a window.
 - `agent within` finds hits only in messages inside it.
 - `agent read` and `agent outline` show only the messages inside it.
   `agent read` with a message range shows the messages in the range and in

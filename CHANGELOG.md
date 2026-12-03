@@ -20,6 +20,9 @@
   - A semantic result opens at the first match in the passage it was ranked
     for. Without one it opens at the passage's first message, and the status
     bar shows `0/N`.
+  - Under a time window, open (`Enter`) on a lexical result, or on a
+    semantic one without a passage, opens it at its first match inside the
+    window, or at the window's first message without one.
   - Opening a session from a result takes about 1.8x as long (on one
     example session).
 - Show under each result of the list's search the line the viewer opens it
@@ -33,6 +36,7 @@
     selected result's counts go until they are counted.
   - A result found by its title, summary or project alone shows its first
     prompt without a label.
+  - Under a time window, the line is a line of a message inside the window.
 - Show in each lexical or exact `agent search` and `agent within` hit its
   matching line, the line the viewer's next match (`n`) stops on, with
   `origin=`. A session's first hit is the line the session list shows, then
@@ -223,6 +227,9 @@
 
 - Fix the list's semantic search with a time window ranking a session by a
   passage outside the window.
+- Fix the list's lexical search with a time window finding a session by its
+  messages outside the window. It now searches the messages inside the
+  window, and ranks the session by its last message inside it.
 - Fix confirming a delete (`y`) deleting a session the user didn't choose. The
   actions menu (`Ctrl+X`), the delete prompt and the name box now act on the
   session they were opened for, and close when it is removed from the list.
@@ -334,17 +341,20 @@
     containing the most terms, marked `terms=2/3`.
   - A session with the terms only in its title, summary or project is listed
     with `hits=0 matched-in=summary`, naming those fields, and a recipe
-    reading its first messages. With `--flat`, a `title` record names the
-    fields; it and the recipe print before the records of the sessions ranked
-    below it.
+    reading its first messages, inside the time window when one is given.
+    With `--flat`, a `title` record names the fields; it and the recipe print
+    before the records of the sessions ranked below it.
+  - With a time window, a title, summary or project name now matches as
+    without one. It used to add to the rank only when the messages inside
+    the window matched.
 - Fix `agent search` leaving a session's edit out of its hits when more
   replies than the hits a session shows contain the query's terms. The
   edit's line is now among them.
 - Fix `agent search` listing sessions in another order than the session
   list's search for the same query. In lexical and exact mode it now lists
-  them in the list's order, and `score=` on a `conversation` record is the
-  session's score in that order. Before, it listed them by the score of each
-  session's best message.
+  them in the list's order, with or without a time window, and `score=` on a
+  `conversation` record is the session's score in that order. Before, it
+  listed them by the score of each session's best message.
   - Hybrid mode now fuses each session's place in the list's order, no
     longer its place by best message.
 - Fix a hybrid `agent search --flat` printing hits in prompts and replies

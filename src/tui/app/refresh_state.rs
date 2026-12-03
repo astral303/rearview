@@ -813,7 +813,11 @@ impl App {
                 }
                 None => {
                     snapshot.push(Arc::new(row.clone()));
-                    searchable.push(search::searchable_conversation(row, index));
+                    searchable.push(search::searchable_conversation_within(
+                        row,
+                        index,
+                        &self.list_window,
+                    ));
                 }
             }
         }

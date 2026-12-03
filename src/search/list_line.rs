@@ -2,13 +2,14 @@
 //! session's first stop by precedence, the line the viewer opens at
 //! (`Enter`), with its origin in front of it.
 
+use crate::agent::refs::MessageRange;
 use crate::history::Conversation;
 use crate::search::evidence::MAX_EVIDENCE_ROWS;
 use crate::search::lexical::stops::{FirstStop, StopQuery, Stopped};
 use crate::search::query::ParsedQuery;
 use crate::search::{
-    LexicalEvidence, ListResult, SearchOrigin, SearchTextsInMemory, SessionSearchTexts,
-    build_session_list_evidence,
+    LexicalEvidence, ListResult, SearchOrigin, SearchTextsInMemory, SearchableConversation,
+    SessionSearchTexts, build_session_list_evidence,
 };
 use rayon::prelude::*;
 use std::borrow::Borrow;
@@ -53,12 +54,40 @@ impl std::fmt::Debug for ListLine {
     }
 }
 
+/// A result's texts held in memory, and the runs of its messages inside the
+/// list's window: its line is a line of those messages' texts.
+#[derive(Clone)]
+pub struct LineTexts {
+    pub texts: Arc<SessionSearchTexts>,
+    /// `None` without a window.
+    pub messages_inside_window: Option<Arc<[MessageRange]>>,
+}
+
+impl LineTexts {
+    /// The texts of the result at `index` held in `texts`, with its messages
+    /// inside the window `searchable` was built for; `None` when its texts
+    /// aren't held.
+    fn of<C: Borrow<Conversation>>(
+        conversations: &[C],
+        searchable: &[SearchableConversation],
+        texts: &SearchTextsInMemory,
+        index: usize,
+    ) -> Option<Self> {
+        Some(Self {
+            texts: Arc::clone(texts.shared(conversations[index].borrow())?),
+            messages_inside_window: searchable[index].messages_inside_window().cloned(),
+        })
+    }
+}
+
 /// The lines of the results among the first [`MAX_EVIDENCE_ROWS`] of
 /// `results` whose texts are held in `texts` and contain a line with every
-/// term of `query`, by conversation index. Reads each session's texts from
-/// its ranking's line origin on, in parallel across sessions.
+/// term of `query`, by conversation index; under the window `searchable`
+/// was built for, a line of the messages inside it. Reads each session's
+/// texts from its ranking's line origin on, in parallel across sessions.
 pub fn every_term_lines<C: Borrow<Conversation> + Sync>(
     conversations: &[C],
+    searchable: &[SearchableConversation],
     texts: &SearchTextsInMemory,
     results: &[ListResult],
     query: &StopQuery,
@@ -69,7 +98,12 @@ pub fn every_term_lines<C: Borrow<Conversation> + Sync>(
         .filter_map(|result| {
             let line_origin = result.line_origin?;
             let held = texts.shared(conversations[result.index].borrow())?;
-            let first = query.finder().every_term_stop_in(held, line_origin)?;
+            let messages = searchable[result.index]
+                .messages_inside_window()
+                .map(|messages| &**messages);
+            let first = query
+                .finder()
+                .every_term_stop_in(held, messages, line_origin)?;
             Some((result.index, ListLine::new(Arc::clone(held), first)))
         })
         .collect()
@@ -86,19 +120,27 @@ pub struct ShownWithResults {
     pub evidence: HashMap<usize, LexicalEvidence>,
     /// The results whose lines are found after the results show, in rank
     /// order, each with its texts: [`results_without_lines`].
-    pub lines_to_find: Vec<(ListResult, Arc<SessionSearchTexts>)>,
+    pub lines_to_find: Vec<(ListResult, LineTexts)>,
 }
 
 /// The lines and evidence `results`, a lexical list search for `query`
-/// over `conversations`, show as they show, and the results whose lines are
-/// found after. The search worker and `--debug-search` build them here.
+/// over `conversations` and their `searchable` data, show as they show, and
+/// the results whose lines are found after. The search worker and
+/// `--debug-search` build them here.
 pub fn lines_and_evidence<C: Borrow<Conversation> + Sync>(
     conversations: &[C],
+    searchable: &[SearchableConversation],
     texts: &SearchTextsInMemory,
     results: &[ListResult],
     query: &str,
 ) -> ShownWithResults {
-    let lines = every_term_lines(conversations, texts, results, &StopQuery::parse(query));
+    let lines = every_term_lines(
+        conversations,
+        searchable,
+        texts,
+        results,
+        &StopQuery::parse(query),
+    );
     let evidence = evidence_without_lines(
         conversations,
         texts,
@@ -106,7 +148,7 @@ pub fn lines_and_evidence<C: Borrow<Conversation> + Sync>(
         &lines,
         &ParsedQuery::parse(query),
     );
-    let lines_to_find = results_without_lines(conversations, texts, results, &lines);
+    let lines_to_find = results_without_lines(conversations, searchable, texts, results, &lines);
     ShownWithResults {
         lines,
         evidence,
@@ -139,31 +181,38 @@ pub fn evidence_without_lines<C: Borrow<Conversation> + Sync>(
 /// its title, summary or project alone doesn't have a line.
 pub fn results_without_lines<C: Borrow<Conversation>>(
     conversations: &[C],
+    searchable: &[SearchableConversation],
     texts: &SearchTextsInMemory,
     results: &[ListResult],
     lines: &HashMap<usize, ListLine>,
-) -> Vec<(ListResult, Arc<SessionSearchTexts>)> {
+) -> Vec<(ListResult, LineTexts)> {
     results
         .iter()
         .take(MAX_EVIDENCE_ROWS)
         .filter(|result| result.texts_contain_term && !lines.contains_key(&result.index))
         .filter_map(|result| {
-            let held = texts.shared(conversations[result.index].borrow())?;
-            Some((*result, Arc::clone(held)))
+            let held = LineTexts::of(conversations, searchable, texts, result.index)?;
+            Some((*result, held))
         })
         .collect()
 }
 
 /// The line of `texts` for `query` when no line contains every term: the
-/// first line by precedence of those containing the most terms. `Ok(None)`
-/// when no line contains a term; `Err` once `keep_going` returns false.
+/// first line by precedence of those containing the most terms, of the
+/// messages inside the window under one. `Ok(None)` when no line contains
+/// a term; `Err` once `keep_going` returns false.
 pub fn most_terms_line(
-    texts: &Arc<SessionSearchTexts>,
+    texts: &LineTexts,
     query: &StopQuery,
     keep_going: &dyn Fn() -> bool,
 ) -> Result<Option<ListLine>, Stopped> {
-    let first = query.finder().first_stop_in(texts, None, keep_going)?;
-    Ok(first.map(|first| ListLine::new(Arc::clone(texts), first)))
+    let first = query.finder().first_stop_in(
+        &texts.texts,
+        texts.messages_inside_window.as_deref(),
+        None,
+        keep_going,
+    )?;
+    Ok(first.map(|first| ListLine::new(Arc::clone(&texts.texts), first)))
 }
 
 /// A count for each origin, in [`SearchOrigin::ALL`] order.
@@ -190,8 +239,9 @@ mod tests {
     use super::*;
     use crate::search::test_fixtures::{
         CachedClaudeSessions, cached_claude_sessions, claude_call_record, claude_result_record,
-        claude_user_record, october,
+        claude_user_record, october, window_on_october_10,
     };
+    use crate::time_filter::TimeFilter;
     use SearchOrigin::{Read, Said, Wrote};
     use serde_json::{Value, json};
 
@@ -227,14 +277,15 @@ mod tests {
         ]
     }
 
-    /// The session list's line and counts for `query` in each session, as
-    /// the search worker finds them.
-    fn lines_and_counts(
+    /// The session list's line for `query` in each session under `window`,
+    /// as the search worker finds them.
+    fn lines_within(
         sessions: &CachedClaudeSessions,
         query: &str,
-    ) -> Vec<Option<(SearchOrigin, String, OriginStopCounts)>> {
+        window: &TimeFilter,
+    ) -> Vec<Option<ListLine>> {
         let rows = &sessions.rows;
-        let searchable = crate::search::precompute_search_text(rows);
+        let searchable = crate::search::precompute_search_text_within(rows, window);
         let texts = SearchTextsInMemory::read(rows);
         let stop_query = StopQuery::parse(query);
         let results = crate::search::search_list(
@@ -244,22 +295,78 @@ mod tests {
             query,
             crate::clock::TestClock::start_local(),
         );
-        let mut lines = every_term_lines(rows, &texts, &results, &stop_query);
-        for (result, held) in results_without_lines(rows, &texts, &results, &lines) {
+        let mut lines = every_term_lines(rows, &searchable, &texts, &results, &stop_query);
+        for (result, held) in results_without_lines(rows, &searchable, &texts, &results, &lines) {
             if let Some(line) = most_terms_line(&held, &stop_query, &|| true)
                 .expect("a search that keeps going ends")
             {
                 lines.insert(result.index, line);
             }
         }
-        (0..rows.len())
-            .map(|index| {
-                let line = lines.get(&index)?;
+        (0..rows.len()).map(|index| lines.remove(&index)).collect()
+    }
+
+    /// The session list's line and counts for `query` in each session, as
+    /// the search worker finds them.
+    fn lines_and_counts(
+        sessions: &CachedClaudeSessions,
+        query: &str,
+    ) -> Vec<Option<(SearchOrigin, String, OriginStopCounts)>> {
+        let stop_query = StopQuery::parse(query);
+        lines_within(sessions, query, &TimeFilter::default())
+            .into_iter()
+            .map(|line| {
+                let line = line?;
                 let counts = stop_counts(line.texts(), &stop_query, &|| true)
                     .expect("a count that keeps going ends");
                 Some((line.origin(), line.text().to_owned(), counts))
             })
             .collect()
+    }
+
+    #[test]
+    fn line_under_window_is_line_of_messages_inside_it() {
+        let on_october_9 = |text| claude_user_record(text, october(9, 9));
+        let sessions = cached_claude_sessions(&[
+            (
+                "every term inside",
+                [
+                    vec![on_october_9("the test uses assertNotIn on Fix Version")],
+                    read(&format!("    {LINE}\n")).to_vec(),
+                ]
+                .concat(),
+            ),
+            (
+                "most terms inside",
+                vec![
+                    on_october_9("the test uses assertNotIn on Fix Version"),
+                    asking("rename the Fix Version"),
+                    asking("then call assertNotIn"),
+                ],
+            ),
+        ]);
+        let shown = |window: &TimeFilter| {
+            lines_within(&sessions, QUERY, window)
+                .into_iter()
+                .map(|line| line.map(|line| (line.origin(), line.text().to_owned())))
+                .collect::<Vec<_>>()
+        };
+        let said_before_window =
+            Some((Said, "the test uses assertNotIn on Fix Version".to_owned()));
+
+        assert_eq!(
+            shown(&TimeFilter::default()),
+            [said_before_window.clone(), said_before_window],
+            "without a window, the line said on 9 October precedes the others"
+        );
+        assert_eq!(
+            shown(&window_on_october_10()),
+            [
+                Some((Read, LINE.to_owned())),
+                Some((Said, "rename the Fix Version".to_owned())),
+            ],
+            "under the window, each line is of a message on 10 October"
+        );
     }
 
     #[test]
@@ -357,7 +464,7 @@ mod tests {
             crate::clock::TestClock::start_local(),
         );
 
-        let shown = lines_and_evidence(rows, &texts, &results, QUERY);
+        let shown = lines_and_evidence(rows, &searchable, &texts, &results, QUERY);
 
         assert_eq!(
             (

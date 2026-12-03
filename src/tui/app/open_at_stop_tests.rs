@@ -1847,3 +1847,148 @@ fn list_shows_header_only_match_without_a_line() {
         "the summary and the first prompt show without an origin: {lines:#?}"
     );
 }
+
+#[test]
+fn lexical_search_under_list_window_finds_shows_and_opens_messages_inside_it() {
+    let home = ClaudeHome::new();
+    home.write(
+        "outside",
+        10,
+        &["map the granite quarry", "plan the trip", "pack the bags"],
+    );
+    home.write("inside", 10, &TWO_GRANITE_QUARRIES);
+    // From each session's third message, written two seconds after its first.
+    let from_third_messages = TimeFilter {
+        after: Some(
+            chrono::Utc
+                .with_ymd_and_hms(2026, 10, 1, 12, 10, 2)
+                .unwrap()
+                .with_timezone(&crate::clock::Zone::System),
+        ),
+        before: None,
+    };
+    let (_cache, environment) = caching_environment(&home);
+    let rows = cached_rows(&home, &environment);
+    let mut app = app_reading(rows, environment);
+    receive_until(&mut app, |app| !app.is_reading_search_texts());
+    app.set_list_window(from_third_messages);
+    type_into(&mut app, "granite quarry");
+    settle_lines_and_counts(&mut app);
+
+    let listed = app
+        .filtered
+        .iter()
+        .map(|&index| {
+            app.conversations[index]
+                .path
+                .file_stem()
+                .unwrap()
+                .to_owned()
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(
+        listed,
+        ["inside"],
+        "the session matching before the window alone isn't listed"
+    );
+    let lines = drawn_list_rows_at(&app, 120);
+    assert!(
+        lines
+            .iter()
+            .any(|line| line.starts_with(" ▌ said    survey the granite quarry")),
+        "the line is m3's, inside the window, not m1's: {lines:#?}"
+    );
+    press(&mut app, KeyCode::Enter);
+    assert!(finish_pending_open(&mut app, FRAME_WIDTH));
+    finish_view_render(&mut app, VIEWPORT);
+    assert!(
+        current_stop_text(&app).contains("survey the granite quarry"),
+        "the session opens at m3's stop: {:?}",
+        current_stop_text(&app)
+    );
+}
+
+/// 1 October 2026 at 12:MM:SS UTC, in this machine's zone.
+fn october_1_at(minute: u32, second: u32) -> chrono::DateTime<crate::clock::Zone> {
+    chrono::Utc
+        .with_ymd_and_hms(2026, 10, 1, 12, minute, second)
+        .unwrap()
+        .with_timezone(&crate::clock::Zone::System)
+}
+
+#[test]
+fn lexical_result_opens_at_stop_inside_window_not_between_its_runs() {
+    let home = ClaudeHome::new();
+    home.write_records(
+        "runs",
+        &[
+            prompt(0, "map the granite quarry"),
+            prompt(10, "plan the trip"),
+            prompt(50, "survey the granite quarry"),
+            prompt(20, "check the granite quarry"),
+        ],
+    );
+    // m2 and m4 are inside the window; m3, between them, is after it.
+    let window = TimeFilter {
+        after: Some(october_1_at(0, 10)),
+        before: Some(october_1_at(0, 30)),
+    };
+    let (_cache, environment) = caching_environment(&home);
+    let rows = cached_rows(&home, &environment);
+    let mut app = app_reading(rows, environment);
+    receive_until(&mut app, |app| !app.is_reading_search_texts());
+    app.set_list_window(window);
+    type_into(&mut app, "granite quarry");
+    settle_lines_and_counts(&mut app);
+    assert_eq!(
+        app.searchable[0]
+            .messages_inside_window()
+            .map(|runs| runs.to_vec()),
+        Some(vec![MessageRange::single(2), MessageRange::single(4)]),
+        "the window contains two runs of the session's messages"
+    );
+
+    press(&mut app, KeyCode::Enter);
+    assert!(finish_pending_open(&mut app, FRAME_WIDTH));
+    finish_view_render(&mut app, VIEWPORT);
+    assert!(
+        current_stop_text(&app).contains("check the granite quarry"),
+        "the session opens at m4's stop, not at m3's outside the window: {:?}",
+        current_stop_text(&app)
+    );
+}
+
+#[test]
+fn quoted_only_semantic_result_under_list_window_opens_at_stop_inside_it() {
+    let home = ClaudeHome::new();
+    home.write(
+        "quoted",
+        10,
+        &[
+            "survey the granite quarry",
+            "plan the trip",
+            "map the granite quarry",
+        ],
+    );
+    let (_cache, environment) = caching_environment(&home);
+    let rows = cached_rows(&home, &environment);
+    let mut app = app_reading(rows, environment);
+    receive_until(&mut app, |app| !app.is_reading_search_texts());
+    app.set_list_window(TimeFilter {
+        after: Some(october_1_at(10, 2)),
+        before: None,
+    });
+    app.list_search_mode = ListSearchMode::Semantic;
+    type_into(&mut app, "\"granite quarry\"");
+    app.dispatch_search();
+    receive_until(&mut app, |app| !app.has_search_work_in_flight());
+
+    press(&mut app, KeyCode::Enter);
+    assert!(finish_pending_open(&mut app, FRAME_WIDTH));
+    finish_view_render(&mut app, VIEWPORT);
+    assert!(
+        current_stop_text(&app).contains("map the granite quarry"),
+        "the session opens at m3's stop, inside the window, not at m1's: {:?}",
+        current_stop_text(&app)
+    );
+}

@@ -14,13 +14,15 @@ use std::collections::{HashMap, HashSet};
 
 /// `query`'s counts over the search texts of each conversation at `indices`,
 /// each of which the session cache holds, by index: for the session list,
-/// from the texts held in memory, and none for a session without texts
-/// held; for `agent search`, from the cache. Without a time window, the
-/// counts also hold the row's title and summary, and a literal in a
-/// conversation's project name counts as found. For `agent search`, also
-/// the hit messages of each conversation read from the cache.
+/// from the texts held in memory of the messages inside the window
+/// (`messages_inside_window`), and none for a session without texts held;
+/// for `agent search`, from the cache, of the messages inside its window.
+/// The counts also contain the row's title and summary, and a literal in a
+/// conversation's project name counts as found. For `agent search`, also the
+/// hit messages of each conversation read from the cache.
 pub(super) fn collect_all<C: Borrow<Conversation> + Sync>(
     conversations: &[C],
+    searchable: &[SearchableConversation],
     indices: &[usize],
     surface: SearchSurface<'_>,
     query: &RawQuery<'_>,
@@ -34,7 +36,10 @@ pub(super) fn collect_all<C: Borrow<Conversation> + Sync>(
         .partition(|(_, texts)| texts.is_some());
     let held = held
         .into_iter()
-        .filter_map(|(index, texts)| Some((index, texts?)))
+        .filter_map(|(index, texts)| {
+            let messages = searchable[index].messages_inside_window.as_deref();
+            Some(chunked::CountedTexts::of_messages(index, texts?, messages))
+        })
         .collect::<Vec<_>>();
     let mut counts = chunked::count_held(&held, query);
     let stored = stored
@@ -56,8 +61,12 @@ pub(super) fn collect_all<C: Borrow<Conversation> + Sync>(
                 failed: Vec::new(),
             }
         }
-        SearchSurface::Agent { retrieval, .. } => {
-            let mut found = count_stored(conversations, &stored, surface, query, retrieval)?;
+        SearchSurface::Agent {
+            window,
+            retrieval,
+            scope,
+        } => {
+            let mut found = count_stored(conversations, &stored, window, scope, query, retrieval)?;
             found.counts.extend(counts);
             found
         }
@@ -65,17 +74,15 @@ pub(super) fn collect_all<C: Borrow<Conversation> + Sync>(
     for counts in stored.counts.values_mut() {
         counts.texts_contain_term = counts.contains_a_term();
     }
-    if !surface.window().is_active() {
-        let mut matcher = query.matcher();
-        for (index, counts) in &mut stored.counts {
-            let conversation = conversations[*index].borrow();
-            for text in conversation.title_and_summary_texts() {
-                matcher.count(text, counts.of_mut(SearchOrigin::Said));
-            }
-            let project = conversation.project_name.as_deref().unwrap_or_default();
-            for (found, literal) in counts.project_literals.iter_mut().zip(query.literals()) {
-                *found |= literal.matches(project);
-            }
+    let mut matcher = query.matcher();
+    for (index, counts) in &mut stored.counts {
+        let conversation = conversations[*index].borrow();
+        for text in conversation.title_and_summary_texts() {
+            matcher.count(text, counts.of_mut(SearchOrigin::Said));
+        }
+        let project = conversation.project_name.as_deref().unwrap_or_default();
+        for (found, literal) in counts.project_literals.iter_mut().zip(query.literals()) {
+            *found |= literal.matches(project);
         }
     }
     Ok(stored)
@@ -106,7 +113,8 @@ impl StoredCounts {
 }
 
 /// `query`'s counts over the search texts of each conversation at `indices`,
-/// read from the session cache in one scan, by index. A conversation's
+/// read from the session cache in one scan of the selection `scope`, by
+/// index; with `window` active, of the messages inside it. A conversation's
 /// counts hold the texts holding some of the query, and `has_text` is true
 /// when any text it holds has more than whitespace. Also each conversation's
 /// messages holding every term `retrieval` requires. A session another write
@@ -116,7 +124,8 @@ impl StoredCounts {
 fn count_stored<C: Borrow<Conversation>>(
     conversations: &[C],
     indices: &[usize],
-    surface: SearchSurface<'_>,
+    window: &TimeFilter,
+    scope: ScanScope,
     query: &RawQuery<'_>,
     retrieval: &RetrievalTerms,
 ) -> Result<StoredCounts> {
@@ -137,13 +146,12 @@ fn count_stored<C: Borrow<Conversation>>(
         .iter()
         .map(|&index| cached_copy(conversations[index].borrow()))
         .collect::<Vec<_>>();
-    let window = surface.window();
     let scanned = scan_search_texts(
         &copies,
-        &window,
-        surface.scan_scope(),
+        window,
+        scope,
         || BodyCounter::new(query),
-        |_, held| Ok((held.generation(), count_alone(held, &window, query)?)),
+        |_, held| Ok((held.generation(), count_alone(held, window, query)?)),
     )?;
     let counts = &mut stored.counts;
     let required = query.required_terms(retrieval);
@@ -387,7 +395,6 @@ pub(super) fn score(
     pairs: &[String],
     time: DateTime<Local>,
     now: DateTime<Local>,
-    include_project: bool,
 ) -> Option<ScoreDebug> {
     let body = counts.union();
     if !body.contains_every_literal() {
@@ -395,14 +402,12 @@ pub(super) fn score(
     }
     let project = &searchable.project_lower;
     for (index, word) in words.iter().enumerate() {
-        if !body.contains[index] && !(include_project && project.contains(word)) {
+        if !body.contains[index] && !project.contains(word) {
             return None;
         }
     }
     for (index, word) in words.iter().enumerate() {
-        if body.prefixes[index] == 0
-            && !(include_project && WordMatch::WordStart.finds(project, word))
-        {
+        if body.prefixes[index] == 0 && !WordMatch::WordStart.finds(project, word) {
             if WordMatch::of(words) == WordMatch::Anywhere {
                 let fresh = freshness_bonus(time, now);
                 return Some(ScoreDebug {
@@ -939,15 +944,24 @@ mod tests {
         ];
         let sessions = cached_claude_sessions(&[("session", records)]);
         let rows = &sessions.rows;
+        let held = SearchTextsInMemory::read(rows);
         let now = october(20, 12);
         let finds = |window: &TimeFilter, query: &str| {
-            !agent_search(
+            let agent = agent_search(
                 rows,
                 &precompute_agent_search_text(rows, window),
                 query,
                 now,
-            )
-            .is_empty()
+            );
+            let list = search_with_texts(
+                rows,
+                &precompute_search_text_within(rows, window),
+                &held,
+                query,
+                now,
+            );
+            assert_eq!(list, agent, "the list finds {query:?} as agent search does");
+            !agent.is_empty()
         };
         let without_window = TimeFilter::default();
         let window = window_on_october_10();
@@ -963,18 +977,16 @@ mod tests {
                 "{query:?} is found without a window"
             );
         }
-        for query in ["insideword", "headerword", "resultword"] {
+        for query in ["insideword", "headerword", "resultword", "titleword"] {
             assert!(
                 finds(&window, query),
                 "{query:?} is found inside the window"
             );
         }
-        for query in ["outsideword", "titleword"] {
-            assert!(
-                !finds(&window, query),
-                "{query:?} is left out by the window"
-            );
-        }
+        assert!(
+            !finds(&window, "outsideword"),
+            "\"outsideword\" is left out by the window"
+        );
     }
 
     #[test]

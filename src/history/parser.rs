@@ -3340,7 +3340,12 @@ mod tests {
             );
         }
         let searched = full_text_after_title_and_summary(&conv);
-        let searched_lower = crate::search::lexical::searchable_conversation(&conv, 0).text_lower;
+        let searched_lower = crate::search::lexical::searchable_conversation_within(
+            &conv,
+            0,
+            &crate::time_filter::TimeFilter::default(),
+        )
+        .text_lower;
         for included in [
             "summary lexical sentinel",
             "title lexical sentinel",
