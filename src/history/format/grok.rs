@@ -17,16 +17,16 @@
 //! `summary.json`.
 
 use super::dropped::DroppedRecords;
-use super::lines::{self, LineCursor, visit_line_spans_from};
+use super::lines::{
+    self, LineCursor, LinePass, LineReadEnd, ResumableLines, visit_line_spans_from,
+};
 use super::{
     EarlierTurns, RecordLine, SessionFormat, SessionHeader, SessionProjection, append_exit_code,
     at_own_lines,
 };
 use super::{rename_key, rfc3339_from_millis};
 use crate::error::Result;
-use crate::history::provider::{
-    ResumedWindow, Resumption, SessionTitle, TranscriptRead, TranscriptReader,
-};
+use crate::history::provider::{Resumption, SessionTitle, TranscriptRead, TranscriptReader};
 use crate::history::{MalformedLine, ParsePermit, Source};
 use crate::log_entry::{
     AssistantMessage, ContentBlock, LogEntry, RECAP_LABEL, TokenUsage, Tool, UserContent,
@@ -39,7 +39,7 @@ use serde_json::{Map, Value};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::ffi::OsStr;
 use std::fs::File;
-use std::io::{self, BufRead, BufReader, ErrorKind, Seek, SeekFrom};
+use std::io::{self, BufRead, BufReader, ErrorKind};
 use std::path::{Path, PathBuf};
 
 /// The transcript's file name in a session directory, and the locator's last
@@ -138,44 +138,7 @@ impl TranscriptReader for GrokUpdatesFormat {
         source: &Path,
         read: &TranscriptRead,
     ) -> Result<Resumption> {
-        permit.admit(source);
-        let (Some(stable_cursor), Ok(state)) = (
-            LineCursor::decode(&read.stable_cursor),
-            serde_json::from_slice::<StreamRead>(&read.parser_state),
-        ) else {
-            return Ok(Resumption::FullRead);
-        };
-        let mut reader = BufReader::new(File::open(source)?);
-        reader.seek(SeekFrom::Start(stable_cursor.offset))?;
-        let mut projector =
-            Projector::new(stable_cursor, state.at_stable, DroppedRecords::default());
-        let cursor = projector.read(&mut reader, stable_cursor, ParallelThreshold::DEFAULT)?;
-        if projector.changes_earlier_entry {
-            return Ok(Resumption::ChangesEarlierEntry);
-        }
-        let bytes_read = reader
-            .get_ref()
-            .metadata()?
-            .len()
-            .saturating_sub(stable_cursor.offset);
-        let next_read = projector
-            .end(cursor)
-            .transcript_read(read.identity.clone(), reader.get_mut())?;
-        let updates = projector.finish();
-        Ok(Resumption::Window(ResumedWindow {
-            start_line: stable_cursor.line,
-            entries: at_own_lines(updates.entries),
-            malformed_lines: updates
-                .malformed_lines
-                .into_iter()
-                .map(|line_number| MalformedLine {
-                    line_number,
-                    detail: None,
-                })
-                .collect(),
-            read: next_read,
-            bytes_read,
-        }))
+        lines::read_lines_from(self, permit, source, read)
     }
 
     fn read_whole(
@@ -205,6 +168,35 @@ impl TranscriptReader for GrokUpdatesFormat {
             .into_iter()
             .map(|entry| (RecordLine::from(0), entry))
             .collect())
+    }
+}
+
+impl ResumableLines for GrokUpdatesFormat {
+    type State = StreamRead;
+
+    fn read_on(
+        &self,
+        _source: &Path,
+        reader: &mut BufReader<File>,
+        from: LineCursor,
+        state: StreamRead,
+    ) -> Result<LinePass<StreamRead>> {
+        let mut projector = Projector::new(from, state.at_stable, DroppedRecords::default());
+        let cursor = projector.read(reader, from, ParallelThreshold::DEFAULT)?;
+        if projector.changes_earlier_entry {
+            return Ok(LinePass::ChangesEarlierEntry);
+        }
+        let end = projector.end(cursor);
+        let updates = projector.finish();
+        Ok(LinePass::Read {
+            entries: at_own_lines(updates.entries),
+            malformed_lines: updates
+                .malformed_lines
+                .into_iter()
+                .map(MalformedLine::without_detail)
+                .collect(),
+            end,
+        })
     }
 }
 
@@ -424,35 +416,12 @@ struct StreamState {
 /// The state a read of the update stream leaves for the next read, as its
 /// [`TranscriptRead::parser_state`].
 #[derive(Debug, Deserialize, Serialize)]
-struct StreamRead {
+pub(super) struct StreamRead {
     /// The state at the stable cursor.
     at_stable: StreamState,
     /// True when a completed turn named a model by the stream's end: the
     /// summary's model then doesn't add an entry.
     names_a_model: bool,
-}
-
-/// The end of a read of the update stream, and the state it leaves for the
-/// next read.
-struct StreamReadEnd {
-    cursor: LineCursor,
-    stable_cursor: LineCursor,
-    read: StreamRead,
-}
-
-impl StreamReadEnd {
-    /// The [`TranscriptRead`] the next read resumes from, for the transcript
-    /// with the identity `identity` that `file` holds.
-    fn transcript_read(&self, identity: Vec<u8>, file: &mut File) -> Result<TranscriptRead> {
-        Ok(TranscriptRead {
-            cursor: self.cursor.encode(),
-            stable_cursor: self.stable_cursor.encode(),
-            identity,
-            rewrite_check: lines::rewrite_check(file, self.cursor)?,
-            parser_state: serde_json::to_vec(&self.read).expect("a stream read serializes"),
-            stable_line: Some(self.stable_cursor.line),
-        })
-    }
 }
 
 /// A record boundary a read can restart from: the state there, but for the
@@ -606,7 +575,7 @@ impl Projector {
     }
 
     /// The read's end, stopped at `cursor`.
-    fn end(&self, cursor: LineCursor) -> StreamReadEnd {
+    fn end(&self, cursor: LineCursor) -> LineReadEnd<StreamRead> {
         let mut at_stable = self.stable.state.clone();
         at_stable.earlier_calls = self
             .state
@@ -615,10 +584,10 @@ impl Projector {
             .chain(&self.opened[..self.stable.opened])
             .cloned()
             .collect();
-        StreamReadEnd {
+        LineReadEnd {
             cursor,
             stable_cursor: self.stable.cursor,
-            read: StreamRead {
+            stable_state: StreamRead {
                 at_stable,
                 names_a_model: self.state.named_a_model,
             },

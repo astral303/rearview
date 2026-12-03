@@ -13,7 +13,9 @@ pub(crate) mod subagent_report;
 mod system_text;
 
 use super::dropped::{DroppedRecords, SkippedKinds};
-use super::lines::{self, LineCursor, LineSpan, visit_line_spans_from};
+use super::lines::{
+    self, LineCursor, LinePass, LineReadEnd, LineSpan, ResumableLines, visit_line_spans_from,
+};
 use super::splice::{SubagentThread, splice_threads};
 use super::{EarlierTurns, RecordLine, SessionFormat, SessionHeader, SessionProjection};
 use crate::cli::DebugLevel;
@@ -29,8 +31,8 @@ use crate::history::parser::{
 #[cfg(test)]
 use crate::history::parser::{ParsedRow, SubagentMark};
 use crate::history::provider::{
-    LinkUpdate, LinkWindow, LinkedThread, ResumedWindow, Resumption, SessionStub, ThreadLinker,
-    TranscriptRead, TranscriptReader,
+    LinkUpdate, LinkWindow, LinkedThread, Resumption, SessionStub, ThreadLinker, TranscriptRead,
+    TranscriptReader,
 };
 use crate::history::skill_text::RepeatedSkillText;
 use crate::history::{
@@ -44,7 +46,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::fs::File;
-use std::io::{self, BufRead, BufReader, Seek, SeekFrom};
+use std::io::{self, BufRead, BufReader};
 use std::path::{Path, PathBuf};
 use subagent_launch::LaunchLedger;
 
@@ -175,47 +177,7 @@ impl TranscriptReader for ClaudeTranscript {
         source: &Path,
         read: &TranscriptRead,
     ) -> Result<Resumption> {
-        permit.admit(source);
-        let (Some(stable_cursor), Ok(state)) = (
-            LineCursor::decode(&read.stable_cursor),
-            serde_json::from_slice::<ReadState>(&read.parser_state),
-        ) else {
-            return Ok(Resumption::FullRead);
-        };
-        let mut reader = BufReader::new(File::open(source)?);
-        reader.seek(SeekFrom::Start(stable_cursor.offset))?;
-        let pass = read_pass(
-            &mut reader,
-            PassStart {
-                from: Some(stable_cursor),
-                state,
-                source: Some(source),
-            },
-            &SubagentSidecars::of_transcript(source),
-            ParallelThreshold::DEFAULT,
-            &mut DroppedRecords::default(),
-        )?;
-        if pass.changes_earlier_entry {
-            return Ok(Resumption::ChangesEarlierEntry);
-        }
-        let bytes_read = reader
-            .get_ref()
-            .metadata()?
-            .len()
-            .saturating_sub(stable_cursor.offset);
-        let transcript_read = pass.transcript_read(read.identity.clone(), reader.get_mut())?;
-        let entries = if is_subagent_transcript(source) {
-            subagent_window_entries(source, pass.entries)
-        } else {
-            pass.entries
-        };
-        Ok(Resumption::Window(ResumedWindow {
-            start_line: stable_cursor.line,
-            entries,
-            malformed_lines: pass.malformed_lines,
-            read: transcript_read,
-            bytes_read,
-        }))
+        lines::read_lines_from(self, permit, source, read)
     }
 
     fn read_whole(
@@ -233,6 +195,43 @@ impl TranscriptReader for ClaudeTranscript {
         _read: &TranscriptRead,
     ) -> Result<Vec<(RecordLine, LogEntry)>> {
         Ok(Vec::new())
+    }
+}
+
+impl ResumableLines for ClaudeTranscript {
+    type State = ReadState;
+
+    fn read_on(
+        &self,
+        source: &Path,
+        reader: &mut BufReader<File>,
+        from: LineCursor,
+        state: ReadState,
+    ) -> Result<LinePass<ReadState>> {
+        let pass = read_pass(
+            reader,
+            PassStart {
+                from: Some(from),
+                state,
+                source: Some(source),
+            },
+            &SubagentSidecars::of_transcript(source),
+            ParallelThreshold::DEFAULT,
+            &mut DroppedRecords::default(),
+        )?;
+        if pass.changes_earlier_entry {
+            return Ok(LinePass::ChangesEarlierEntry);
+        }
+        let entries = if is_subagent_transcript(source) {
+            subagent_window_entries(source, pass.entries)
+        } else {
+            pass.entries
+        };
+        Ok(LinePass::Read {
+            entries,
+            malformed_lines: pass.malformed_lines,
+            end: pass.end,
+        })
     }
 }
 
@@ -320,18 +319,11 @@ fn read_subagent(_admitted: Admitted, path: &Path) -> Result<Option<SubagentRead
         return Ok(None);
     }
     let sidecar = SubagentSidecar::read(path);
-    let entries = subagent_report::fold_delivered_handbacks(
-        subagent_report::without_handback_reminder(transcript.entries),
-    );
-    let started = entries
-        .iter()
-        .find_map(|(_, entry)| entry.timestamp())
-        .unwrap_or_default()
-        .to_owned();
+    let shaped = SubagentEntries::of(transcript.entries, &sidecar);
     let header = SessionHeader {
         version: 0,
         id: session_id_of(path).unwrap_or_default().to_owned(),
-        timestamp: started,
+        timestamp: shaped.started,
         cwd: PathBuf::new(),
         thread_label: Some(subagent_label(path, &sidecar)),
         subagent_identity: SubagentIdentity {
@@ -345,7 +337,7 @@ fn read_subagent(_admitted: Admitted, path: &Path) -> Result<Option<SubagentRead
             source: Source::Claude,
             header,
             title: None,
-            entries: subagent_launch::without_fork_copies(entries, &sidecar),
+            entries: shaped.entries,
             leaf_id: None,
             malformed_lines: transcript
                 .malformed_lines
@@ -361,16 +353,42 @@ fn read_subagent(_admitted: Admitted, path: &Path) -> Result<Option<SubagentRead
     }))
 }
 
+/// A sub-agent transcript's entries as its thread shows them, and the
+/// thread's start.
+struct SubagentEntries {
+    entries: Vec<(RecordLine, LogEntry)>,
+    /// The time of the first entry that has one, a fork's copy of its
+    /// launching call included.
+    started: String,
+}
+
+impl SubagentEntries {
+    /// `entries`, read from a sub-agent transcript whose sidecar is
+    /// `sidecar`, without the hand-back reminder, with each delivered
+    /// hand-back folded and without a fork's copies of its launching call.
+    fn of(entries: Vec<(RecordLine, LogEntry)>, sidecar: &SubagentSidecar) -> Self {
+        let entries = subagent_report::fold_delivered_handbacks(
+            subagent_report::without_handback_reminder(entries),
+        );
+        let started = entries
+            .iter()
+            .find_map(|(_, entry)| entry.timestamp())
+            .unwrap_or_default()
+            .to_owned();
+        Self {
+            entries: subagent_launch::without_fork_copies(entries, sidecar),
+            started,
+        }
+    }
+}
+
 /// `entries`, a window of the sub-agent transcript at `path`, as its thread
-/// shows them: as [`read_subagent`] shapes them.
+/// shows them.
 fn subagent_window_entries(
     path: &Path,
     entries: Vec<(RecordLine, LogEntry)>,
 ) -> Vec<(RecordLine, LogEntry)> {
-    let entries = subagent_report::fold_delivered_handbacks(
-        subagent_report::without_handback_reminder(entries),
-    );
-    subagent_launch::without_fork_copies(entries, &SubagentSidecar::read(path))
+    SubagentEntries::of(entries, &SubagentSidecar::read(path)).entries
 }
 
 /// True for a sub-agent's transcript: Claude keeps every one, nested ones
@@ -726,7 +744,7 @@ fn read_whole_transcript(
         .as_deref()
         .map(identity_of)
         .unwrap_or_default();
-    let read = pass.transcript_read(identity, reader.get_mut())?;
+    let read = pass.end.transcript_read(identity, reader.get_mut())?;
     Ok((
         TranscriptEntries {
             entries: pass.entries,
@@ -748,7 +766,7 @@ const CONTEXT_LINES: usize = 2;
 /// The state a read of a Claude transcript carries from its stable cursor to
 /// the next read.
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
-struct ReadState {
+pub(super) struct ReadState {
     /// Each thread's latest slash command, as [`RepeatedSkillText`] keeps it.
     skill_commands: Vec<(Option<String>, Option<String>)>,
     /// The last [`CONTEXT_LINES`] lines before the stable cursor holding more
@@ -773,13 +791,7 @@ struct PassStart<'a> {
 struct TranscriptPass {
     entries: Vec<(RecordLine, LogEntry)>,
     malformed_lines: Vec<MalformedLine>,
-    /// Past the last line with a line ending.
-    cursor: LineCursor,
-    /// The next read's start: past the last line that opens a turn, moved
-    /// back to the first hook or hand-back call without its result yet, and
-    /// to a malformed line short of its context after it.
-    stable_cursor: LineCursor,
-    stable_state: ReadState,
+    end: LineReadEnd<ReadState>,
     /// The first line holding more than whitespace, read from the start,
     /// when it has a line ending.
     first_line: Option<String>,
@@ -787,21 +799,6 @@ struct TranscriptPass {
     /// start: a hook attachment naming a call the pass does not hold, or a
     /// call or result an earlier hook attachment names.
     changes_earlier_entry: bool,
-}
-
-impl TranscriptPass {
-    /// The [`TranscriptRead`] the next read resumes from, for the transcript
-    /// with the identity `identity` that `file` holds.
-    fn transcript_read(&self, identity: Vec<u8>, file: &mut File) -> Result<TranscriptRead> {
-        Ok(TranscriptRead {
-            cursor: self.cursor.encode(),
-            stable_cursor: self.stable_cursor.encode(),
-            identity,
-            rewrite_check: lines::rewrite_check(file, self.cursor)?,
-            parser_state: serde_json::to_vec(&self.stable_state).expect("a read state serializes"),
-            stable_line: Some(self.stable_cursor.line),
-        })
-    }
 }
 
 /// The lines of a pass as they are visited, before their entries are
@@ -976,12 +973,14 @@ fn read_pass(
     Ok(TranscriptPass {
         entries,
         malformed_lines: visited.malformed_lines,
-        cursor: read.cursor,
-        stable_cursor,
-        stable_state: ReadState {
-            skill_commands: skill_text.commands(),
-            lines_before,
-            unplaced_hooks,
+        end: LineReadEnd {
+            cursor: read.cursor,
+            stable_cursor,
+            stable_state: ReadState {
+                skill_commands: skill_text.commands(),
+                lines_before,
+                unplaced_hooks,
+            },
         },
         first_line: visited.first_line.flatten(),
         changes_earlier_entry,
@@ -2586,6 +2585,29 @@ mod tests {
         assert!(
             fork_turn.contains("\"agentId\":\"a1111111111111111\""),
             "{fork_turn}"
+        );
+    }
+
+    /// A fork's thread starts at the time of its copy of the `Agent` call
+    /// that launched it, though the thread doesn't show that copy.
+    #[test]
+    fn forks_thread_starts_at_its_copy_of_its_agent_call() {
+        use subagent_launch::test_support::write_launch_session;
+        let project = tempfile::tempdir().unwrap();
+        let (_, subagents) = write_launch_session(project.path());
+        let fork = subagents
+            .iter()
+            .find(|path| agent_id_of(path) == Some("a1111111111111111"))
+            .unwrap();
+
+        let projection = CLAUDE_TRANSCRIPT
+            .read_whole(crate::history::FOR_FIXTURES, fork)
+            .unwrap()
+            .unwrap();
+
+        assert_eq!(
+            projection.header.timestamp, "2026-10-03T05:34:01.000Z",
+            "the fork starts at its copy of the call"
         );
     }
 

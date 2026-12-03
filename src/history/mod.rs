@@ -152,10 +152,7 @@ impl TranscriptEntries {
             malformed_lines: projection
                 .malformed_lines
                 .into_iter()
-                .map(|line_number| MalformedLine {
-                    line_number,
-                    detail: None,
-                })
+                .map(MalformedLine::without_detail)
                 .collect(),
         }
     }
@@ -167,6 +164,15 @@ pub(crate) struct MalformedLine {
     pub(crate) line_number: usize,
     /// `None` for a format that records only the line's number.
     pub(crate) detail: Option<MalformedLineDetail>,
+}
+
+impl MalformedLine {
+    pub(crate) fn without_detail(line_number: usize) -> Self {
+        Self {
+            line_number,
+            detail: None,
+        }
+    }
 }
 
 /// A malformed line as written, why it did not parse, and the lines around

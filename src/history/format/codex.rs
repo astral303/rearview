@@ -16,7 +16,9 @@ mod script_output;
 mod tools;
 
 use super::dropped::DroppedRecords;
-use super::lines::{self, LineCursor, visit_lines_from, visit_parsed_lines};
+use super::lines::{
+    self, LineCursor, LinePass, LineReadEnd, ResumableLines, visit_lines_from, visit_parsed_lines,
+};
 use super::splice::SubagentThread;
 use super::{
     EarlierTurns, RecordLine, SessionFormat, SessionHeader, SessionProjection, append_exit_code,
@@ -29,11 +31,11 @@ use crate::history::fingerprint::FileStamp;
 use crate::history::provider::subagents::SubagentForest;
 use crate::history::provider::walk::{DirectoryLister, SystemLister};
 use crate::history::provider::{
-    LinkUpdate, LinkWindow, LinkedThread, ReadError, ResumedWindow, Resumption, ThreadLinker,
-    TranscriptRead, TranscriptReader,
+    LinkUpdate, LinkWindow, LinkedThread, ReadError, Resumption, ThreadLinker, TranscriptRead,
+    TranscriptReader,
 };
 use crate::history::task_notification::ReportSender;
-use crate::history::{Admitted, ParsePermit, Source, TaskReport, TranscriptEntries};
+use crate::history::{Admitted, MalformedLine, ParsePermit, Source, TaskReport, TranscriptEntries};
 use crate::log_entry::{
     AssistantMessage, ContentBlock, DELIVERED_REPORT_KEY, LogEntry, NOTICE_LABEL, QuotedAnswer,
     SubagentIdentity, TokenUsage, Tool, UserContent, UserMessage, image_placeholder,
@@ -115,44 +117,7 @@ impl TranscriptReader for CodexRolloutFormat {
         source: &Path,
         read: &TranscriptRead,
     ) -> Result<Resumption> {
-        permit.admit(source);
-        let (Some(stable_cursor), Ok(state)) = (
-            LineCursor::decode(&read.stable_cursor),
-            serde_json::from_slice::<RecordState>(&read.parser_state),
-        ) else {
-            return Ok(Resumption::FullRead);
-        };
-        let mut reader = BufReader::new(File::open(source)?);
-        let Some(opening) = read_opening(&mut reader)?.filter(RolloutOpening::can_resume) else {
-            return Ok(Resumption::FullRead);
-        };
-        reader.seek(SeekFrom::Start(stable_cursor.offset))?;
-        let mut thread = ThreadProjection::with_state(state, DroppedRecords::default());
-        let newest = thread.read_newest(
-            &opening,
-            &mut reader,
-            stable_cursor,
-            ParallelThreshold::DEFAULT,
-        )?;
-        let bytes_read = reader
-            .get_ref()
-            .metadata()?
-            .len()
-            .saturating_sub(stable_cursor.offset);
-        Ok(Resumption::Window(ResumedWindow {
-            start_line: stable_cursor.line,
-            read: newest.transcript_read(&opening, reader.get_mut())?,
-            entries: thread.entries,
-            malformed_lines: thread
-                .malformed_lines
-                .into_iter()
-                .map(|line_number| crate::history::MalformedLine {
-                    line_number,
-                    detail: None,
-                })
-                .collect(),
-            bytes_read,
-        }))
+        lines::read_lines_from(self, permit, source, read)
     }
 
     fn read_whole(
@@ -179,6 +144,38 @@ impl TranscriptReader for CodexRolloutFormat {
             .map(|custom_title| (RecordLine::from(0), LogEntry::CustomTitle { custom_title }))
             .into_iter()
             .collect())
+    }
+}
+
+impl ResumableLines for CodexRolloutFormat {
+    type State = RecordState;
+
+    /// Rewinds to read the rollout's header, then seeks back to `from`. A
+    /// rollout that can't resume reads whole, and a sub-agent read before
+    /// its own records restarts past the header.
+    fn read_on(
+        &self,
+        _source: &Path,
+        reader: &mut BufReader<File>,
+        from: LineCursor,
+        state: RecordState,
+    ) -> Result<LinePass<RecordState>> {
+        reader.rewind()?;
+        let Some(opening) = read_opening(reader)?.filter(RolloutOpening::can_resume) else {
+            return Ok(LinePass::FullRead);
+        };
+        reader.seek(SeekFrom::Start(from.offset))?;
+        let mut thread = ThreadProjection::with_state(state, DroppedRecords::default());
+        let end = thread.read_newest(&opening, &mut *reader, from, ParallelThreshold::DEFAULT)?;
+        Ok(LinePass::Read {
+            entries: thread.entries,
+            malformed_lines: thread
+                .malformed_lines
+                .into_iter()
+                .map(MalformedLine::without_detail)
+                .collect(),
+            end,
+        })
     }
 }
 
@@ -937,7 +934,7 @@ fn parse_thread(
     thread.read_earlier_rollouts(admitted, earlier_rollouts(path, &opening.header), parallel);
     let newest = thread.read_newest(&opening, &mut reader, opening.records_start, parallel)?;
     let transcript_read = if opening.can_resume() {
-        newest.transcript_read(&opening, reader.get_mut())?
+        newest.transcript_read(opening.identity(), reader.get_mut())?
     } else {
         TranscriptRead::full_read()
     };
@@ -947,7 +944,7 @@ fn parse_thread(
 /// The state a read of a rollout's records carries from one record to the
 /// next.
 #[derive(Clone, Debug, Deserialize, Serialize)]
-struct RecordState {
+pub(super) struct RecordState {
     last_shown: LastShown,
     /// The ids of the question calls whose result is still to come.
     question_calls: BTreeSet<String>,
@@ -973,45 +970,26 @@ impl RecordState {
     }
 }
 
-/// The end of a read of a thread's newest rollout, and the cursor and state
-/// the next read restarts from.
-struct NewestRead {
+/// The end of a read of the thread's newest rollout, which `opening` opens,
+/// stopped at `cursor` with `state`. A sub-agent read before its own records
+/// start restarts at its first record, because its first own record clears
+/// the entries read before it.
+fn newest_read_end(
     cursor: LineCursor,
-    stable_cursor: LineCursor,
-    stable_state: RecordState,
-}
-
-impl NewestRead {
-    /// The read that stopped at `cursor` with `state`. A sub-agent read
-    /// before its own records start restarts at its first record, because
-    /// its first own record clears the entries read before it.
-    fn stopped_at(cursor: LineCursor, state: RecordState, opening: &RolloutOpening) -> Self {
-        match state.own_history {
-            OwnHistory::Pending { .. } => Self {
-                cursor,
-                stable_cursor: opening.records_start,
-                stable_state: RecordState::at_start(&opening.header),
-            },
-            OwnHistory::Started => Self {
-                cursor,
-                stable_cursor: cursor,
-                stable_state: state,
-            },
-        }
-    }
-
-    /// The [`TranscriptRead`] the next read resumes from, with `file`
-    /// holding the rollout `opening` opens.
-    fn transcript_read(&self, opening: &RolloutOpening, file: &mut File) -> Result<TranscriptRead> {
-        Ok(TranscriptRead {
-            cursor: self.cursor.encode(),
-            stable_cursor: self.stable_cursor.encode(),
-            identity: opening.identity(),
-            rewrite_check: lines::rewrite_check(file, self.cursor)?,
-            parser_state: serde_json::to_vec(&self.stable_state)
-                .expect("a record state serializes"),
-            stable_line: Some(self.stable_cursor.line),
-        })
+    state: RecordState,
+    opening: &RolloutOpening,
+) -> LineReadEnd<RecordState> {
+    match state.own_history {
+        OwnHistory::Pending { .. } => LineReadEnd {
+            cursor,
+            stable_cursor: opening.records_start,
+            stable_state: RecordState::at_start(&opening.header),
+        },
+        OwnHistory::Started => LineReadEnd {
+            cursor,
+            stable_cursor: cursor,
+            stable_state: state,
+        },
     }
 }
 
@@ -1154,7 +1132,7 @@ impl ThreadProjection {
         reader: impl BufRead,
         from: LineCursor,
         parallel: ParallelThreshold,
-    ) -> Result<NewestRead> {
+    ) -> Result<LineReadEnd<RecordState>> {
         self.dropped
             .record_version(|| opening.header.cli_version.clone());
         let read = visit_lines_from(reader, from, parallel, parse_record, |line, _, parsed| {
@@ -1164,11 +1142,7 @@ impl ThreadProjection {
         if let Some((line, text)) = read.unterminated {
             self.add_record(&None, line, parse_record(&text));
         }
-        Ok(NewestRead::stopped_at(
-            read.cursor,
-            state_at_cursor,
-            opening,
-        ))
+        Ok(newest_read_end(read.cursor, state_at_cursor, opening))
     }
 
     /// Add the record at `line` of `transcript`, `None` for the newest
@@ -5556,6 +5530,7 @@ mod tests {
 
     mod resumed_reads {
         use super::*;
+        use crate::history::provider::ResumedWindow;
         use crate::history::provider::transcript_reads::resume;
         use crate::history::provider::transcript_reads::split_tests::{
             LineSplits, SplitOutcomes, WholeTranscript, assert_resumes_at_every_split,
@@ -5657,6 +5632,43 @@ mod tests {
 
             assert_ne!(reader().identity(&path).unwrap(), read.identity);
             assert!(matches!(resumed(&path, &read), Resumption::FullRead));
+        }
+
+        /// The header changes after `resume` compared identities, and the
+        /// window is read under the new header while the entries before it
+        /// were read under the old one. The next read reads the rollout
+        /// whole.
+        #[test]
+        fn window_of_rollout_whose_header_changed_keeps_stored_identity() {
+            const CWD_KEY: &[u8] = b"\"cwd\":\"";
+            let directory = tempfile::tempdir().unwrap();
+            let path = directory.path().join("rollout.jsonl");
+            let (read, _) = rollout_read(&path);
+            let mut after = rollout_bytes();
+            let cwd = after
+                .windows(CWD_KEY.len())
+                .position(|bytes| bytes == CWD_KEY)
+                .unwrap()
+                + CWD_KEY.len();
+            after[cwd] = if after[cwd] == b'a' { b'b' } else { b'a' };
+            after.extend_from_slice(turn("appended", "2026-08-01T11:00:00.000Z").as_bytes());
+            std::fs::write(&path, &after).unwrap();
+            assert_ne!(reader().identity(&path).unwrap(), read.identity);
+
+            let window = window(
+                reader()
+                    .read_from(crate::history::FOR_FIXTURES, &path, &read)
+                    .unwrap(),
+            );
+
+            assert_eq!(
+                window.read.identity, read.identity,
+                "the window keeps the identity of the read it resumed"
+            );
+            assert!(
+                matches!(resumed(&path, &window.read), Resumption::FullRead),
+                "the next read reads the rollout whole"
+            );
         }
 
         /// The read of the rollout fixture, written at `path`, and the

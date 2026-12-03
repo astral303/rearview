@@ -21,16 +21,16 @@ mod message_origin;
 
 use self::message_origin::{Appended, ShellCall, appended_message};
 use super::dropped::DroppedRecords;
-use super::lines::{self, LineCursor, visit_line_spans_from};
+use super::lines::{
+    self, LineCursor, LinePass, LineReadEnd, ResumableLines, visit_line_spans_from,
+};
 use super::{
     EarlierTurns, RecordLine, SessionFormat, SessionHeader, SessionProjection, at_own_lines,
     data_url_media_type, leading_media_type, non_empty_text_field, rename_key, rfc3339_from_millis,
 };
 use crate::agent::transcript::tool_result_text;
 use crate::error::Result;
-use crate::history::provider::{
-    ResumedWindow, Resumption, SessionTitle, TranscriptRead, TranscriptReader,
-};
+use crate::history::provider::{Resumption, SessionTitle, TranscriptRead, TranscriptReader};
 use crate::history::{MalformedLine, ParsePermit, Source};
 use crate::log_entry::{
     AssistantMessage, ContentBlock, LogEntry, TokenUsage, Tool, UserContent, UserMessage,
@@ -42,7 +42,7 @@ use serde_json::{Map, Value, json};
 use std::collections::HashMap;
 use std::ffi::OsStr;
 use std::fs::File;
-use std::io::{self, BufRead, BufReader, Seek, SeekFrom};
+use std::io::{self, BufRead, BufReader};
 use std::path::{Path, PathBuf};
 
 pub struct KimiWireFormat;
@@ -145,37 +145,7 @@ impl TranscriptReader for KimiWireFormat {
         source: &Path,
         read: &TranscriptRead,
     ) -> Result<Resumption> {
-        permit.admit(source);
-        let (Some(stable_cursor), Ok(state)) = (
-            LineCursor::decode(&read.stable_cursor),
-            serde_json::from_slice::<WireState>(&read.parser_state),
-        ) else {
-            return Ok(Resumption::FullRead);
-        };
-        let mut reader = BufReader::new(File::open(source)?);
-        reader.seek(SeekFrom::Start(stable_cursor.offset))?;
-        let mut projector = WireProjector::new(stable_cursor, state, DroppedRecords::default());
-        let cursor = projector.read(&mut reader, stable_cursor, ParallelThreshold::DEFAULT)?;
-        let bytes_read = reader
-            .get_ref()
-            .metadata()?
-            .len()
-            .saturating_sub(stable_cursor.offset);
-        let end = projector.end(cursor);
-        Ok(Resumption::Window(ResumedWindow {
-            start_line: stable_cursor.line,
-            read: end.transcript_read(read.identity.clone(), reader.get_mut())?,
-            entries: at_own_lines(projector.entries),
-            malformed_lines: projector
-                .malformed_lines
-                .into_iter()
-                .map(|line_number| MalformedLine {
-                    line_number,
-                    detail: None,
-                })
-                .collect(),
-            bytes_read,
-        }))
+        lines::read_lines_from(self, permit, source, read)
     }
 
     fn read_whole(
@@ -199,6 +169,31 @@ impl TranscriptReader for KimiWireFormat {
             .map(|(entry, _)| (RecordLine::from(0), entry))
             .into_iter()
             .collect())
+    }
+}
+
+impl ResumableLines for KimiWireFormat {
+    type State = WireState;
+
+    fn read_on(
+        &self,
+        _source: &Path,
+        reader: &mut BufReader<File>,
+        from: LineCursor,
+        state: WireState,
+    ) -> Result<LinePass<WireState>> {
+        let mut projector = WireProjector::new(from, state, DroppedRecords::default());
+        let cursor = projector.read(reader, from, ParallelThreshold::DEFAULT)?;
+        let end = projector.end(cursor);
+        Ok(LinePass::Read {
+            entries: at_own_lines(projector.entries),
+            malformed_lines: projector
+                .malformed_lines
+                .into_iter()
+                .map(MalformedLine::without_detail)
+                .collect(),
+            end,
+        })
     }
 }
 
@@ -377,7 +372,7 @@ struct ParsedWire {
     dropped: DroppedRecords,
     /// The read's end and the next read's start; `None` while the metadata
     /// line doesn't have a line ending.
-    end: Option<WireReadEnd>,
+    end: Option<LineReadEnd<WireState>>,
 }
 
 /// The metadata record a wire opens with, which decides whether the file is
@@ -459,32 +454,9 @@ fn parse_reader(
 /// The state a read of a wire carries from one record to the next, kept at
 /// each boundary where a `!` command isn't waiting for its output.
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
-struct WireState {
+pub(super) struct WireState {
     /// The model the last turn-scoped usage record named.
     last_model: Option<String>,
-}
-
-/// The end of a read of a wire, and the cursor and state the next read
-/// restarts from.
-struct WireReadEnd {
-    cursor: LineCursor,
-    stable_cursor: LineCursor,
-    stable_state: WireState,
-}
-
-impl WireReadEnd {
-    /// The [`TranscriptRead`] the next read resumes from, for the wire with
-    /// the identity `identity` that `file` holds.
-    fn transcript_read(&self, identity: Vec<u8>, file: &mut File) -> Result<TranscriptRead> {
-        Ok(TranscriptRead {
-            cursor: self.cursor.encode(),
-            stable_cursor: self.stable_cursor.encode(),
-            identity,
-            rewrite_check: lines::rewrite_check(file, self.cursor)?,
-            parser_state: serde_json::to_vec(&self.stable_state).expect("a wire state serializes"),
-            stable_line: Some(self.stable_cursor.line),
-        })
-    }
 }
 
 /// A wire's records folded into entries, one record at a time.
@@ -537,8 +509,8 @@ impl WireProjector {
     }
 
     /// The read's end, stopped at `cursor`.
-    fn end(&self, cursor: LineCursor) -> WireReadEnd {
-        WireReadEnd {
+    fn end(&self, cursor: LineCursor) -> LineReadEnd<WireState> {
+        LineReadEnd {
             cursor,
             stable_cursor: self.stable.0,
             stable_state: self.stable.1.clone(),

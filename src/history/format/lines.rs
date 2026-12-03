@@ -3,13 +3,17 @@
 //! resumable reading every line-delimited format shares: a cursor after the
 //! last complete record, and a check that the bytes before it are unchanged.
 
+use super::RecordLine;
 use crate::error::Result;
-use crate::history::provider::TranscriptRead;
+use crate::history::provider::{ResumedWindow, Resumption, TranscriptRead};
+use crate::history::{MalformedLine, ParsePermit};
+use crate::log_entry::LogEntry;
 use crate::parallel::ParallelThreshold;
 use rayon::prelude::*;
+use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use std::fs::File;
-use std::io::{self, BufRead, Read, Seek, SeekFrom};
+use std::io::{self, BufRead, BufReader, Read, Seek, SeekFrom};
 use std::path::Path;
 
 /// Lines of text gathered before their parses run together. Bounds the text
@@ -45,6 +49,134 @@ impl LineCursor {
     pub(crate) fn decode(bytes: &[u8]) -> Option<Self> {
         serde_json::from_slice(bytes).ok()
     }
+}
+
+/// The end of a read of a JSONL transcript, and the next read's start with
+/// the reader's state there.
+pub(super) struct LineReadEnd<State> {
+    /// Past the last record read whole.
+    pub(super) cursor: LineCursor,
+    /// The next read's start; never after `cursor`.
+    pub(super) stable_cursor: LineCursor,
+    pub(super) stable_state: State,
+}
+
+impl<State: Serialize> LineReadEnd<State> {
+    /// The [`TranscriptRead`] the next read resumes from, for the transcript
+    /// with the identity `identity` that `file` contains.
+    pub(super) fn transcript_read(
+        &self,
+        identity: Vec<u8>,
+        file: &mut (impl Read + Seek),
+    ) -> io::Result<TranscriptRead> {
+        self.transcript_read_checked_after(identity, file, 0)
+    }
+
+    /// [`Self::transcript_read`] of a transcript whose bytes before
+    /// `rewrite_check_start` the agent rewrites in place: the rewrite check
+    /// leaves them out.
+    pub(super) fn transcript_read_checked_after(
+        &self,
+        identity: Vec<u8>,
+        file: &mut (impl Read + Seek),
+        rewrite_check_start: u64,
+    ) -> io::Result<TranscriptRead> {
+        Ok(TranscriptRead {
+            cursor: self.cursor.encode(),
+            stable_cursor: self.stable_cursor.encode(),
+            identity,
+            rewrite_check: rewrite_check_after(file, rewrite_check_start, self.cursor)?,
+            parser_state: serde_json::to_vec(&self.stable_state)
+                .expect("a reader's state serializes"),
+            stable_line: Some(self.stable_cursor.line),
+        })
+    }
+}
+
+/// A reader of a JSONL transcript that resumes from a stored stable cursor
+/// through [`read_lines_from`].
+pub(super) trait ResumableLines {
+    /// The reader's state at the stable cursor.
+    type State: Serialize + DeserializeOwned;
+
+    /// The read of `source` from `from`, where `reader` stands, to its end,
+    /// with `state` the reader's state at `from`.
+    fn read_on(
+        &self,
+        source: &Path,
+        reader: &mut BufReader<File>,
+        from: LineCursor,
+        state: Self::State,
+    ) -> Result<LinePass<Self::State>>;
+
+    /// The offset the next read's rewrite check starts at. Bytes before it
+    /// are left out because the agent rewrites them in place.
+    fn rewrite_check_start(&self, _state: &Self::State) -> u64 {
+        0
+    }
+}
+
+/// The outcome of [`ResumableLines::read_on`].
+pub(super) enum LinePass<State> {
+    Read {
+        entries: Vec<(RecordLine, LogEntry)>,
+        malformed_lines: Vec<MalformedLine>,
+        end: LineReadEnd<State>,
+    },
+    /// See [`Resumption::FullRead`].
+    FullRead,
+    /// See [`Resumption::ChangesEarlierEntry`].
+    ChangesEarlierEntry,
+}
+
+/// The [`TranscriptReader::read_from`] of a JSONL reader: `source` from
+/// `read`'s stable cursor to its end. A stable cursor or a state that
+/// doesn't decode reads the transcript whole. The next read keeps `read`'s
+/// identity.
+///
+/// [`TranscriptReader::read_from`]: crate::history::provider::TranscriptReader::read_from
+pub(super) fn read_lines_from<Format: ResumableLines>(
+    format: &Format,
+    permit: ParsePermit<'_>,
+    source: &Path,
+    read: &TranscriptRead,
+) -> Result<Resumption> {
+    permit.admit(source);
+    let (Some(stable_cursor), Ok(state)) = (
+        LineCursor::decode(&read.stable_cursor),
+        serde_json::from_slice::<Format::State>(&read.parser_state),
+    ) else {
+        return Ok(Resumption::FullRead);
+    };
+    let mut reader = BufReader::new(File::open(source)?);
+    reader.seek(SeekFrom::Start(stable_cursor.offset))?;
+    let (entries, malformed_lines, end) =
+        match format.read_on(source, &mut reader, stable_cursor, state)? {
+            LinePass::Read {
+                entries,
+                malformed_lines,
+                end,
+            } => (entries, malformed_lines, end),
+            LinePass::FullRead => return Ok(Resumption::FullRead),
+            LinePass::ChangesEarlierEntry => return Ok(Resumption::ChangesEarlierEntry),
+        };
+    let bytes_read = reader
+        .get_ref()
+        .metadata()?
+        .len()
+        .saturating_sub(stable_cursor.offset);
+    let rewrite_check_start = format.rewrite_check_start(&end.stable_state);
+    Ok(Resumption::Window(ResumedWindow {
+        start_line: stable_cursor.line,
+        entries,
+        malformed_lines,
+        read: end.transcript_read_checked_after(
+            read.identity.clone(),
+            reader.get_mut(),
+            rewrite_check_start,
+        )?,
+        bytes_read,
+    }))
 }
 
 /// The end of a read of lines.

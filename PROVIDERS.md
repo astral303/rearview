@@ -1117,7 +1117,9 @@ missing.
    `parse_transcript` recognizes the agent's transcripts and projects them;
    the default `parse_conversation` and `session_entries` build the row and
    the view from that projection. Override them only when the agent's records
-   need another reading, as Claude's do.
+   need another reading, as Claude's do. A JSONL format implements
+   `ResumableLines`, and its `TranscriptReader::read_from` returns
+   `lines::read_lines_from(self, permit, source, read)`.
 5. Set `tool` on every `ContentBlock::ToolUse` the format builds: map the
    agent's tool names onto `Tool` and reshape the input to the canonical keys
    (`command`, `file_path`, …). Summary mode buckets on `tool` and tool

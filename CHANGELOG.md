@@ -706,6 +706,10 @@
   doc-test run. Neither had tests.
 - Dependency resolution now ignores a crate version published less than 14
   days ago.
+- A JSONL provider now resumes a read by implementing
+  `ResumableLines::read_on`. `lines::read_lines_from` decodes the stored
+  read, seeks to its stable cursor, calls `read_on` and builds the window
+  and the next read.
 
 ## v0.6.1 (2026-10-26)
 
