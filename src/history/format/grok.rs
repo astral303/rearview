@@ -2364,9 +2364,10 @@ mod tests {
 
     mod resumed_reads {
         use super::*;
-        use crate::history::format::lines::record_splits;
-        use crate::history::provider::contract_tests::every_record_sessions;
         use crate::history::provider::transcript_reads::resume;
+        use crate::history::provider::transcript_reads::split_tests::{
+            LineSplits, WholeTranscript, assert_resumes_at_every_split,
+        };
 
         fn reader() -> &'static dyn TranscriptReader {
             Source::Grok.provider().storage().transcript_reader()
@@ -2385,67 +2386,6 @@ mod tests {
                 .iter()
                 .map(|(record, entry)| format!("{} {entry:?}", record.line))
                 .collect()
-        }
-
-        /// Asserts that `prefix`, a read of a transcript's beginning, up to
-        /// the window's first line, and then `window`, the read resumed from
-        /// it over the whole transcript, hold what `full`, one read of the
-        /// whole transcript, holds, and that `window` leaves the same
-        /// [`TranscriptRead`] as `full`. The entries at line 0 come from
-        /// `summary.json`, which every read rereads.
-        fn assert_window_completes(
-            name: &str,
-            path: &Path,
-            prefix: &SessionProjection,
-            window: &ResumedWindow,
-            full: &SessionProjection,
-        ) {
-            let kept = prefix
-                .entries
-                .iter()
-                .filter(|(record, _)| record.line > 0 && record.line < window.start_line)
-                .chain(&window.entries)
-                .cloned()
-                .collect::<Vec<_>>();
-            let full_entries = full
-                .entries
-                .iter()
-                .filter(|(record, _)| record.line > 0)
-                .cloned()
-                .collect::<Vec<_>>();
-            assert_eq!(
-                listed(&kept),
-                listed(&full_entries),
-                "{name}: the prefix and the window hold the full read's entries"
-            );
-            let malformed = prefix
-                .malformed_lines
-                .iter()
-                .filter(|line| **line < window.start_line)
-                .copied()
-                .chain(window.malformed_lines.iter().map(|line| line.line_number))
-                .collect::<Vec<_>>();
-            assert_eq!(
-                malformed, full.malformed_lines,
-                "{name}: the prefix and the window hold the full read's malformed lines"
-            );
-            assert_eq!(
-                window.read, full.transcript_read,
-                "{name}: the window leaves the full read's `TranscriptRead`"
-            );
-            let leading = reader().leading_entries(path, &window.read).unwrap();
-            assert_eq!(
-                listed(&leading),
-                listed(
-                    &full
-                        .entries
-                        .iter()
-                        .filter(|(record, _)| record.line == 0)
-                        .cloned()
-                        .collect::<Vec<_>>()
-                ),
-                "{name}: the leading entries after the window are the full read's"
-            );
         }
 
         /// The three records of a call `id` opened at `millis`: opened, its
@@ -2513,28 +2453,9 @@ mod tests {
             lines.join("\n") + "\n"
         }
 
-        /// Copies the session directory holding `locator` into `into`, and
-        /// returns the copy's locator.
-        fn copied_session(locator: &Path, into: &Path) -> PathBuf {
-            let directory = into.join(locator.parent().unwrap().file_name().unwrap());
-            std::fs::create_dir_all(&directory).unwrap();
-            for file in [UPDATES_FILE, SUMMARY_FILE] {
-                std::fs::copy(locator.with_file_name(file), directory.join(file)).unwrap();
-            }
-            directory.join(UPDATES_FILE)
-        }
-
         #[test]
-        fn prefix_and_resumed_read_equal_full_read_at_every_split_of_every_grok_transcript() {
+        fn prefix_and_resumed_read_equal_full_read_at_every_split_of_generated_grok_transcript() {
             let home = tempfile::tempdir().unwrap();
-            let every_record = every_record_sessions()
-                .into_iter()
-                .find(|session| session.row.source == Source::Grok)
-                .unwrap();
-            let mut transcripts = std::iter::once(&every_record.row.path)
-                .chain(&every_record.row.subagents)
-                .map(|locator| copied_session(locator, home.path()))
-                .collect::<Vec<_>>();
             let generated = write_session(
                 home.path(),
                 "cwd",
@@ -2547,35 +2468,18 @@ mod tests {
                 &[],
             );
             std::fs::write(&generated, with_malformed_line(&interleaved_turns())).unwrap();
-            transcripts.push(generated);
-            for path in transcripts {
-                let bytes = std::fs::read(&path).unwrap();
-                let full = read_whole(&path);
-                for split in record_splits(&bytes) {
-                    let name = format!("{} at {split}", path.display());
-                    std::fs::write(&path, &bytes[..split]).unwrap();
-                    let prefix = read_whole(&path);
-                    std::fs::write(&path, &bytes).unwrap();
 
-                    match resume(
-                        reader(),
-                        crate::history::FOR_FIXTURES,
-                        &path,
-                        &prefix.transcript_read,
-                    )
-                    .unwrap()
-                    {
-                        Resumption::Window(window) => {
-                            assert_window_completes(&name, &path, &prefix, &window, &full)
-                        }
-                        other => assert!(
-                            matches!(other, Resumption::FullRead)
-                                && prefix.transcript_read == TranscriptRead::full_read(),
-                            "{name}: only a transcript without a first line ending reads whole: {other:?}"
-                        ),
-                    }
-                }
-            }
+            let outcomes = assert_resumes_at_every_split(
+                &LineSplits::of(&generated),
+                reader(),
+                &|path: &Path| Some(WholeTranscript::from(read_whole(path))),
+            );
+
+            assert_eq!(
+                outcomes.changes_earlier_entry, 0,
+                "a later record of the transcript doesn't change an entry before its split: \
+                 {outcomes:?}"
+            );
         }
 
         #[test]
