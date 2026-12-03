@@ -245,13 +245,8 @@ fn hint_styles(app: &App, action: UserAction) -> (Style, Style) {
 }
 
 fn render_list_status_bar(frame: &mut Frame, app: &App, area: Rect) {
-    let is_loading = app.is_loading();
-
     let key_style = Style::default().fg(rgb(th().accent));
     let label_style = Style::default().fg(rgb(th().text_muted));
-    // Dimmed styles for unavailable shortcuts during loading
-    let dim_key_style = Style::default().fg(rgb(th().dim_key));
-    let dim_label_style = Style::default().fg(rgb(th().dim_label));
 
     match app.bar_status() {
         Some(BarStatus::Activity(status)) => {
@@ -266,16 +261,8 @@ fn render_list_status_bar(frame: &mut Frame, app: &App, area: Rect) {
     }
 
     let (open_key, open_label) = hint_styles(app, UserAction::Open);
-    let (action_key, action_label) = if is_loading {
-        (dim_key_style, dim_label_style)
-    } else {
-        (key_style, label_style)
-    };
-    let (refresh_key, refresh_label) = if is_loading || app.is_refreshing() {
-        (dim_key_style, dim_label_style)
-    } else {
-        (key_style, label_style)
-    };
+    let (action_key, action_label) = hint_styles(app, UserAction::ActionsMenu);
+    let (refresh_key, refresh_label) = hint_styles(app, UserAction::RefreshList);
 
     let mut spans = vec![
         Span::raw("  "),
@@ -1684,6 +1671,7 @@ fn render_actions_menu(frame: &mut Frame, app: &App, selected: Option<SessionAct
                 ActionAvailability::Waiting(wait) => wait.menu_reason(),
                 ActionAvailability::Available
                 | ActionAvailability::Unavailable
+                | ActionAvailability::Queued
                 | ActionAvailability::Loading => "",
             };
             actions_menu_line(
@@ -1732,7 +1720,8 @@ fn actions_menu_line(
         ActionAvailability::Loading => actions_menu::LOADING_LABEL,
         ActionAvailability::Available
         | ActionAvailability::Unavailable
-        | ActionAvailability::Waiting(_) => action.label(),
+        | ActionAvailability::Waiting(_)
+        | ActionAvailability::Queued => action.label(),
     }
     .chars()
     .collect();

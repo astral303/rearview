@@ -13,6 +13,10 @@ pub enum UserAction {
     Open,
     /// Select the selected session and exit.
     Select,
+    /// Open the `Ctrl+X` actions menu.
+    ActionsMenu,
+    /// Refresh the list (`Ctrl+R` in the list).
+    RefreshList,
     /// A session action, on the session the open menu acts on, or else the
     /// session the keys act on.
     OnSession(SessionAction),
@@ -27,6 +31,8 @@ pub enum ActionAvailability {
     /// Available once this rearview's work ends; the menu shows the reason
     /// beside the action.
     Waiting(Wait),
+    /// A press is accepted and runs once this rearview's work ends.
+    Queued,
     /// The provider's declaration is still being read; the menu shows
     /// [`LOADING_LABEL`](crate::tui::actions_menu::LOADING_LABEL).
     Loading,
@@ -61,7 +67,8 @@ impl App {
     /// its actions as it read them on opening.
     pub fn availability(&self, action: UserAction) -> ActionAvailability {
         match action {
-            UserAction::Open | UserAction::Select => self.list_wait(),
+            UserAction::Open | UserAction::Select | UserAction::ActionsMenu => self.list_wait(),
+            UserAction::RefreshList => self.list_refresh_availability(),
             UserAction::OnSession(action) => match &self.dialog_mode {
                 DialogMode::ActionsMenu { availability, .. } => availability.of(action),
                 _ => self.session_action_availability(self.session_to_act_on().as_deref(), action),
@@ -73,6 +80,16 @@ impl App {
     fn list_wait(&self) -> ActionAvailability {
         if self.is_loading() {
             ActionAvailability::Waiting(Wait::ListLoading)
+        } else {
+            ActionAvailability::Available
+        }
+    }
+
+    /// A list refresh runs at once unless the list loads or a refresh runs
+    /// or waits to be applied; a press then queues it.
+    fn list_refresh_availability(&self) -> ActionAvailability {
+        if self.is_loading() || self.is_refreshing() {
+            ActionAvailability::Queued
         } else {
             ActionAvailability::Available
         }
@@ -93,7 +110,9 @@ impl App {
                 self.report_wait(action, wait);
                 false
             }
-            ActionAvailability::Unavailable | ActionAvailability::Loading => false,
+            ActionAvailability::Unavailable
+            | ActionAvailability::Queued
+            | ActionAvailability::Loading => false,
         }
     }
 
