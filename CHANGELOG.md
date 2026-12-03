@@ -347,6 +347,10 @@
   session's best message.
   - Hybrid mode now fuses each session's place in the list's order, no
     longer its place by best message.
+- Fix a hybrid `agent search --flat` printing hits in prompts and replies
+  before the hits of a higher-ranked session in tool calls and thinking. It
+  now prints each session's hits together, in the order a search without
+  `--flat` lists the sessions.
 - Fix a message's number in `agent` commands changing when a sub-agent writes
   one more message. A sub-agent's messages are now numbered apart from the
   session's own: `s3:m5` is sub-agent s3's fifth message, `s3:m5.2` its

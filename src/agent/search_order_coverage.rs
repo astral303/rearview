@@ -9,12 +9,15 @@
 use crate::agent::refs::{AgentConversationKey, resolved_conversations_for_keys};
 use crate::agent::search::{
     AgentConversationInput, AgentSearchRequest, AgentSearchScope, SessionReader,
-    hybrid_lexical_request, run_global_hybrid_search, run_global_lexical_search_reporting,
+    format_agent_output, hybrid_lexical_request, retrieval_hits_per_session,
+    run_global_hybrid_search, run_global_lexical_search_reporting,
 };
-use crate::agent::service::{AgentService, ScopedSessions, lexically_rank_scoped};
+use crate::agent::service::{
+    AgentService, ScopedSessions, lexically_rank_scoped, read_hit_messages,
+};
 use crate::agent::test_support::{agent_command, atom};
-use crate::agent::transcript::AgentTranscript;
 use crate::clock::{Clock, TestClock};
+use crate::history::WaitStatus;
 use crate::history::path::CanonicalDirectories;
 use crate::search::mode::SearchMode;
 use crate::search::{SearchTextsInMemory, precompute_search_text, try_debug_search};
@@ -134,10 +137,11 @@ impl AuthorAndReaders {
         self.listed(query).into_iter().map(|(id, _)| id).collect()
     }
 
-    /// The session ID of each conversation a hybrid search for `query` fuses,
-    /// in order, without any semantic hit: its lexical half searches the
-    /// sessions as `agent search` does, reading each transcript whole.
-    fn hybrid_ids_without_semantic_hits(&self, query: &str) -> Vec<String> {
+    /// The output of a hybrid search for `query`, `flat` or grouped, without
+    /// any semantic hit: its lexical half searches the sessions as
+    /// `agent search` does, reading their hit messages and lines from the
+    /// session cache.
+    fn hybrid_output_without_semantic_hits(&self, query: &str, flat: bool) -> String {
         let rows = self.home.rows(&self.home.environment());
         let keys = rows
             .iter()
@@ -152,7 +156,7 @@ impl AuthorAndReaders {
             cli_mode: Some(SearchMode::Hybrid),
             config_mode: None,
             tui_semantic_search: None,
-            flat: false,
+            flat,
             hits_per_conversation: 2,
             retrieval_hits_per_conversation: None,
             all_hits: false,
@@ -173,14 +177,26 @@ impl AuthorAndReaders {
             &TestClock::default(),
         )
         .unwrap();
+        let lexical_request = hybrid_lexical_request(&request);
+        let clock = TestClock::default();
+        let wait = WaitStatus::default();
         let lexical = run_global_lexical_search_reporting(
-            &hybrid_lexical_request(&request),
+            &lexical_request,
             &rows,
             &keys,
             &ranking.ranked,
             SessionReader {
-                read: |_, key: &AgentConversationKey| {
-                    AgentTranscript::load(&key.path).map(|whole| Some(whole.into()))
+                read: |index, key: &AgentConversationKey| {
+                    let hits = ranking.hit_messages.of(index).expect("the scan counted it");
+                    Ok(read_hit_messages(
+                        &clock as &dyn Clock,
+                        &wait,
+                        &ranking,
+                        &rows[index],
+                        hits,
+                        retrieval_hits_per_session(&lexical_request),
+                        key,
+                    )?)
                 },
                 bytes: |_, key: &AgentConversationKey| key.transcript_bytes,
             },
@@ -201,7 +217,7 @@ impl AuthorAndReaders {
             conversations: Vec::new(),
             chunks: Vec::new(),
         };
-        let fused = run_global_hybrid_search(
+        format_agent_output(&run_global_hybrid_search(
             &request,
             lexical
                 .fusion_hits
@@ -211,12 +227,7 @@ impl AuthorAndReaders {
             &lexical.groups_without_hits,
             &without_semantic_hits,
             &inputs,
-        );
-        fused
-            .groups
-            .into_iter()
-            .map(|group| group.conversation_uuid)
-            .collect()
+        ))
     }
 }
 
@@ -232,6 +243,16 @@ fn conversation_records(output: &str) -> Vec<&str> {
 fn printed_ids(output: &str) -> Vec<String> {
     conversation_records(output)
         .into_iter()
+        .map(|record| atom(record, "uuid").unwrap().to_owned())
+        .collect()
+}
+
+/// The session ID of each `title` record of `output`, a flat output, in
+/// order.
+fn titled_ids(output: &str) -> Vec<String> {
+    output
+        .lines()
+        .filter(|line| line.starts_with("title "))
         .map(|record| atom(record, "uuid").unwrap().to_owned())
         .collect()
 }
@@ -281,14 +302,9 @@ fn flat_search_names_sessions_in_list_order_when_readers_hits_tie() {
 
     for query in QUERIES {
         let output = sessions.agent_search(&[query, "--flat"]);
-        let titled = output
-            .lines()
-            .filter(|line| line.starts_with("title "))
-            .map(|record| atom(record, "uuid").unwrap().to_owned())
-            .collect::<Vec<_>>();
 
         assert_eq!(
-            titled,
+            titled_ids(&output),
             [AUTHOR, REREADER, READER],
             "{query:?}: the readers' tied hits print in the list's order:\n{output}"
         );
@@ -323,9 +339,28 @@ fn hybrid_search_ranks_sessions_lexically_in_list_order() {
     let [words, _] = QUERIES;
 
     assert_eq!(
-        sessions.hybrid_ids_without_semantic_hits(words),
+        printed_ids(&sessions.hybrid_output_without_semantic_hits(words, false)),
         sessions.listed_ids(words),
         "without semantic hits, the fusion keeps the list's order"
+    );
+}
+
+#[test]
+fn flat_hybrid_search_of_session_cache_names_sessions_in_grouped_order() {
+    let sessions = AuthorAndReaders::new();
+    let [words, _] = QUERIES;
+
+    let flat = sessions.hybrid_output_without_semantic_hits(words, true);
+    let grouped = sessions.hybrid_output_without_semantic_hits(words, false);
+
+    assert!(
+        flat.contains(" origin=wrote ") && flat.contains(" origin=read "),
+        "the hits show the lines of the edit and of the reads: {flat}"
+    );
+    assert_eq!(
+        titled_ids(&flat),
+        printed_ids(&grouped),
+        "flat output names the sessions in grouped order:\n{flat}\n{grouped}"
     );
 }
 
