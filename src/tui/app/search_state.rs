@@ -319,8 +319,7 @@ impl App {
             None => {
                 self.reset_semantic_worker();
                 let Some(versions) = self.send_semantic_state() else {
-                    self.semantic_search.error = Some("semantic worker unavailable".to_string());
-                    self.semantic_search.pending_status = Some(SemanticProgress::Failed);
+                    self.fail_semantic_search();
                     return;
                 };
                 versions
@@ -343,8 +342,7 @@ impl App {
         }) {
             self.reset_semantic_worker();
             let Some((corpus_version, scope_version)) = self.send_semantic_state() else {
-                self.semantic_search.error = Some("semantic worker unavailable".to_string());
-                self.semantic_search.pending_status = Some(SemanticProgress::Failed);
+                self.fail_semantic_search();
                 return;
             };
             if !self.send_semantic_command(SemanticWorkerCommand::Search {
@@ -355,8 +353,7 @@ impl App {
                 prewarm,
                 window: self.list_window,
             }) {
-                self.semantic_search.error = Some("semantic worker unavailable".to_string());
-                self.semantic_search.pending_status = Some(SemanticProgress::Failed);
+                self.fail_semantic_search();
             }
         }
     }
@@ -423,7 +420,12 @@ impl App {
             // Dispatched once `rx` is back: a dispatch while it is taken
             // would start another worker.
             let mut search_after_prewarm = None;
-            while let Ok(message) = rx.try_recv() {
+            let is_worker_gone = loop {
+                let message = match rx.try_recv() {
+                    Ok(message) => message,
+                    Err(mpsc::TryRecvError::Empty) => break false,
+                    Err(mpsc::TryRecvError::Disconnected) => break true,
+                };
                 match message {
                     SemanticSearchMessage::Progress {
                         generation,
@@ -477,13 +479,53 @@ impl App {
                         }
                     }
                 }
+            };
+            if is_worker_gone {
+                applied |= self.drop_ended_semantic_worker();
+            } else {
+                self.semantic_search.worker_rx = Some(rx);
             }
-            self.semantic_search.worker_rx = Some(rx);
             if let Some(query) = search_after_prewarm {
                 self.dispatch_semantic_search(query, false);
             }
         }
         applied
+    }
+
+    /// Drops the semantic worker whose thread has ended while the app held
+    /// its commands, and fails the search or prewarm it was running. Returns
+    /// true when it was running one. A quoted-only query in flight stays:
+    /// the search worker answers it.
+    fn drop_ended_semantic_worker(&mut self) -> bool {
+        let search = &mut self.semantic_search;
+        search.worker_tx = None;
+        search.worker_rx = None;
+        search.cancellation = None;
+        let is_quoted_only_query = self
+            .dispatched_query
+            .as_deref()
+            .is_some_and(|query| ParsedQuery::parse(query).is_quoted_only());
+        let was_running = self.semantic_search.prewarm_generation.is_some()
+            || (self.semantic_search.pending_generation.is_some() && !is_quoted_only_query);
+        if was_running {
+            self.fail_semantic_search();
+        }
+        was_running
+    }
+
+    /// Ends the semantic search and prewarm in flight as failed, as the
+    /// worker's failed response does: `sem failed` in the status bar, and
+    /// nothing in flight.
+    fn fail_semantic_search(&mut self) {
+        self.search_generation.stop_awaiting();
+        self.search_started_at = None;
+        let search = &mut self.semantic_search;
+        search.pending_generation = None;
+        search.pending_status = None;
+        search.prewarm_generation = None;
+        search.prewarm_status = None;
+        search.last_status = SemanticProgress::Failed;
+        search.error = Some("semantic worker unavailable".to_string());
     }
 
     fn next_search_response(&mut self) -> Option<SearchResponse> {

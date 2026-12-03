@@ -628,6 +628,91 @@ fn query_typed_during_prewarm_searches_on_the_worker_that_prewarmed() {
     );
 }
 
+/// The app's state once the semantic worker's thread ended, a spinner's
+/// delay later: whether the receive changed what shows, the semantic status,
+/// the search's status and whether search work is in flight.
+fn state_after_semantic_worker_ended(
+    app: &mut App,
+    worker: (
+        mpsc::Receiver<SemanticWorkerCommand>,
+        mpsc::Sender<crate::tui::semantic_worker::SemanticSearchMessage>,
+    ),
+) -> (bool, Option<String>, Option<String>, bool) {
+    drop(worker);
+    let applied = app.receive_search_results();
+    app.clock().sleep(SPINNER_DELAY);
+    (
+        applied,
+        app.semantic_status_text(),
+        app.search_status_text(),
+        app.has_search_work_in_flight(),
+    )
+}
+
+#[test]
+fn semantic_worker_ended_during_search_shows_sem_failed_with_nothing_in_flight() {
+    let (mut app, request_rx, response_tx) =
+        app_with_single_visible_conversation_and_semantic_worker();
+    app.query = "needle".to_string();
+    app.dispatch_search();
+    assert_eq!(app.semantic_status_text(), None, "the search runs");
+
+    let state = state_after_semantic_worker_ended(&mut app, (request_rx, response_tx));
+
+    assert_eq!(
+        state,
+        (true, Some("sem failed".to_string()), None, false),
+        "the search in flight ends as failed, without a spinner"
+    );
+}
+
+#[test]
+fn semantic_worker_ended_during_prewarm_shows_sem_failed_with_nothing_in_flight() {
+    let (mut app, request_rx, response_tx) =
+        app_with_single_visible_conversation_and_semantic_worker();
+    app.invalidate_search_generation();
+    app.prewarm_semantic_cache();
+    assert!(
+        app.semantic_search.prewarm_generation.is_some(),
+        "the prewarm runs"
+    );
+
+    let state = state_after_semantic_worker_ended(&mut app, (request_rx, response_tx));
+
+    assert_eq!(
+        state,
+        (true, Some("sem failed".to_string()), None, false),
+        "the prewarm in flight ends as failed, without a spinner"
+    );
+}
+
+#[test]
+fn query_after_semantic_worker_ended_searches_on_new_worker_and_isnt_failed() {
+    let (mut app, request_rx, response_tx) =
+        app_with_single_visible_conversation_and_semantic_worker();
+    app.query = "needle".to_string();
+    app.dispatch_search();
+    state_after_semantic_worker_ended(&mut app, (request_rx, response_tx));
+    assert!(
+        app.semantic_search.worker_tx.is_none() && app.semantic_search.worker_rx.is_none(),
+        "the ended worker is dropped, so the next query starts a new one"
+    );
+    // The new worker, in place of a thread that would load the model.
+    let (_request_tx, request_rx, _response_tx) = connect_semantic_search_channels(&mut app);
+
+    app.query = "needles".to_string();
+    app.dispatch_search();
+
+    assert_eq!(
+        (
+            last_semantic_search(&drain_semantic_commands(&request_rx)).map(|search| search.1),
+            app.semantic_status_text(),
+        ),
+        (Some("needles"), None),
+        "the query searches on the new worker and isn't shown as failed"
+    );
+}
+
 #[test]
 fn semantic_nonempty_query_dispatches_worker_request() {
     let (mut app, request_rx, _response_tx) =
