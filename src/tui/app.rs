@@ -1096,18 +1096,33 @@ impl App {
 
     /// The query an open of the row at `index` carries into the viewer: the
     /// query the results on screen answer, with the passage of the row's
-    /// semantic result. A session-ID lookup or an empty query carries none.
+    /// semantic result, else its runs of messages inside the list's window.
+    /// A session-ID lookup or an empty query carries none.
     fn carried_query(&self, index: usize) -> Option<view_state::CarriedQuery> {
         let query = self.shown_results_query().trim();
         (self.session_id_query.is_none() && !query.is_empty()).then(|| view_state::CarriedQuery {
             query: query.to_owned(),
-            passage: self.semantic_passage(index),
+            passage: self
+                .semantic_passage(index)
+                .map(|passage| Arc::from([passage]))
+                .or_else(|| self.window_passage(index)),
         })
+    }
+
+    /// The runs of the row at `index`'s messages inside the list's window,
+    /// which its search searched; `None` without a window or without a
+    /// message inside it.
+    fn window_passage(&self, index: usize) -> Option<Arc<[crate::agent::refs::MessageRange]>> {
+        self.searchable[index]
+            .messages_inside_window()
+            .filter(|runs| !runs.is_empty())
+            .cloned()
     }
 
     /// The passage of the semantic result of the row at `index`, from its
     /// first to its last message inside the list's window, as `agent search`
-    /// narrows a semantic hit; `None` for any other row.
+    /// narrows a semantic hit; `None` for a row without a semantic result,
+    /// or in lexical mode.
     fn semantic_passage(&self, index: usize) -> Option<crate::agent::refs::MessageRange> {
         if self.list_search_mode != ListSearchMode::Semantic {
             return None;

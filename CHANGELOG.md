@@ -20,6 +20,9 @@
   - A semantic result opens at the first match in the passage it was ranked
     for. Without one it opens at the passage's first message, and the status
     bar shows `0/N`.
+  - Under a time window, open (`Enter`) on a lexical result, or on a
+    semantic one without a passage, opens it at its first match inside the
+    window, or at the window's first message without one.
   - Opening a session from a result takes about 1.8x as long (on one
     example session).
 - Show under each result of the list's search the line the viewer opens it
@@ -33,6 +36,7 @@
     selected result's counts go until they are counted.
   - A result found by its title, summary or project alone shows its first
     prompt without a label.
+  - Under a time window, the line is a line of a message inside the window.
 - Show in each lexical or exact `agent search` and `agent within` hit its
   matching line, the line the viewer's next match (`n`) stops on, with
   `origin=`. A session's first hit is the line the session list shows, then

@@ -370,7 +370,8 @@ fn queries_over(texts: &super::viewer::StopTexts) -> Vec<String> {
 #[test]
 fn each_agents_list_line_is_viewers_first_stop_and_counts_sum_to_its_stops() {
     use crate::search::lexical::stops::StopQuery;
-    use crate::search::list_line::{every_term_lines, most_terms_line, stop_counts};
+    use crate::search::list_line::{LineTexts, every_term_lines, most_terms_line, stop_counts};
+    use std::sync::Arc;
     let now = TestClock::default().wall().with_timezone(&chrono::Local);
     let mut gaps = Vec::new();
     let mut compared = 0;
@@ -390,16 +391,20 @@ fn each_agents_list_line_is_viewers_first_stop_and_counts_sum_to_its_stops() {
         let held = in_memory
             .shared(&rows[0])
             .expect("the cache holds the session");
+        let line_texts = LineTexts {
+            texts: Arc::clone(held),
+            messages_inside_window: None,
+        };
         for query in queries_over(&viewer) {
             let stop_query = StopQuery::parse(&query);
             let results = crate::search::search_list(&rows, &searchable, &in_memory, &query, now);
             if results.is_empty() {
                 continue;
             }
-            let line = every_term_lines(&rows, &in_memory, &results, &stop_query)
+            let line = every_term_lines(&rows, &searchable, &in_memory, &results, &stop_query)
                 .remove(&0)
                 .or_else(|| {
-                    most_terms_line(held, &stop_query, &|| true)
+                    most_terms_line(&line_texts, &stop_query, &|| true)
                         .expect("a search that keeps going ends")
                 });
             let stops = stop_query

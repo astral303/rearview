@@ -353,15 +353,26 @@ impl SessionSearchTexts {
     }
 
     /// The texts of `origin` the viewer shows, in its order, each with its
-    /// index there.
-    pub(super) fn viewer_texts_of(
-        &self,
+    /// index there. When `messages` is given, only the texts of those
+    /// messages.
+    pub(super) fn viewer_texts_of<'t>(
+        &'t self,
         origin: SearchOrigin,
-    ) -> impl Iterator<Item = (usize, LinedText<'_>)> + '_ {
+        messages: Option<&'t [MessageRange]>,
+    ) -> impl Iterator<Item = (usize, LinedText<'t>)> + 't {
         self.viewer_order
             .iter()
             .enumerate()
             .filter(move |&(_, &position)| self.origins[position as usize] == origin)
+            .filter(move |&(index, _)| {
+                messages.is_none_or(|messages| {
+                    self.viewer_message(index).is_some_and(|ordinal| {
+                        messages
+                            .iter()
+                            .any(|range| range.contains(&MessageRange::single(ordinal)))
+                    })
+                })
+            })
             .map(|(index, _)| (index, self.lined_viewer_text(index)))
     }
 

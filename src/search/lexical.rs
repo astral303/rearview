@@ -65,6 +65,12 @@ impl SearchableConversation {
     pub fn body_lower(&self) -> &str {
         &self.text_lower[..self.body_len]
     }
+
+    /// The runs of the session's messages inside the window; `None` without
+    /// a window.
+    pub fn messages_inside_window(&self) -> Option<&Arc<[MessageRange]>> {
+        self.messages_inside_window.as_ref()
+    }
 }
 
 /// The runs of `conversation`'s messages inside `window`; `None` when

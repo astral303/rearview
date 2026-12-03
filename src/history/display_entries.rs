@@ -281,21 +281,21 @@ pub struct ViewedCopy {
 
 /// [`display_log_entries_interactively`] with the copy's entry hashes and
 /// catalogue row, as the viewer reads the session at `address`, and the
-/// entries of the messages in `passage`. Messages missing from the copy are
-/// left out.
+/// entries of the messages in the ranges of `passage`. Messages missing from
+/// the copy are left out.
 pub fn viewed_copy_interactively(
     cache: &InteractiveCache,
     address: &SessionAddress,
     publication: &Publication,
-    passage: Option<MessageRange>,
+    passage: Option<&[MessageRange]>,
 ) -> InteractiveRead<ViewedCopy> {
     cache.read(|reader| {
         let hashes_passage_and_row = |held: &HeldCopy<'_>| {
             let hashes = held.sequenced_entry_hashes()?;
-            let passage_entries = match passage {
-                Some(passage) => entries_of_passage(held, &hashes, passage)?,
-                None => Vec::new(),
-            };
+            let mut passage_entries = Vec::new();
+            for &range in passage.unwrap_or_default() {
+                passage_entries.extend(entries_of_passage(held, &hashes, range)?);
+            }
             Ok((hashes.hashes, passage_entries, viewed_row(reader, held)?))
         };
         let Some((entries, currency, (entry_hashes, passage_entries, row))) =
@@ -536,7 +536,7 @@ mod tests {
     /// [`whole_copy`], with the entries of `passage` resolved.
     fn copy_with_passage(
         row: &crate::history::Conversation,
-        passage: Option<MessageRange>,
+        passage: Option<&[MessageRange]>,
     ) -> ViewedCopy {
         crate::history::environment::test_support::current_copy(viewed_copy_interactively(
             &test_cache(),
@@ -688,7 +688,7 @@ mod tests {
         let row =
             crate::history::environment::test_support::cache_session(Source::Claude, &path, &[]);
 
-        let copy = copy_with_passage(&row, Some(MessageRange { start: 2, end: 3 }));
+        let copy = copy_with_passage(&row, Some(&[MessageRange { start: 2, end: 3 }]));
 
         assert_eq!(
             copy.passage_entries,

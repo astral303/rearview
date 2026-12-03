@@ -8,11 +8,11 @@ use super::request_generation::{AwaitedRequest, RequestGeneration};
 use crate::clock::Clock;
 use crate::history::Conversation;
 use crate::search::lexical::stops::{StopQuery, Stopped};
-use crate::search::list_line::{self, ListLine, ShownWithResults};
+use crate::search::list_line::{self, LineTexts, ListLine, ShownWithResults};
 use crate::search::query::ParsedQuery;
 use crate::search::{
     self, BatchReply, CopiesToRead, ReadFailure, SearchTextsInMemory, SearchableConversation,
-    SessionSearchTexts, SessionsWithoutTexts, TextsRead,
+    SessionsWithoutTexts, TextsRead,
 };
 use chrono::{DateTime, Local};
 use std::cell::RefCell;
@@ -302,9 +302,13 @@ impl SearchWorkerState {
             .collect::<Vec<_>>();
         let parsed = ParsedQuery::parse(&request.query);
         let shown = match request.mode {
-            ListSearchMode::Lexical => {
-                list_line::lines_and_evidence(conversations, &self.texts, &results, &request.query)
-            }
+            ListSearchMode::Lexical => list_line::lines_and_evidence(
+                conversations,
+                &self.searchable,
+                &self.texts,
+                &results,
+                &request.query,
+            ),
             ListSearchMode::Semantic => ShownWithResults {
                 evidence: list_line::evidence_without_lines(
                     conversations,
@@ -373,7 +377,7 @@ pub(super) struct LinesToFind {
     pass: SearchPass,
     query: StopQuery,
     /// Each result's conversation index and texts, in rank order.
-    rows: Vec<(usize, Arc<SessionSearchTexts>)>,
+    rows: Vec<(usize, LineTexts)>,
 }
 
 impl LinesToFind {

@@ -8,6 +8,7 @@
 use super::CountedTerms;
 use super::in_memory::SessionSearchTexts;
 use super::raw::{Counts, LineBreaks, RawMatcher, RawQuery, SearchedText};
+use crate::agent::refs::MessageRange;
 use crate::search::SearchOrigin;
 use crate::search::query::ParsedQuery;
 use crate::text_match::is_word_separator;
@@ -186,15 +187,17 @@ impl StopFinder<'_> {
     }
 
     /// [`Self::first_stop`] of the texts of `texts` the viewer shows: the
-    /// stop's text is its index in the viewer's order.
+    /// stop's text is its index in the viewer's order. When `messages` is
+    /// given, reads only the texts of those messages.
     pub(crate) fn first_stop_in(
         &self,
         texts: &SessionSearchTexts,
+        messages: Option<&[MessageRange]>,
         line_origin: Option<SearchOrigin>,
         keep_going: &dyn Fn() -> bool,
     ) -> Result<Option<FirstStop>, Stopped> {
         self.first_stop(
-            |origin| texts.viewer_texts_of(origin),
+            |origin| texts.viewer_texts_of(origin, messages),
             line_origin,
             keep_going,
         )
@@ -202,14 +205,19 @@ impl StopFinder<'_> {
 
     /// The first stop by precedence of the texts of `texts` the viewer
     /// shows, when a line contains every term: [`Self::first_stop_in`]
-    /// without reading for the lines containing the most terms. `None` when
-    /// no line contains every term.
+    /// without reading for the lines containing the most terms. When
+    /// `messages` is given, reads only the texts of those messages. `None`
+    /// when no line contains every term.
     pub(crate) fn every_term_stop_in(
         &self,
         texts: &SessionSearchTexts,
+        messages: Option<&[MessageRange]>,
         line_origin: SearchOrigin,
     ) -> Option<FirstStop> {
-        self.first_line_with_every_term(|origin| texts.viewer_texts_of(origin), line_origin)
+        self.first_line_with_every_term(
+            |origin| texts.viewer_texts_of(origin, messages),
+            line_origin,
+        )
     }
 
     /// The first line by precedence of the texts the viewer shows at

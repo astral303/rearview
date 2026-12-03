@@ -150,8 +150,8 @@ fn list_line(row: &Conversation, query: &str) -> Option<(SearchOrigin, String)> 
         query,
         crate::clock::TestClock::start_local(),
     );
-    let mut lines = every_term_lines(rows, &texts, &results, &stop_query);
-    for (result, held) in results_without_lines(rows, &texts, &results, &lines) {
+    let mut lines = every_term_lines(rows, &searchable, &texts, &results, &stop_query);
+    for (result, held) in results_without_lines(rows, &searchable, &texts, &results, &lines) {
         if let Some(line) =
             most_terms_line(&held, &stop_query, &|| true).expect("a search that keeps going ends")
         {

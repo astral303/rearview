@@ -508,7 +508,13 @@ fn run_with(
             .map(|(index, score)| search::ListResult::new(*index, score))
             .collect::<Vec<_>>();
         let shown = perf.time("evidence", || {
-            search::list_line::lines_and_evidence(&conversations, &texts, &list_results, query)
+            search::list_line::lines_and_evidence(
+                &conversations,
+                &searchable,
+                &texts,
+                &list_results,
+                query,
+            )
         });
         // The search worker finds these lines after the results show, and
         // the counts' thread counts the selected result's stops.

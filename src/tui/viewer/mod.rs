@@ -645,12 +645,13 @@ pub struct ViewedConversation {
 
 /// The conversation the cache keeps at `address`, its newest copy read
 /// through `cache`'s interactive read, for a row whose publication is
-/// `publication`, with the entries of the messages in `passage`.
+/// `publication`, with the entries of the messages in the ranges of
+/// `passage`.
 pub fn parse_conversation_file_interactively(
     cache: &crate::history::InteractiveCache,
     address: &crate::history::sqlite_cache::SessionAddress,
     publication: &crate::history::sqlite_cache::Publication,
-    passage: Option<crate::agent::refs::MessageRange>,
+    passage: Option<&[crate::agent::refs::MessageRange]>,
 ) -> crate::history::InteractiveRead<ViewedConversation> {
     crate::history::viewed_copy_interactively(cache, address, publication, passage)
         .map(ViewedConversation::from)

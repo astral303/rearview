@@ -2104,7 +2104,7 @@ fn viewer_passage_entries_match_numbered_read_for_every_message() {
                             .as_ref()
                             .expect("a listed row has its address"),
                         &row.publication,
-                        Some(crate::agent::refs::MessageRange::single(ordinal)),
+                        Some(&[crate::agent::refs::MessageRange::single(ordinal)]),
                     ),
                 );
                 assert_eq!(
