@@ -4832,6 +4832,290 @@ mod tests {
         );
     }
 
+    /// A status message the pair tests set.
+    const RENAMED: &str = "Session renamed";
+
+    /// The status message the rename key shows while a list refresh runs.
+    const LIST_MESSAGE: &str = "Rename is unavailable while the list refreshes";
+
+    /// Show [`LIST_MESSAGE`] on `app`'s list: press the rename key while a
+    /// list refresh runs.
+    fn show_list_message(app: &mut App) {
+        app.begin_refresh().unwrap();
+        app.handle_key(
+            crossterm::event::KeyCode::F(2),
+            crossterm::event::KeyModifiers::NONE,
+            10,
+        );
+    }
+
+    /// The end of the status message the path display (`p`) shows in the
+    /// viewer of [`viewer_app`]: the file's name.
+    const VIEWER_MESSAGE: &str = "session.jsonl";
+
+    /// Show [`VIEWER_MESSAGE`] on `app`'s viewer through the path display.
+    fn show_viewer_message(app: &mut App) {
+        app.handle_key(
+            crossterm::event::KeyCode::Char('p'),
+            crossterm::event::KeyModifiers::NONE,
+            10,
+        );
+    }
+
+    fn list_bottom_bar(app: &App) -> String {
+        row_text(&draw_list_mode(app), BOTTOM_BAR_ROW)
+    }
+
+    fn assert_bar_shows(bar: &str, winner: &str, loser: &str) {
+        assert!(
+            bar.contains(winner) && !bar.contains(loser),
+            "{winner:?} shows, not {loser:?}: {bar:?}"
+        );
+    }
+
+    #[test]
+    fn list_bar_shows_opening_over_status_message() {
+        let mut app = lexical_list_app();
+        show_list_message(&mut app);
+        assert!(app.request_open());
+
+        assert_bar_shows(&list_bottom_bar(&app), "Opening…", LIST_MESSAGE);
+    }
+
+    #[test]
+    fn list_bar_shows_held_exit_over_status_message() {
+        let mut app = lexical_list_app();
+        show_list_message(&mut app);
+        app.hold_exit();
+
+        assert_bar_shows(
+            &list_bottom_bar(&app),
+            "Renaming before leaving…",
+            LIST_MESSAGE,
+        );
+    }
+
+    #[test]
+    fn list_bar_shows_status_message_over_another_rearviews_refresh() {
+        let mut app = lexical_list_app();
+        show_list_message(&mut app);
+        app.set_cache_wait(Some(OtherRearview::Refreshing));
+
+        assert_bar_shows(&list_bottom_bar(&app), LIST_MESSAGE, ANOTHER_REFRESH_LABEL);
+    }
+
+    #[test]
+    fn list_bar_shows_delete_prompt_over_delete_progress() {
+        let mut app = lexical_app_on(
+            vec![test_conversation(), other_conversation()],
+            Arc::new(TestClock::default()),
+        );
+        app.request_delete(&other_conversation().path);
+        app.set_dialog_mode_for_test(DialogMode::ConfirmDelete {
+            session: test_conversation().path,
+        });
+
+        assert_bar_shows(&list_bottom_bar(&app), "Delete \"", "Deleting…");
+    }
+
+    /// A second session for [`test_conversation`]'s list, a year older.
+    fn other_conversation() -> Conversation {
+        Conversation {
+            session_id: "other".to_owned(),
+            path: PathBuf::from("/tmp/other.jsonl"),
+            timestamp: Local.with_ymd_and_hms(2023, 1, 1, 0, 0, 0).unwrap(),
+            ..test_conversation()
+        }
+    }
+
+    #[test]
+    fn list_bar_shows_another_rearviews_refresh_over_delete_progress() {
+        let mut app = lexical_list_app();
+        app.request_delete(&test_conversation().path);
+        app.set_cache_wait(Some(OtherRearview::Refreshing));
+
+        assert_bar_shows(&list_bottom_bar(&app), ANOTHER_REFRESH_LABEL, "Deleting…");
+    }
+
+    #[test]
+    fn list_bar_shows_delete_progress_over_semantic_embedding() {
+        let mut app = semantic_searching_app(
+            "sentinel",
+            SemanticProgress::Embedding {
+                completed: 21,
+                total: 42,
+            },
+        );
+        app.request_delete(&test_conversation().path);
+
+        assert_bar_shows(&list_bottom_bar(&app), "Deleting…", "sem embedding");
+    }
+
+    #[test]
+    fn viewer_bar_shows_held_exit_over_open_sessions_label() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = viewer_waiting_for_another_rearview(&dir);
+        app.hold_exit();
+
+        assert_bar_shows(
+            &viewer_status_bar(&app),
+            "Renaming before leaving…",
+            ANOTHER_REFRESH_LABEL,
+        );
+    }
+
+    #[test]
+    fn viewer_bar_shows_open_sessions_label_over_status_message() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = viewer_waiting_for_another_rearview(&dir);
+        app.set_status_for_test(RENAMED);
+
+        assert_bar_shows(&viewer_status_bar(&app), ANOTHER_REFRESH_LABEL, RENAMED);
+    }
+
+    #[test]
+    fn viewer_bar_shows_status_message_over_another_rearviews_refresh() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = viewer_app(&dir);
+        app.set_cache_wait(Some(OtherRearview::Refreshing));
+        show_viewer_message(&mut app);
+
+        assert_bar_shows(
+            &viewer_status_bar(&app),
+            VIEWER_MESSAGE,
+            ANOTHER_REFRESH_LABEL,
+        );
+    }
+
+    #[test]
+    fn viewer_bar_shows_its_keys_over_delete_progress_and_semantic_prewarm() {
+        let dir = tempfile::tempdir().unwrap();
+        let opened = Conversation {
+            path: dir.path().join("opened.jsonl"),
+            ..test_conversation()
+        };
+        std::fs::write(
+            &opened.path,
+            concat!(
+                r#"{"type":"user","timestamp":"2024-01-01T00:00:00Z","message":{"role":"user","content":"hello"}}"#,
+                "\n",
+            ),
+        )
+        .unwrap();
+        let mut app = App::new_with_options(
+            vec![opened.clone(), other_conversation()],
+            ToolDisplayMode::Truncated,
+            false,
+            KeyBindings::default(),
+            vec![],
+            TuiSearchOptions {
+                default_mode: ListSearchMode::Semantic,
+            },
+            environment_on(Arc::new(TestClock::default())),
+        );
+        let (progress, progress_receiver) = mpsc::channel();
+        app.set_semantic_receiver_for_test(7, progress_receiver);
+        app.set_semantic_prewarm_generation_for_test(7);
+        progress
+            .send(SemanticSearchMessage::Progress {
+                generation: 7,
+                progress: SemanticProgress::Embedding {
+                    completed: 21,
+                    total: 42,
+                },
+            })
+            .unwrap();
+        app.receive_search_results();
+        let list_with_prewarm = list_bottom_bar(&app);
+        app.request_delete(&other_conversation().path);
+        let list_with_delete = list_bottom_bar(&app);
+        assert!(app.request_open());
+        assert!(crate::tui::app::test_waits::finish_pending_open(
+            &mut app, 160
+        ));
+
+        assert!(
+            list_with_prewarm.contains("sem embedding") && list_with_delete.contains("Deleting…"),
+            "the prewarm and the delete run: {list_with_prewarm:?}, {list_with_delete:?}"
+        );
+        let AppMode::View(state) = app.app_mode() else {
+            panic!("the viewer opens");
+        };
+        assert_eq!(state.conversation_path, opened.path);
+        let bar = viewer_status_bar(&app);
+        assert!(
+            bar.contains("quit") && !bar.contains("Deleting…") && !bar.contains("sem embedding"),
+            "{bar:?}"
+        );
+    }
+
+    /// A viewer whose open session waits for another rearview's refresh.
+    fn viewer_waiting_for_another_rearview(dir: &tempfile::TempDir) -> App {
+        let mut app = viewer_app(dir);
+        let AppMode::View(state) = app.app_mode() else {
+            unreachable!()
+        };
+        let open_path = state.conversation_path.clone();
+        app.await_refresh_for_test(
+            [open_path],
+            AwaitedRefresh::AnotherRearview(OtherRearview::Refreshing),
+        );
+        assert_eq!(
+            app.open_session_status(),
+            Some(OpenSessionStatus::AnotherRearview(
+                OtherRearview::Refreshing
+            ))
+        );
+        app
+    }
+
+    /// The list's search bar for `app`, 80 columns wide.
+    fn list_search_bar(app: &App) -> String {
+        let mut terminal = Terminal::new(TestBackend::new(80, 2)).unwrap();
+        terminal
+            .draw(|frame| render_search_bar(frame, app, frame.area()))
+            .unwrap();
+        row_text(&terminal, 0)
+    }
+
+    /// Starts a search on `app` two seconds ago.
+    fn start_search_two_seconds_ago(app: &mut App) {
+        app.set_search_started_at_for_test(app.clock().now());
+        app.clock().sleep(std::time::Duration::from_secs(2));
+    }
+
+    #[test]
+    fn search_bar_shows_load_progress_over_search_spinner() {
+        let mut app = App::new_loading_with_options(
+            ToolDisplayMode::Truncated,
+            false,
+            KeyBindings::default(),
+            ListScope::default(),
+            TuiSearchOptions::default(),
+            test_environment(Vec::new(), None),
+        );
+        start_search_two_seconds_ago(&mut app);
+
+        assert_bar_shows(&list_search_bar(&app), "Loading", "searching");
+    }
+
+    #[test]
+    fn search_bar_shows_search_spinner_over_refreshing() {
+        let mut app = lexical_list_app();
+        app.begin_refresh().unwrap();
+        start_search_two_seconds_ago(&mut app);
+
+        assert_bar_shows(&list_search_bar(&app), "searching 2s", REFRESHING_LABEL);
+    }
+
+    #[test]
+    fn search_bar_shows_refreshing_over_result_count() {
+        let mut app = lexical_list_app();
+        app.begin_refresh().unwrap();
+
+        assert_bar_shows(&list_search_bar(&app), REFRESHING_LABEL, "1/1");
+    }
+
     fn lexical_list_app() -> App {
         lexical_app_on(vec![test_conversation()], Arc::new(TestClock::default()))
     }

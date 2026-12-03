@@ -1010,6 +1010,11 @@ impl App {
     }
 
     #[cfg(test)]
+    pub fn set_status_for_test(&mut self, message: &str) {
+        self.set_status(message.to_owned());
+    }
+
+    #[cfg(test)]
     pub fn set_search_started_at_for_test(&mut self, started_at: Moment) {
         self.search_started_at = Some(started_at);
     }
