@@ -2741,8 +2741,8 @@ mod tests {
     };
     use crate::tui::actions_menu::MenuAvailability;
     use crate::tui::app::{
-        ANOTHER_REBUILD_LABEL, ANOTHER_REFRESH_LABEL, CountHighlight, ListScope, SemanticProgress,
-        SemanticResultKind, SemanticResultMetadata, TuiSearchOptions,
+        ANOTHER_REBUILD_LABEL, ANOTHER_REFRESH_LABEL, CountHighlight, DirectFile, ListScope,
+        SemanticProgress, SemanticResultKind, SemanticResultMetadata, TuiSearchOptions,
     };
     use crate::tui::semantic_worker::{SemanticSearchMessage, SemanticSearchResponse};
     use crate::tui::viewer::ToolDisplayMode;
@@ -4709,9 +4709,6 @@ mod tests {
         );
     }
 
-    /// A status message the pair tests set.
-    const RENAMED: &str = "Session renamed";
-
     /// The status message the rename key shows while a list refresh runs.
     const LIST_MESSAGE: &str = "Rename is unavailable while the list refreshes";
 
@@ -4842,12 +4839,50 @@ mod tests {
     }
 
     #[test]
-    fn viewer_bar_shows_open_sessions_label_over_status_message() {
+    fn viewer_bar_shows_status_message_over_open_sessions_label_for_three_seconds() {
         let dir = tempfile::tempdir().unwrap();
         let mut app = viewer_waiting_for_another_rearview(&dir);
-        app.set_status_for_test(RENAMED);
+        show_viewer_message(&mut app);
+        let with_message = viewer_status_bar(&app);
+        app.clock()
+            .sleep(std::time::Duration::from_secs(3) - std::time::Duration::from_millis(1));
+        let at_its_last_millisecond = viewer_status_bar(&app);
+        app.clock().sleep(std::time::Duration::from_millis(1));
 
-        assert_bar_shows(&viewer_status_bar(&app), ANOTHER_REFRESH_LABEL, RENAMED);
+        assert_bar_shows(&with_message, VIEWER_MESSAGE, ANOTHER_REFRESH_LABEL);
+        assert_bar_shows(
+            &at_its_last_millisecond,
+            VIEWER_MESSAGE,
+            ANOTHER_REFRESH_LABEL,
+        );
+        assert_bar_shows(
+            &viewer_status_bar(&app),
+            ANOTHER_REFRESH_LABEL,
+            VIEWER_MESSAGE,
+        );
+    }
+
+    #[test]
+    fn viewer_bar_shows_loading_over_another_rearviews_refresh_of_other_sessions() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("session.jsonl");
+        let mut app = App::new_single_file(
+            DirectFile {
+                typed: path.clone(),
+                canonical: path,
+            },
+            ToolDisplayMode::Hidden,
+            false,
+            KeyBindings::default(),
+            test_environment(Vec::new(), None),
+        );
+        app.set_cache_wait(Some(OtherRearview::Refreshing));
+
+        assert_bar_shows(
+            &viewer_status_bar(&app),
+            LOADING_SESSION_LABEL,
+            ANOTHER_REFRESH_LABEL,
+        );
     }
 
     #[test]

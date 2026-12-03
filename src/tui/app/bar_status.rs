@@ -36,8 +36,8 @@ impl App {
             |text: Option<String>| text.filter(|_| matches!(self.app_mode, AppMode::List));
         activity(self.opening_status_text())
             .or_else(|| activity(self.held_exit_status_text()))
-            .or_else(|| activity(self.open_session_label()))
             .or_else(|| self.shown_status_message().map(BarStatus::Message))
+            .or_else(|| activity(self.open_session_label()))
             .or_else(|| {
                 let activity_label = self.another_rearview_activity().map(another_rearview_label);
                 activity(activity_label.map(str::to_owned))
