@@ -1,7 +1,7 @@
 //! OMP sessions, stored under `~/.omp/agent/sessions/`, beside which OMP
 //! writes each session's artifacts.
 
-use super::walk::{DirectoryLister, DiscoveryLister, FileRoot, SessionFiles, SystemLister};
+use super::walk::{DirectoryLister, DiscoveryLister, SessionFiles, SystemLister};
 use super::{
     Capability, Deleted, DiscoveredSessions, PathResumeLauncher, RefNamespaces, RenamedTitle,
     RootEnvironment, RootOrigin, SessionCache, SessionDeleter, SessionForker, SessionIdResolver,
@@ -14,7 +14,7 @@ use crate::debug;
 use crate::error::Result;
 use crate::history::format::{self, SessionFormat, SessionProjection, pi_log};
 use crate::history::omp_loader::UserDirectories;
-use crate::history::{ParsePermit, Source, omp_loader, parser};
+use crate::history::{ParsePermit, Source, omp_loader, parser, pi_loader};
 use chrono::{DateTime, Utc};
 use std::path::{Path, PathBuf};
 
@@ -148,13 +148,14 @@ fn sessions_dir_of(environment: &RootEnvironment, directory: &Path) -> Result<Pa
 /// Every log under `root` stating `session_id` that the list attributes to
 /// OMP, by its header alone, as [`attributed_projection`] reads it: every log
 /// under OMP's own tree, and a log with a title slot elsewhere.
-fn sessions_omp_owns_with_id(root: &FileRoot, session_id: &str) -> Result<Vec<PathBuf>> {
-    let untitled_log_source = match root.root.origin() {
+fn sessions_omp_owns_with_id(root: &SessionRoot, session_id: &str) -> Result<Vec<PathBuf>> {
+    let untitled_log_source = match root.origin() {
         RootOrigin::AgentTree => Source::Omp,
         RootOrigin::Redirected => Source::Pi,
     };
     let mut owned = Vec::new();
-    for path in pi_log::sessions_with_id(&root.root.path, root.depth, session_id)? {
+    let depth = pi_loader::walk_depth(root);
+    for path in pi_log::sessions_with_id(&root.path, depth, session_id)? {
         if pi_log::read_header(&path, untitled_log_source)?
             .is_some_and(|(_, source)| source == Source::Omp)
         {
@@ -242,15 +243,15 @@ fn subagent_transcripts_in(
     })
 }
 
-/// Every session `depth` levels under `root`, each with the sub-agent
-/// transcripts its artifacts directory holds, listed through `lister`.
+/// Every session under `root`, each with the sub-agent transcripts its
+/// artifacts directory holds, listed through `lister`.
 fn discover_sessions(
     lister: &dyn DirectoryLister,
     root: &SessionRoot,
-    depth: usize,
 ) -> Result<DiscoveredSessions> {
     let discovery = DiscoveryLister::beneath(lister, &root.path);
     let subagent_directories = discovery.of_subagent_directories();
+    let depth = pi_loader::walk_depth(root);
     let sessions = walk::jsonl_files_at_depth(&discovery, &root.path, depth)?
         .into_iter()
         .map(|transcript| SessionFiles {
@@ -280,17 +281,15 @@ impl SessionStorage for OmpStorage {
     }
 
     fn roots_in(&self, environment: &RootEnvironment) -> Result<Vec<SessionRoot>> {
-        Ok(vec![omp_loader::session_root_in(environment)?.root])
+        Ok(vec![omp_loader::session_root_in(environment)?])
     }
 
-    /// The walk depth belongs to the resolution that produced the root, so it
-    /// is re-resolved here rather than guessed from the path.
     fn discover(
         &self,
         root: &SessionRoot,
         lister: &dyn DirectoryLister,
     ) -> Result<DiscoveredSessions> {
-        discover_sessions(lister, root, omp_loader::session_root()?.depth)
+        discover_sessions(lister, root)
     }
 
     /// OMP sessions resolve by ID only once listed.
@@ -523,22 +522,8 @@ pub(super) mod tests {
             Some(artifacts_directory(locator))
         }
 
-        /// At the depth `write_session` writes: OMP's own discovery takes its
-        /// walk depth from the environment.
-        fn discover_listed_by(
-            &self,
-            home: &Path,
-            lister: &dyn DirectoryLister,
-        ) -> Result<DiscoveredSessions> {
-            discover_sessions(lister, &self.root_under(home), 1)
-        }
-
         fn find_under(&self, home: &Path, id: &str) -> Result<Vec<PathBuf>> {
-            let root = FileRoot {
-                root: self.root_under(home),
-                depth: 1,
-            };
-            sessions_omp_owns_with_id(&root, id)
+            sessions_omp_owns_with_id(&self.root_under(home), id)
         }
 
         fn roots_from(&self, override_dir: Option<&str>, home: &Path) -> Vec<PathBuf> {
@@ -551,7 +536,7 @@ pub(super) mod tests {
                 Some(home.to_path_buf()),
                 None,
             );
-            vec![root.unwrap().root.path]
+            vec![root.unwrap().path]
         }
 
         fn expected_fork(&self, locator: &Path) -> ExpectedCommand {
@@ -649,7 +634,7 @@ pub(super) mod tests {
         .unwrap();
         let root = SessionRoot::new(directory.path()).in_agent_tree();
 
-        let discovered = discover_sessions(&SystemLister, &root, 1).unwrap();
+        let discovered = discover_sessions(&SystemLister, &root).unwrap();
 
         assert_eq!(discovered.stubs[0].subagents, vec![worker, nested]);
     }
@@ -678,7 +663,7 @@ pub(super) mod tests {
             .unwrap()
             .unwrap()
             .row;
-        let stub = discover_sessions(&SystemLister, &root, 1)
+        let stub = discover_sessions(&SystemLister, &root)
             .unwrap()
             .stubs
             .remove(0);
@@ -731,8 +716,8 @@ pub(super) mod tests {
             ),
         )
         .unwrap();
-        let root = SessionRoot::new(directory.path());
-        let stub = discover_sessions(&SystemLister, &root, 0)
+        let root = SessionRoot::new(directory.path()).with_sessions_directly_inside();
+        let stub = discover_sessions(&SystemLister, &root)
             .unwrap()
             .stubs
             .remove(0);
@@ -769,9 +754,11 @@ pub(super) mod tests {
         let session = write_session(directory.path(), "session");
         let artifacts = artifacts_directory(&session);
         std::fs::write(&artifacts, "not a directory").unwrap();
-        let root = SessionRoot::new(directory.path()).in_agent_tree();
+        let root = SessionRoot::new(directory.path())
+            .in_agent_tree()
+            .with_sessions_directly_inside();
 
-        let discovered = discover_sessions(&SystemLister, &root, 0).unwrap();
+        let discovered = discover_sessions(&SystemLister, &root).unwrap();
         assert_eq!(discovered.stubs.len(), 1);
         assert!(discovered.stubs[0].subagents.is_empty());
         assert!(
@@ -879,10 +866,7 @@ pub(super) mod tests {
     fn find_by_id_leaves_untitled_log_in_shared_session_directory_to_pi() {
         let directory = tempfile::tempdir().unwrap();
         let (titled, _) = pi_log::test_support::write_titled_and_untitled(directory.path());
-        let root = FileRoot {
-            root: SessionRoot::new(directory.path()),
-            depth: 0,
-        };
+        let root = SessionRoot::new(directory.path()).with_sessions_directly_inside();
 
         let found = sessions_omp_owns_with_id(&root, "omp_session_custom_id").unwrap();
 
@@ -893,10 +877,9 @@ pub(super) mod tests {
     fn find_by_id_keeps_every_log_under_omps_own_tree() {
         let directory = tempfile::tempdir().unwrap();
         let (titled, untitled) = pi_log::test_support::write_titled_and_untitled(directory.path());
-        let root = FileRoot {
-            root: SessionRoot::new(directory.path()).in_agent_tree(),
-            depth: 0,
-        };
+        let root = SessionRoot::new(directory.path())
+            .in_agent_tree()
+            .with_sessions_directly_inside();
 
         let found = sessions_omp_owns_with_id(&root, "omp_session_custom_id").unwrap();
 

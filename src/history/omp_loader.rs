@@ -1,9 +1,8 @@
 use super::path::{CanonicalDirectories, without_verbatim_prefix};
 use super::pi_loader::{
-    AGENT_DIR_VARIABLE, SESSION_DIR_VARIABLE, is_session_directory_override, unset_if_empty,
-    whole_path_dir_name, with_separators_as_dashes,
+    AGENT_DIR_VARIABLE, SESSION_DIR_VARIABLE, unset_if_empty, whole_path_dir_name,
+    with_separators_as_dashes,
 };
-use super::provider::walk::FileRoot;
 use super::provider::{RootEnvironment, SessionRoot};
 use crate::error::{AppError, Result};
 use std::path::{Path, PathBuf};
@@ -26,17 +25,10 @@ pub const STORAGE_ENV_VARS: &[&str] = &[
     DATA_HOME_VARIABLE,
 ];
 
-/// Resolve OMP's session root together with its walk depth: a session
-/// directory override holds transcripts directly inside it, every other root
-/// holds them in a directory per working directory. Only this resolution
-/// knows which is which, so the pairing is returned rather than guessed from
-/// the path later.
-pub fn session_root() -> Result<FileRoot> {
-    session_root_in(&RootEnvironment::of_process())
-}
-
-/// [`session_root`] as resolved from `environment`.
-pub fn session_root_in(environment: &RootEnvironment) -> Result<FileRoot> {
+/// OMP's session root as resolved from `environment`. A session directory
+/// override contains its sessions directly; every other root contains them
+/// in a directory per working directory. The root records which.
+pub fn session_root_in(environment: &RootEnvironment) -> Result<SessionRoot> {
     session_root_from(
         environment.var_os(CONFIG_DIR_VARIABLE).map(PathBuf::from),
         environment.var_os(AGENT_DIR_VARIABLE).map(PathBuf::from),
@@ -65,17 +57,14 @@ pub(crate) fn session_root_from(
     xdg_data_home: Option<PathBuf>,
     home_dir: Option<PathBuf>,
     cwd: Option<PathBuf>,
-) -> Result<FileRoot> {
+) -> Result<SessionRoot> {
     let config_dir = unset_if_empty(config_dir);
     let agent_override = unset_if_empty(agent_override);
     let session_override = unset_if_empty(session_override);
     let home = home_dir.ok_or_else(AppError::home_not_found)?;
     let expand = |path| expand_path_with_home(path, &home, cwd.as_deref());
     if let Some(path) = session_override {
-        return Ok(FileRoot {
-            root: SessionRoot::new(expand(path)),
-            depth: 0,
-        });
+        return Ok(SessionRoot::new(expand(path)).with_sessions_directly_inside());
     }
 
     let profile = profile
@@ -96,10 +85,7 @@ pub(crate) fn session_root_from(
         default_agent.clone()
     };
     if agent_dir != default_agent {
-        return Ok(FileRoot {
-            root: SessionRoot::new(agent_dir.join("sessions")),
-            depth: 1,
-        });
+        return Ok(SessionRoot::new(agent_dir.join("sessions")));
     }
 
     let xdg_profile_root = xdg_data_home.map(|root| {
@@ -112,10 +98,7 @@ pub(crate) fn session_root_from(
         .filter(|root| root.exists())
         .unwrap_or(agent_dir)
         .join("sessions");
-    Ok(FileRoot {
-        root: SessionRoot::new(path).in_agent_tree(),
-        depth: 1,
-    })
+    Ok(SessionRoot::new(path).in_agent_tree())
 }
 
 /// The user's home and temporary directories. OMP names a working
@@ -153,12 +136,11 @@ impl UserDirectories {
     /// The directory under `root` OMP writes the sessions recorded in
     /// `directory` to: a session directory override itself, else the
     /// directory OMP names for where it runs when started in `directory`.
-    pub(crate) fn sessions_dir_under(&self, root: &FileRoot, directory: &Path) -> PathBuf {
-        if is_session_directory_override(root) {
-            return root.root.path.clone();
+    pub(crate) fn sessions_dir_under(&self, root: &SessionRoot, directory: &Path) -> PathBuf {
+        if root.has_sessions_directly_inside() {
+            return root.path.clone();
         }
-        root.root
-            .path
+        root.path
             .join(self.session_dir_name(&self.launch_dir(directory)))
     }
 
@@ -281,10 +263,7 @@ mod tests {
         .unwrap();
         assert_eq!(
             default,
-            FileRoot {
-                root: SessionRoot::new(home.path().join(".omp/agent/sessions")).in_agent_tree(),
-                depth: 1,
-            }
+            SessionRoot::new(home.path().join(".omp/agent/sessions")).in_agent_tree()
         );
 
         let profile = session_root_from(
@@ -298,7 +277,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(
-            profile.root.path,
+            profile.path,
             home.path().join(".omp/profiles/work/agent/sessions")
         );
 
@@ -314,8 +293,8 @@ mod tests {
             None,
         )
         .unwrap();
-        assert_eq!(xdg_root.root.path, xdg.join("sessions"));
-        assert_eq!(xdg_root.root.origin(), RootOrigin::AgentTree);
+        assert_eq!(xdg_root.path, xdg.join("sessions"));
+        assert_eq!(xdg_root.origin(), RootOrigin::AgentTree);
 
         let custom = session_root_from(
             None,
@@ -329,10 +308,7 @@ mod tests {
         .unwrap();
         assert_eq!(
             custom,
-            FileRoot {
-                root: SessionRoot::new(home.path().join("sessions")),
-                depth: 0,
-            }
+            SessionRoot::new(home.path().join("sessions")).with_sessions_directly_inside()
         );
     }
 
@@ -366,7 +342,7 @@ mod tests {
                 None,
             ),
         ] {
-            let root = redirect.unwrap().root;
+            let root = redirect.unwrap();
             assert_eq!(
                 root.origin(),
                 RootOrigin::Redirected,
@@ -378,7 +354,6 @@ mod tests {
         assert_eq!(
             session_root_from(None, None, None, None, None, Some(home), None)
                 .unwrap()
-                .root
                 .origin(),
             RootOrigin::AgentTree
         );
@@ -398,10 +373,7 @@ mod tests {
 
         assert_eq!(
             session_root_in(&environment).unwrap(),
-            FileRoot {
-                root: SessionRoot::new(current_dir.join("relative-sessions")),
-                depth: 0,
-            }
+            SessionRoot::new(current_dir.join("relative-sessions")).with_sessions_directly_inside()
         );
     }
 
@@ -533,10 +505,7 @@ mod tests {
         let home = tempfile::tempdir().unwrap();
         std::fs::create_dir(home.path().join("tmp")).unwrap();
         let user_directories = UserDirectories::at(home.path().to_path_buf(), None);
-        let root = FileRoot {
-            root: SessionRoot::new("/sessions"),
-            depth: 1,
-        };
+        let root = SessionRoot::new("/sessions");
 
         assert_eq!(
             user_directories.sessions_dir_under(&root, home.path()),
@@ -550,10 +519,7 @@ mod tests {
             PathBuf::from("/home/alice"),
             Some(PathBuf::from("/var/alice-temp")),
         );
-        let root = FileRoot {
-            root: SessionRoot::new("/shared"),
-            depth: 0,
-        };
+        let root = SessionRoot::new("/shared").with_sessions_directly_inside();
 
         assert_eq!(
             user_directories.sessions_dir_under(&root, Path::new("/home/alice/work")),
@@ -575,6 +541,6 @@ mod tests {
         )
         .unwrap();
 
-        assert_eq!(profile.root.origin(), RootOrigin::AgentTree);
+        assert_eq!(profile.origin(), RootOrigin::AgentTree);
     }
 }

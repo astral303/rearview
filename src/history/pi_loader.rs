@@ -1,4 +1,3 @@
-use super::provider::walk::FileRoot;
 use super::provider::{RootEnvironment, SessionRoot};
 use crate::error::{AppError, Result};
 use serde_json::Value;
@@ -12,17 +11,10 @@ pub(super) const SESSION_DIR_VARIABLE: &str = "PI_CODING_AGENT_SESSION_DIR";
 /// Every environment variable [`session_root_in`] reads.
 pub const STORAGE_ENV_VARS: &[&str] = &[AGENT_DIR_VARIABLE, SESSION_DIR_VARIABLE];
 
-/// Resolve Pi's session root together with its walk depth: a session
-/// directory override holds transcripts directly inside it, every other root
-/// holds them in a directory per working directory. Only this resolution
-/// knows which is which, so the pairing is returned rather than guessed from
-/// the path later.
-pub fn session_root() -> Result<FileRoot> {
-    session_root_in(&RootEnvironment::of_process())
-}
-
-/// [`session_root`] as resolved from `environment`.
-pub fn session_root_in(environment: &RootEnvironment) -> Result<FileRoot> {
+/// Pi's session root as resolved from `environment`. A session directory
+/// override contains its sessions directly; every other root contains them
+/// in a directory per working directory. The root records which.
+pub fn session_root_in(environment: &RootEnvironment) -> Result<SessionRoot> {
     session_root_from(
         environment.var_os(AGENT_DIR_VARIABLE).map(PathBuf::from),
         environment.var_os(SESSION_DIR_VARIABLE).map(PathBuf::from),
@@ -38,7 +30,7 @@ pub(crate) fn session_root_from(
     session_override: Option<PathBuf>,
     home_dir: Option<PathBuf>,
     cwd: Option<PathBuf>,
-) -> Result<FileRoot> {
+) -> Result<SessionRoot> {
     let agent_override = unset_if_empty(agent_override);
     let session_override = unset_if_empty(session_override);
     let redirected_agent_dir = agent_override.is_some();
@@ -66,31 +58,34 @@ pub(crate) fn session_root_from(
     }
 
     let sessions = SessionRoot::new(agent_dir.join("sessions"));
-    let root = if redirected_agent_dir {
+    Ok(if redirected_agent_dir {
         sessions
     } else {
         sessions.in_agent_tree()
-    };
-    Ok(FileRoot { root, depth: 1 })
+    })
 }
 
 /// The directory under `root` Pi writes the sessions recorded in `directory`
 /// to: a session directory override itself, else the
 /// [`whole_path_dir_name`] of `directory` (`getDefaultSessionDirPath` in
 /// Pi's `session-manager.ts`).
-pub(crate) fn sessions_dir_under(root: &FileRoot, directory: &Path) -> PathBuf {
-    if is_session_directory_override(root) {
-        return root.root.path.clone();
+pub(crate) fn sessions_dir_under(root: &SessionRoot, directory: &Path) -> PathBuf {
+    if root.has_sessions_directly_inside() {
+        return root.path.clone();
     }
-    root.root
-        .path
+    root.path
         .join(whole_path_dir_name(&directory.to_string_lossy()))
 }
 
-/// True for a root Pi or OMP resolved from a session directory override: its
-/// sessions sit directly inside it, at depth 0.
-pub(super) fn is_session_directory_override(root: &FileRoot) -> bool {
-    root.depth == 0
+/// The directory levels below `root` that Pi and OMP store a transcript at:
+/// 0 inside a session directory override, 1 in a directory per working
+/// directory.
+pub(crate) fn walk_depth(root: &SessionRoot) -> usize {
+    if root.has_sessions_directly_inside() {
+        0
+    } else {
+        1
+    }
 }
 
 /// `path` without one leading separator and with its separators as dashes,
@@ -120,11 +115,8 @@ pub(super) fn unset_if_empty(variable: Option<PathBuf>) -> Option<PathBuf> {
 
 /// The root `PI_CODING_AGENT_SESSION_DIR` or `sessionDir` names: every
 /// working directory's sessions sit directly inside it.
-fn session_directory_override(path: PathBuf) -> FileRoot {
-    FileRoot {
-        root: SessionRoot::new(path),
-        depth: 0,
-    }
+fn session_directory_override(path: PathBuf) -> SessionRoot {
+    SessionRoot::new(path).with_sessions_directly_inside()
 }
 
 fn configured_session_dir(path: &Path) -> Option<Option<PathBuf>> {
@@ -247,10 +239,7 @@ mod tests {
     /// encoding by hand.
     #[test]
     fn working_directory_gets_directory_pi_names_for_it() {
-        let root = FileRoot {
-            root: SessionRoot::new("/sessions"),
-            depth: 1,
-        };
+        let root = SessionRoot::new("/sessions");
         for (directory, name) in [
             (
                 "/Users/badlogic/workspaces/pi-mono",
@@ -288,6 +277,37 @@ mod tests {
             session_root_from(Some(PathBuf::new()), None, home.clone(), None).unwrap(),
             session_root_from(None, None, home, None).unwrap()
         );
+    }
+
+    #[test]
+    fn pi_and_omp_discover_sessions_directly_inside_session_directory_override_of_environment() {
+        use crate::history::provider::walk::SystemLister;
+        let sessions = tempfile::tempdir().unwrap();
+        let (titled, untitled) =
+            crate::history::format::pi_log::test_support::write_titled_and_untitled(
+                sessions.path(),
+            );
+        let directory = sessions.path().as_os_str().to_owned();
+        let variable = move |name: &str| (name == SESSION_DIR_VARIABLE).then(|| directory.clone());
+        let home = tempfile::tempdir().unwrap();
+        let environment = RootEnvironment::new(&variable, Some(home.path().to_path_buf()), None);
+
+        for source in [Source::Pi, Source::Omp] {
+            let storage = source.provider().storage();
+            let roots = storage.roots_in(&environment).unwrap();
+            let mut listed: Vec<PathBuf> = roots
+                .iter()
+                .flat_map(|root| storage.discover(root, &SystemLister).unwrap().stubs)
+                .map(|stub| stub.locator)
+                .collect();
+            listed.sort();
+
+            assert_eq!(
+                listed,
+                [titled.clone(), untitled.clone()],
+                "{source:?} lists the sessions directly inside the override"
+            );
+        }
     }
 
     #[test]

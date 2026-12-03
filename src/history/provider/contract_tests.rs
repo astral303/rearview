@@ -831,9 +831,7 @@ fn fixture_environment_listed_by(
     )
 }
 
-/// The provider's storage pinned to `home`, with discovery answered by the
-/// fixture's `discover_listed_by`: Pi's and OMP's own discovery reads its
-/// walk depth from the environment.
+/// The provider's storage pinned to `home`.
 struct FixtureStorage<'a> {
     fixture: &'a dyn ProviderFixture,
     home: &'a Path,

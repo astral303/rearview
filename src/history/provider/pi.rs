@@ -1,6 +1,6 @@
 //! Pi coding agent sessions, stored under `~/.pi/agent/sessions/`.
 
-use super::walk::{DirectoryLister, DiscoveryLister, FileRoot};
+use super::walk::{DirectoryLister, DiscoveryLister};
 use super::{
     Capability, Deleted, DiscoveredSessions, PathResumeLauncher, RefNamespaces, RenamedTitle,
     RootEnvironment, SessionCache, SessionDeleter, SessionForker, SessionIdResolver,
@@ -132,9 +132,10 @@ fn sessions_dir_of(environment: &RootEnvironment, directory: &Path) -> Result<Pa
 /// Every log under `root` stating `session_id` that the list attributes to Pi,
 /// by its header alone. A log with an OMP title slot is left for OMP to find,
 /// whichever directory holds it, because the two agents can share one.
-fn sessions_pi_owns_with_id(root: &FileRoot, session_id: &str) -> Result<Vec<PathBuf>> {
+fn sessions_pi_owns_with_id(root: &SessionRoot, session_id: &str) -> Result<Vec<PathBuf>> {
     let mut owned = Vec::new();
-    for path in pi_log::sessions_with_id(&root.root.path, root.depth, session_id)? {
+    let depth = pi_loader::walk_depth(root);
+    for path in pi_log::sessions_with_id(&root.path, depth, session_id)? {
         if pi_log::read_header(&path, Source::Pi)?.is_some_and(|(_, source)| source == Source::Pi) {
             owned.push(path);
         }
@@ -163,17 +164,18 @@ impl SessionStorage for PiStorage {
     }
 
     fn roots_in(&self, environment: &RootEnvironment) -> Result<Vec<SessionRoot>> {
-        Ok(vec![pi_loader::session_root_in(environment)?.root])
+        Ok(vec![pi_loader::session_root_in(environment)?])
     }
 
-    /// The walk depth belongs to the resolution that produced the root, so it
-    /// is re-resolved here rather than guessed from the path.
     fn discover(
         &self,
         root: &SessionRoot,
         lister: &dyn DirectoryLister,
     ) -> Result<DiscoveredSessions> {
-        discover_at_depth(lister, root, pi_loader::session_root()?.depth)
+        let discovery = DiscoveryLister::beneath(lister, &root.path);
+        let transcripts =
+            walk::jsonl_files_at_depth(&discovery, &root.path, pi_loader::walk_depth(root))?;
+        Ok(discovery.discovered(walk::file_stubs(root, transcripts)))
     }
 
     /// Pi sessions resolve by ID only once listed.
@@ -208,18 +210,6 @@ impl SessionStorage for PiStorage {
     fn transcript_reader(&self) -> &dyn TranscriptReader {
         &pi_log::PI_LOG
     }
-}
-
-/// Every session `depth` directory levels under `root`, listed through
-/// `lister`.
-fn discover_at_depth(
-    lister: &dyn DirectoryLister,
-    root: &SessionRoot,
-    depth: usize,
-) -> Result<DiscoveredSessions> {
-    let discovery = DiscoveryLister::beneath(lister, &root.path);
-    let transcripts = walk::jsonl_files_at_depth(&discovery, &root.path, depth)?;
-    Ok(discovery.discovered(walk::file_stubs(root, transcripts)))
 }
 
 #[cfg(test)]
@@ -391,22 +381,8 @@ pub(super) mod tests {
             );
         }
 
-        /// At the depth `write_session` writes: Pi's own discovery takes its
-        /// walk depth from the environment.
-        fn discover_listed_by(
-            &self,
-            home: &Path,
-            lister: &dyn DirectoryLister,
-        ) -> Result<DiscoveredSessions> {
-            discover_at_depth(lister, &self.root_under(home), 1)
-        }
-
         fn find_under(&self, home: &Path, id: &str) -> Result<Vec<PathBuf>> {
-            let root = FileRoot {
-                root: self.root_under(home),
-                depth: 1,
-            };
-            sessions_pi_owns_with_id(&root, id)
+            sessions_pi_owns_with_id(&self.root_under(home), id)
         }
 
         fn expected_fork(&self, locator: &Path) -> ExpectedCommand {
@@ -424,7 +400,7 @@ pub(super) mod tests {
                 Some(home.to_path_buf()),
                 None,
             );
-            vec![root.unwrap().root.path]
+            vec![root.unwrap().path]
         }
     }
 
@@ -458,10 +434,7 @@ pub(super) mod tests {
     fn find_by_id_leaves_titled_log_in_shared_session_directory_to_omp() {
         let directory = tempfile::tempdir().unwrap();
         let (_, untitled) = pi_log::test_support::write_titled_and_untitled(directory.path());
-        let root = FileRoot {
-            root: SessionRoot::new(directory.path()),
-            depth: 0,
-        };
+        let root = SessionRoot::new(directory.path()).with_sessions_directly_inside();
 
         let found = sessions_pi_owns_with_id(&root, "omp_session_custom_id").unwrap();
 
@@ -490,10 +463,7 @@ pub(super) mod tests {
     fn log_under_pis_root_is_stored_and_its_copy_elsewhere_is_not() {
         let directory = tempfile::tempdir().unwrap();
         let (_, untitled) = pi_log::test_support::write_titled_and_untitled(directory.path());
-        let root = FileRoot {
-            root: SessionRoot::new(directory.path()),
-            depth: 0,
-        };
+        let root = SessionRoot::new(directory.path()).with_sessions_directly_inside();
         let elsewhere = tempfile::tempdir().unwrap();
         let copy = elsewhere.path().join("copy.jsonl");
         std::fs::copy(&untitled, &copy).unwrap();

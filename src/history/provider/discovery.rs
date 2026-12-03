@@ -190,7 +190,8 @@ pub enum RootOrigin {
 /// own session cache, keyed by its [canonical path](Self::canonical_path):
 /// every spelling of one directory shares that cache. How sessions are found
 /// inside it is the provider's own knowledge, stated in its
-/// [`discover`](super::SessionStorage::discover).
+/// [`discover`](super::SessionStorage::discover); a Pi or OMP root also
+/// records the layout its resolution found.
 ///
 /// Roots are [`RootOrigin::Redirected`] unless [`SessionRoot::in_agent_tree`]
 /// says otherwise. That default is the cautious one: a provider that does not
@@ -199,6 +200,10 @@ pub enum RootOrigin {
 pub struct SessionRoot {
     pub path: PathBuf,
     origin: RootOrigin,
+    /// True for a Pi or OMP session directory override, which contains its
+    /// sessions directly; false for every other root. Only the resolution
+    /// that produced the root knows it.
+    sessions_directly_inside: bool,
     /// `path` as [`Self::canonical_path`] canonicalised it. Each load gets
     /// roots of its own from the storage and canonicalises each of them once.
     canonical: OnceLock<Option<PathBuf>>,
@@ -212,7 +217,9 @@ pub struct SessionRoot {
 
 impl PartialEq for SessionRoot {
     fn eq(&self, other: &Self) -> bool {
-        self.path == other.path && self.origin == other.origin
+        self.path == other.path
+            && self.origin == other.origin
+            && self.sessions_directly_inside == other.sessions_directly_inside
     }
 }
 
@@ -224,6 +231,7 @@ impl SessionRoot {
         Self {
             path: with_platform_separators(path.into()),
             origin: RootOrigin::Redirected,
+            sessions_directly_inside: false,
             canonical: OnceLock::new(),
             beside: Vec::new(),
         }
@@ -301,6 +309,7 @@ impl SessionRoot {
         Self {
             path: self.path.clone(),
             origin: self.origin,
+            sessions_directly_inside: self.sessions_directly_inside,
             canonical,
             beside: self
                 .beside
@@ -322,5 +331,19 @@ impl SessionRoot {
 
     pub fn origin(&self) -> RootOrigin {
         self.origin
+    }
+
+    /// Mark this root as containing its sessions directly, not in a
+    /// directory per working directory.
+    #[must_use]
+    pub fn with_sessions_directly_inside(self) -> Self {
+        Self {
+            sessions_directly_inside: true,
+            ..self
+        }
+    }
+
+    pub fn has_sessions_directly_inside(&self) -> bool {
+        self.sessions_directly_inside
     }
 }
