@@ -50,7 +50,6 @@ struct SelectedCounts {
 #[derive(Clone, Copy)]
 struct Counting {
     conversation: usize,
-    generation: u64,
     started: Moment,
 }
 
@@ -177,18 +176,17 @@ impl App {
 
     /// Counts the selected result's stops on the counts' thread, stopping
     /// the count of a result no longer selected, and shows the counts that
-    /// arrived.
+    /// arrived. A panic on the counts' thread resumes here.
     pub fn update_selected_counts(&mut self) {
         let selected = self
             .selected_conversation()
             .filter(|index| self.row_lines.lines.contains_key(index));
         let now = self.clock().now();
         let counts = &mut self.row_lines.counts;
-        if let (Some(worker), Some(counting)) = (&counts.worker, counts.counting)
+        if let (Some(worker), Some(counting)) = (&mut counts.worker, counts.counting)
             && let Some(counted) = worker.newest_counted()
-            && counted.generation == counting.generation
         {
-            counts.counted.insert(counting.conversation, counted.counts);
+            counts.counted.insert(counting.conversation, counted);
             counts.counting = None;
         }
         let Some(selected) = selected else {
@@ -206,13 +204,19 @@ impl App {
         if !is_counted {
             let texts = Arc::clone(self.row_lines.lines[&selected].texts());
             let worker = counts.worker.get_or_insert_with(StopCountsWorker::spawn);
-            let generation = worker.count(texts, self.row_lines.query.clone());
+            worker.count(texts, self.row_lines.query.clone());
             counts.counting = Some(Counting {
                 conversation: selected,
-                generation,
                 started: now,
             });
         }
+    }
+
+    /// Counts the selected result's stops on `worker` from now on. Test-only:
+    /// a test of the counts' thread runs a count of its own.
+    #[cfg(test)]
+    pub(super) fn count_stops_with(&mut self, worker: StopCountsWorker) {
+        self.row_lines.counts.worker = Some(worker);
     }
 
     /// True while lines or the selected result's counts are being found.
@@ -229,18 +233,16 @@ impl App {
     pub(super) fn hold_list_finds(&mut self) -> HeldFinds {
         let (lines_to_app, app_lines) = std::sync::mpsc::channel();
         let lines = std::mem::replace(&mut self.search_lines_rx, app_lines);
-        let (counts_to_app, app_counts) = std::sync::mpsc::channel();
         let counts = self
             .row_lines
             .counts
             .worker
             .get_or_insert_with(StopCountsWorker::spawn)
-            .replace_counted(app_counts);
+            .hold_counts();
         HeldFinds {
             lines,
             lines_to_app,
             counts,
-            counts_to_app,
         }
     }
 }
@@ -251,8 +253,7 @@ impl App {
 pub(super) struct HeldFinds {
     lines: std::sync::mpsc::Receiver<FoundLine>,
     lines_to_app: std::sync::mpsc::Sender<FoundLine>,
-    counts: std::sync::mpsc::Receiver<super::stop_counts::Counted>,
-    counts_to_app: std::sync::mpsc::Sender<super::stop_counts::Counted>,
+    counts: super::latest_request::HeldResponses<OriginStopCounts>,
 }
 
 #[cfg(test)]
@@ -284,17 +285,13 @@ impl HeldFinds {
     }
 
     /// The next counts found, kept from the app.
-    pub(super) fn take_counts(&self) -> super::stop_counts::Counted {
-        self.counts
-            .recv_timeout(Self::ARRIVAL_LIMIT)
-            .expect("the counts' thread counts the stops")
+    pub(super) fn take_counts(&self) -> super::latest_request::HeldResponse<OriginStopCounts> {
+        self.counts.take()
     }
 
     /// Hands `counted` on to the app.
-    pub(super) fn hand_on(&self, counted: super::stop_counts::Counted) {
-        self.counts_to_app
-            .send(counted)
-            .expect("the app is listening");
+    pub(super) fn hand_on(&self, counted: super::latest_request::HeldResponse<OriginStopCounts>) {
+        self.counts.hand_on(counted);
     }
 }
 

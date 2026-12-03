@@ -76,6 +76,52 @@ impl<Request: Send + 'static, Response: Send + 'static> LatestRequestWorker<Requ
         let (generation, response) = self.responses.try_iter().last().unwrap_or(first);
         self.generation.is_awaited(generation).then_some(response)
     }
+
+    /// Keeps the thread's responses from the app until the returned
+    /// [`HeldResponses`] hands them on. Test-only: a test of a waiting state
+    /// draws it while the request runs, and the thread would otherwise answer
+    /// before the draw.
+    #[cfg(test)]
+    pub(super) fn hold_responses(&mut self) -> HeldResponses<Response> {
+        let (to_app, app_responses) = mpsc::channel();
+        let from_thread = std::mem::replace(&mut self.responses, app_responses);
+        HeldResponses {
+            from_thread,
+            to_app,
+        }
+    }
+}
+
+/// The responses of a [`LatestRequestWorker`]'s thread, kept from the app
+/// until a test hands them on. Keep it for as long as the app receives:
+/// once it drops, the app's channel disconnects while the thread runs.
+#[cfg(test)]
+pub(super) struct HeldResponses<Response> {
+    from_thread: mpsc::Receiver<(u64, Response)>,
+    to_app: mpsc::Sender<(u64, Response)>,
+}
+
+/// A response kept from the app, with the request it answers.
+#[cfg(test)]
+pub(super) struct HeldResponse<Response>((u64, Response));
+
+#[cfg(test)]
+impl<Response> HeldResponses<Response> {
+    const ARRIVAL_LIMIT: Duration = Duration::from_secs(10);
+
+    /// The thread's next response, kept from the app.
+    pub(super) fn take(&self) -> HeldResponse<Response> {
+        HeldResponse(
+            self.from_thread
+                .recv_timeout(Self::ARRIVAL_LIMIT)
+                .expect("the worker's thread answers the request"),
+        )
+    }
+
+    /// Hands `response` on to the app.
+    pub(super) fn hand_on(&self, response: HeldResponse<Response>) {
+        self.to_app.send(response.0).expect("the app is listening");
+    }
 }
 
 impl<Request, Response> Drop for LatestRequestWorker<Request, Response> {

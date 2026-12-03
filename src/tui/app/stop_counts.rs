@@ -2,108 +2,79 @@
 //! a large session's count takes longer than a frame, and the drawing
 //! thread keeps reading keys while it runs.
 
-use super::request_generation::{AwaitedRequest, RequestGeneration};
+#[cfg(test)]
+use super::latest_request::HeldResponses;
+use super::latest_request::LatestRequestWorker;
 use crate::search::SessionSearchTexts;
 use crate::search::lexical::stops::StopQuery;
 use crate::search::list_line::{self, OriginStopCounts};
-use std::sync::{Arc, mpsc};
+use std::sync::Arc;
+use std::time::Duration;
+
+/// A count of the stops of a query in a session's texts that ends with
+/// `None` once `keep_going` returns false: [`count_stops`] outside tests.
+pub(super) type CountStops = Box<
+    dyn Fn(&SessionSearchTexts, &StopQuery, &dyn Fn() -> bool) -> Option<OriginStopCounts> + Send,
+>;
+
+fn count_stops(
+    texts: &SessionSearchTexts,
+    query: &StopQuery,
+    keep_going: &dyn Fn() -> bool,
+) -> Option<OriginStopCounts> {
+    list_line::stop_counts(texts, query, keep_going).ok()
+}
 
 struct Request {
     texts: Arc<SessionSearchTexts>,
     query: String,
-    generation: u64,
 }
 
-/// The counts a request found, and the generation it ran as.
-pub(super) struct Counted {
-    pub(super) generation: u64,
-    pub(super) counts: OriginStopCounts,
-}
-
-/// The app's end of the `stop-counts` thread. Dropping it stops the
-/// running count at its next check; the thread ends once that count
-/// returns.
-pub(super) struct StopCountsWorker {
-    requests: mpsc::Sender<Request>,
-    counted: mpsc::Receiver<Counted>,
-    generation: RequestGeneration,
-}
+/// The app's end of the `stop-counts` thread.
+pub(super) struct StopCountsWorker(LatestRequestWorker<Request, OriginStopCounts>);
 
 impl StopCountsWorker {
     pub(super) fn spawn() -> Self {
-        let (requests, waiting) = mpsc::channel::<Request>();
-        let (counted_tx, counted) = mpsc::channel();
-        let (generation, awaited) = RequestGeneration::start();
-        std::thread::Builder::new()
-            .name("stop-counts".into())
-            .spawn(move || serve(&waiting, &counted_tx, &awaited))
-            .expect("failed to spawn stop counts thread");
-        Self {
-            requests,
-            counted,
-            generation,
-        }
+        Self::spawn_with(Box::new(count_stops))
     }
 
-    /// Count the stops of `query` in `texts`, superseding the running
-    /// count. Returns the new count's generation.
-    pub(super) fn count(&mut self, texts: Arc<SessionSearchTexts>, query: String) -> u64 {
-        let generation = self.generation.advance();
-        let _ = self.requests.send(Request {
-            texts,
-            query,
-            generation,
-        });
-        generation
+    /// The worker, counting with `count`.
+    pub(super) fn spawn_with(count: CountStops) -> Self {
+        Self(LatestRequestWorker::spawn(
+            "stop-counts",
+            move |request: Request, keep_going| {
+                count(
+                    &request.texts,
+                    &StopQuery::parse(&request.query),
+                    keep_going,
+                )
+            },
+        ))
     }
 
-    /// Stop the running count at its next check.
+    /// Count the stops of `query` in `texts`, superseding the running count.
+    pub(super) fn count(&mut self, texts: Arc<SessionSearchTexts>, query: String) {
+        self.0.request(Request { texts, query });
+    }
+
+    /// Stop the running count at its next check; its counts aren't received.
     pub(super) fn stop(&self) {
-        self.generation.stop_awaiting();
+        self.0.stop();
     }
 
-    /// The newest counts found, without waiting.
-    pub(super) fn newest_counted(&self) -> Option<Counted> {
-        self.counted.try_iter().last()
+    /// The counts of the newest count, without waiting; `None` when the
+    /// counts that arrived are of an earlier or a stopped count. A panic on
+    /// the counts' thread resumes here.
+    pub(super) fn newest_counted(&mut self) -> Option<OriginStopCounts> {
+        self.0.newest_response(Duration::ZERO)
     }
 
-    /// Takes the counts found from now on from `counted` in place of the
-    /// thread's channel, and returns the thread's. Test-only: a test of the
-    /// spinner draws the row while the count runs, and the counts' thread
-    /// would otherwise finish before the draw.
+    /// Keeps the counts from the app until the returned [`HeldResponses`]
+    /// hands them on. Test-only: a test of the spinner draws the row while
+    /// the count runs, and the counts' thread would otherwise finish before
+    /// the draw.
     #[cfg(test)]
-    pub(super) fn replace_counted(
-        &mut self,
-        counted: mpsc::Receiver<Counted>,
-    ) -> mpsc::Receiver<Counted> {
-        std::mem::replace(&mut self.counted, counted)
-    }
-}
-
-impl Drop for StopCountsWorker {
-    fn drop(&mut self) {
-        self.stop();
-    }
-}
-
-fn serve(
-    waiting: &mpsc::Receiver<Request>,
-    counted: &mpsc::Sender<Counted>,
-    awaited: &AwaitedRequest,
-) {
-    while let Ok(oldest) = waiting.recv() {
-        let request = waiting.try_iter().last().unwrap_or(oldest);
-        let keep_going = || awaited.is_awaited(request.generation);
-        let query = StopQuery::parse(&request.query);
-        let Ok(counts) = list_line::stop_counts(&request.texts, &query, &keep_going) else {
-            continue;
-        };
-        let sent = counted.send(Counted {
-            generation: request.generation,
-            counts,
-        });
-        if sent.is_err() {
-            return;
-        }
+    pub(super) fn hold_counts(&mut self) -> HeldResponses<OriginStopCounts> {
+        self.0.hold_responses()
     }
 }

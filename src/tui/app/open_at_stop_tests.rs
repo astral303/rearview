@@ -1626,6 +1626,39 @@ fn counts_of_result_no_longer_selected_dont_show_on_the_selected_result() {
 }
 
 #[test]
+fn panic_on_counts_thread_resumes_where_counts_are_received() {
+    let home = ClaudeHome::new();
+    home.write_records("release-notes", &release_notes_session());
+    home.write_records("reading", &reading_release_notes_session());
+    let (_cache, mut app) = list_searching(&home, "assertNotIn Fix Version");
+    app.count_stops_with(super::stop_counts::StopCountsWorker::spawn_with(Box::new(
+        |_, _, _| panic!("the count panicked"),
+    )));
+    press(&mut app, KeyCode::Down);
+
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    let resumed = loop {
+        let updated = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            app.update_selected_counts();
+        }));
+        if let Err(panic) = updated {
+            break panic;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the count's panic resumes on the drawing thread"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    };
+
+    assert_eq!(
+        resumed.downcast_ref::<&str>(),
+        Some(&"the count panicked"),
+        "the panic that resumes is the count's"
+    );
+}
+
+#[test]
 fn row_waiting_for_its_line_shows_spinner_in_its_label_slot_after_spinner_delay() {
     let home = ClaudeHome::new();
     home.write(
