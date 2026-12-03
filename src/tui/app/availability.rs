@@ -1,6 +1,7 @@
 //! One answer for each action the user takes while background work runs:
 //! its key, its menu row and its hint all ask [`App::availability`].
 
+use super::list_state::SESSION_BEING_DELETED;
 use super::{App, DialogMode};
 use crate::history::Source;
 use crate::tui::actions_menu::SessionAction;
@@ -212,6 +213,9 @@ fn wait_status_message(action: UserAction, wait: Wait) -> Option<&'static str> {
         }
         (UserAction::OnSession(SessionAction::Rename), Wait::SessionRefreshing) => {
             Some("Rename waits for this session's refresh")
+        }
+        (UserAction::OnSession(SessionAction::Rename), Wait::BeingDeleted) => {
+            Some(SESSION_BEING_DELETED)
         }
         _ => None,
     }

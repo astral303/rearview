@@ -761,11 +761,12 @@ fn every_action_on_session_being_deleted_is_unavailable_with_its_reason() {
 }
 
 #[test]
-fn rename_key_on_session_being_deleted_shows_nothing() {
+fn rename_key_on_session_being_deleted_shows_session_is_being_deleted() {
     let mut app = three_sessions();
     confirm_delete_of_named(&mut app, "b");
+    // The keys pass over b's row; only a direct write puts the selection
+    // on it.
     app.selected = Some(1);
-    let status_before = app.status_message().cloned();
 
     press(&mut app, KeyCode::F(2));
 
@@ -774,7 +775,10 @@ fn rename_key_on_session_being_deleted_shows_nothing() {
         DialogMode::None,
         "the name box doesn't open"
     );
-    assert_eq!(app.status_message().cloned(), status_before);
+    assert_eq!(
+        app.status_message().map(|(message, _)| message.as_str()),
+        Some("Session is being deleted")
+    );
 }
 
 #[test]
