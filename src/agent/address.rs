@@ -138,7 +138,10 @@ impl MessageAddresses {
 
     /// The places of the messages `ordinals` names, for search hits on them.
     pub fn hit_places(&self, ordinals: impl IntoIterator<Item = usize>) -> HitPlaces {
-        HitPlaces::of(&self.threads, &ordinals.into_iter().collect::<Vec<_>>())
+        HitPlaces::of(
+            self.threads.clone(),
+            &ordinals.into_iter().collect::<Vec<_>>(),
+        )
     }
 
     /// The refs, after the conversation's, that read the messages of `runs`,
@@ -390,14 +393,13 @@ fn group_in(parent: &[usize], ordinal: usize) -> usize {
 }
 
 /// The places of some of a session's messages, for the addresses of search
-/// hits on them: each message's thread, number and group, and the length of
-/// each thread containing one of them and of the session's own.
+/// hits on them: each message's thread, number and group, and the ordinals
+/// of each thread containing one of them and of the session's own.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct HitPlaces {
     messages: HashMap<usize, HitPlace>,
-    lengths: HashMap<Thread, usize>,
-    /// The ordinals of the session's own messages, in order.
-    own_messages: Vec<usize>,
+    /// Each thread's ordinals, in order.
+    threads: HashMap<Thread, Vec<usize>>,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -470,7 +472,7 @@ impl Default for HitContext {
 impl HitPlaces {
     /// The places of `ordinals` in `threads`: the ordinals of the session's
     /// own messages and of each thread containing one of `ordinals`, in order.
-    pub fn of(threads: &HashMap<Thread, Vec<usize>>, ordinals: &[usize]) -> Self {
+    pub fn of(threads: HashMap<Thread, Vec<usize>>, ordinals: &[usize]) -> Self {
         let parent = threads.get(&Thread::Parent).map_or(&[][..], Vec::as_slice);
         let messages = ordinals
             .iter()
@@ -486,15 +488,7 @@ impl HitPlaces {
                 })
             })
             .collect();
-        let lengths = threads
-            .iter()
-            .map(|(&thread, messages)| (thread, messages.len()))
-            .collect();
-        Self {
-            messages,
-            lengths,
-            own_messages: parent.to_vec(),
-        }
+        Self { messages, threads }
     }
 
     /// The addresses of a hit on the messages of `hit`, ordinals: the hit
@@ -513,7 +507,7 @@ impl HitPlaces {
         };
         Some(HitAddresses {
             hit: ThreadRange::closed(thread, start, end),
-            last_readable: self.lengths.get(&thread).copied().unwrap_or(0),
+            last_readable: self.threads.get(&thread).map_or(0, Vec::len),
         })
     }
 
@@ -526,11 +520,11 @@ impl HitPlaces {
         &self,
         is_inside: impl Fn(usize) -> bool,
     ) -> Option<HitAddresses> {
-        let first = self
-            .own_messages
+        let own_messages = self.threads.get(&Thread::Parent)?;
+        let first = own_messages
             .iter()
             .position(|&ordinal| is_inside(ordinal))?;
-        let run_length = self.own_messages[first..]
+        let run_length = own_messages[first..]
             .iter()
             .take_while(|&&ordinal| is_inside(ordinal))
             .count();
