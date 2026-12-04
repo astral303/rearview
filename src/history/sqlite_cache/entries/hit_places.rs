@@ -30,7 +30,7 @@ pub(super) fn read(connection: &Connection, session: i64, ordinals: &[usize]) ->
         };
         threads.insert(thread, thread_ordinals(connection, session, number)?);
     }
-    Ok(HitPlaces::of(&threads, ordinals))
+    Ok(HitPlaces::of(threads, ordinals))
 }
 
 /// The ordinals of the messages of `session`'s thread `number`, in order:

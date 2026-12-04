@@ -601,11 +601,14 @@ fn key_of_row<'k>(
 /// The hit messages `hits` of `conversation`, a ranked session, read alone
 /// with their lines, with its failure worded for the agent protocol. In a
 /// session without a line containing every term, also the first
-/// `hits_per_session` messages containing a stop. When another write
-/// replaced the copy the ranking counted, the hit messages of the copy the
-/// cache holds are counted and read, in one read snapshot. `None` when the
-/// session is no longer in the session cache or its cached copy is not
-/// ready. A query without terms doesn't read a message.
+/// `hits_per_session` messages containing a stop. When the read doesn't
+/// find a hit message, the places hold the session's first message inside
+/// the ranking's window, for the recipe of a session listed without hits.
+/// When another write replaced the copy the ranking counted, the hit
+/// messages of the copy the cache holds are counted and read, in one read
+/// snapshot. `None` when the session is no longer in the session cache or
+/// its cached copy is not ready. A query without terms doesn't read a
+/// message.
 pub(crate) fn read_hit_messages(
     clock: &dyn Clock,
     wait: &history::WaitStatus,
@@ -650,7 +653,13 @@ pub(crate) fn read_hit_messages(
                     ranking.stop_query(),
                     hits_per_session,
                 )?;
-                let mut searched = held.agent_messages(&key.path, &ordinals)?;
+                let first_inside_window = if ordinals.is_empty() {
+                    first_message_inside(conversation, ranking.window())
+                } else {
+                    None
+                };
+                let mut searched =
+                    held.agent_messages(&key.path, &ordinals, first_inside_window)?;
                 searched.lines = Some(lines);
                 Ok(searched)
             })
@@ -660,6 +669,18 @@ pub(crate) fn read_hit_messages(
         AppError::Agent(error) => error,
         error => AgentError::io(Some(&key.path.to_string_lossy()), error.to_string()),
     })
+}
+
+/// The ordinal of `conversation`'s first message inside `window`; `None`
+/// for a window without bounds or without a message inside it.
+fn first_message_inside(
+    conversation: &history::Conversation,
+    window: &TimeFilter,
+) -> Option<usize> {
+    if !window.is_active() {
+        return None;
+    }
+    conversation.message_times.first_within(window)
 }
 
 /// Reads from the session cache under `base` the first line of the call
@@ -3852,7 +3873,7 @@ fn read_semantic_messages(
                 if held.generation() != generation {
                     return Ok(None);
                 }
-                held.agent_messages(&key.path, ordinals).map(Some)
+                held.agent_messages(&key.path, ordinals, None).map(Some)
             })
         });
         let searched = history::sqlite_cache::found(read)

@@ -67,7 +67,7 @@ impl ListedSession {
     fn context_line(&self, query: &str) -> Option<String> {
         let row = &self.rows[0];
         let evidence =
-            build_lexical_evidence(row, self.texts.get(row), &ParsedQuery::parse(query))?;
+            build_lexical_evidence(row, self.texts.get(row), None, &ParsedQuery::parse(query))?;
         build_context_segments_from_ranges(&evidence.texts(row), &evidence.context_ranges, 200)
     }
 }

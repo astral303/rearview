@@ -309,7 +309,7 @@ fn messages_read_alone_are_the_whole_transcripts_messages_for_every_agent() {
             ));
         for selection in selections {
             let read = copy
-                .read_copy(|held| held.agent_messages(&cached.path, &selection))
+                .read_copy(|held| held.agent_messages(&cached.path, &selection, None))
                 .expect("the copy is read");
             let expected = whole
                 .messages
@@ -386,6 +386,163 @@ fn session_replaced_after_ranking_reads_hit_messages_of_its_new_copy() {
         read.transcript.messages, expected,
         "the new copy's hit messages are read"
     );
+}
+
+/// Every agent with sub-agents lists its session, matched by its title alone
+/// under a window holding a sub-agent's message alone, with a recipe reading
+/// that message first.
+#[test]
+fn title_match_with_subagent_message_alone_inside_window_reads_it_for_every_agent() {
+    let clock = TestClock::default();
+    let base = tempfile::tempdir().unwrap();
+    let mut wrong = Vec::new();
+    let mut checked = Vec::new();
+    for session in every_record_sessions() {
+        let agent = session.row.source.label();
+        if !session.row.source.provider().subagents().is_capable() {
+            continue;
+        }
+        let mut cached = crate::history::sqlite_cache::tests::cached_row(base.path(), &session);
+        let copy = cached.cached_session.clone().unwrap();
+        let whole = AgentTranscript::from_stored(
+            &cached.path,
+            copy.read_copy(|held| held.numbered_entries(None)).unwrap(),
+        )
+        .unwrap();
+        let in_own_second =
+            SUBAGENT_MESSAGES_IN_AN_OWN_MESSAGES_SECOND.contains(&session.row.source);
+        let Some((ordinal, window)) = subagent_message_alone_in_window(&cached, &whole) else {
+            if !in_own_second {
+                wrong.push(format!(
+                    "{agent}: a window can't hold a sub-agent message alone"
+                ));
+            }
+            continue;
+        };
+        if in_own_second {
+            wrong.push(format!(
+                "{agent}: a window holds a sub-agent message alone; the agent isn't one \
+                 whose sub-agent messages are all in an own message's second"
+            ));
+        }
+        cached.custom_title = Some("Zircon survey".to_owned());
+        let term = "zircon";
+        let key = AgentConversationKey::from_conversation(
+            &cached,
+            &crate::history::path::CanonicalDirectories::of_system(),
+        )
+        .unwrap();
+        let conversations = [cached];
+        let request = AgentSearchRequest {
+            query: term.to_owned(),
+            top: 10,
+            cli_mode: Some(SearchMode::Lexical),
+            config_mode: None,
+            tui_semantic_search: None,
+            flat: false,
+            hits_per_conversation: 3,
+            retrieval_hits_per_conversation: None,
+            all_hits: false,
+            budget: None,
+            session_offset: 0,
+            window,
+        };
+        let ranking = lexically_rank_scoped(
+            &conversations,
+            term,
+            ScopedSessions {
+                indices: &[0],
+                scope: AgentSearchScope::Global,
+            },
+            request.mode(),
+            &window,
+            &clock,
+        )
+        .unwrap();
+        let wait = WaitStatus::default();
+        let searched = run_global_lexical_search_reporting(
+            &request,
+            &conversations,
+            std::slice::from_ref(&key),
+            &ranking.ranked,
+            SessionReader {
+                read: |index, key: &AgentConversationKey| match ranking.hit_messages.of(index) {
+                    Some(hits) => Ok(read_hit_messages(
+                        &clock as &dyn Clock,
+                        &wait,
+                        &ranking,
+                        &conversations[index],
+                        hits,
+                        crate::agent::search::retrieval_hits_per_session(&request),
+                        key,
+                    )?),
+                    None => Ok(Some(SearchedTranscript::from(whole.clone()))),
+                },
+                bytes: |_, key: &AgentConversationKey| key.transcript_bytes,
+            },
+            None,
+        )
+        .unwrap();
+        let output = format_agent_output(&searched.output);
+        let expected =
+            crate::agent::address::MessageAddresses::of_transcript(&whole).message(ordinal);
+        let recipe = output
+            .lines()
+            .find(|line| line.starts_with("read ref="))
+            .and_then(|line| crate::agent::test_support::atom(line, "ref"));
+        let first_message =
+            recipe.map(|recipe| recipe.split_once("..").map_or(recipe, |(first, _)| first));
+        if !output.contains(" matched-in=title ")
+            || !first_message.is_some_and(|first| first.ends_with(&format!(":{expected}")))
+        {
+            wrong.push(format!(
+                "{agent} {window:?}: the session is listed for its title, its recipe reading \
+                 {expected} first:\n{output}"
+            ));
+        }
+        checked.push(agent);
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n\n"));
+    assert!(
+        !checked.is_empty(),
+        "some agent's window holds a sub-agent message alone"
+    );
+}
+
+/// The agents whose every-record fixture writes each sub-agent message in
+/// the second of one of the session's own messages: a window can't hold a
+/// sub-agent message alone.
+const SUBAGENT_MESSAGES_IN_AN_OWN_MESSAGES_SECOND: [crate::history::Source; 2] =
+    [crate::history::Source::Grok, crate::history::Source::Omp];
+
+/// The ordinal of `whole`'s first sub-agent message whose seconds the
+/// session's own messages don't share, with a window holding it alone.
+fn subagent_message_alone_in_window(
+    row: &Conversation,
+    whole: &AgentTranscript,
+) -> Option<(usize, TimeFilter)> {
+    let at = |second| crate::clock::Zone::System.timestamp_opt(second, 0).single();
+    let own_spans = whole
+        .messages
+        .iter()
+        .filter(|message| message.parent_tool_use_id.is_none())
+        .map(|message| row.message_times.span(message.ordinal))
+        .collect::<Vec<_>>();
+    whole
+        .messages
+        .iter()
+        .filter(|message| message.parent_tool_use_id.is_some())
+        .find_map(|message| {
+            let span = row.message_times.span(message.ordinal)?;
+            let window = TimeFilter {
+                after: at(span.first_second()),
+                before: at(span.last_second()),
+            };
+            own_spans
+                .iter()
+                .all(|&own| !window.contains_message(own))
+                .then_some((message.ordinal, window))
+        })
 }
 
 /// One query's search of one session.

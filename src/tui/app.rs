@@ -68,9 +68,9 @@ pub(crate) use session_store::{RefreshFailure, RefreshResult};
 pub use types::{
     Action, AppMode, CopyIdentity, CountHighlight, DialogMode, DirectFile, Focus, HeaderRow,
     KeptPosition, LIST_LINES_PER_ITEM, ListScope, ListSearchMode, LoadingState, OpenSessionStatus,
-    PassageStart, PendingRender, PendingViewSearch, RowsRead, SemanticProgress, SemanticResultKind,
-    SemanticResultMetadata, StopPosition, StopReveal, StopsArrival, TextBlockFocus,
-    TuiSearchOptions, ViewSearchMode, ViewSpot, ViewState, ViewStop, ViewStops,
+    PassageLine, PassageStart, PendingRender, PendingViewSearch, RowsRead, SemanticProgress,
+    SemanticResultKind, SemanticResultMetadata, StopPosition, StopReveal, StopsArrival,
+    TextBlockFocus, TuiSearchOptions, ViewSearchMode, ViewSpot, ViewState, ViewStop, ViewStops,
     list_lines_per_item,
 };
 
@@ -1127,13 +1127,26 @@ impl App {
     /// semantic result, else its runs of messages inside the list's window.
     /// A session-ID lookup or an empty query carries none.
     fn carried_query(&self, index: usize) -> Option<view_state::CarriedQuery> {
+        use view_state::{CarriedPassage, PassageWithoutStop};
         let query = self.shown_results_query().trim();
+        let semantic_passage = || {
+            Some(CarriedPassage {
+                runs: Arc::from([self.semantic_passage(index)?]),
+                without_stop: PassageWithoutStop::FirstBlock,
+            })
+        };
+        let window_passage = || {
+            Some(CarriedPassage {
+                runs: self.window_passage(index)?,
+                without_stop: match self.list_search_mode {
+                    ListSearchMode::Lexical => PassageWithoutStop::MostTermsLine,
+                    ListSearchMode::Semantic => PassageWithoutStop::FirstBlock,
+                },
+            })
+        };
         (self.session_id_query.is_none() && !query.is_empty()).then(|| view_state::CarriedQuery {
             query: query.to_owned(),
-            passage: self
-                .semantic_passage(index)
-                .map(|passage| Arc::from([passage]))
-                .or_else(|| self.window_passage(index)),
+            passage: semantic_passage().or_else(window_passage),
         })
     }
 

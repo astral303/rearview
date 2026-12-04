@@ -44,7 +44,7 @@ pub use rerender::{
 #[cfg(test)]
 pub use search_rows::RowRange;
 pub use search_rows::{stop_line_rows, term_highlights};
-pub use stop_texts::{StopBlockKind, StopPlace, StopTexts};
+pub use stop_texts::{StopBlockKind, StopPlace, StopText, StopTexts};
 pub(crate) use summary::format_coarse_duration;
 pub(crate) use tail::{RowsToRender, ShownRender, splice_tail, tail_render_start};
 #[cfg(test)]

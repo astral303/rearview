@@ -426,6 +426,11 @@ impl AgentRanking {
         self.terms.words.trim().is_empty() && self.terms.literals.is_empty()
     }
 
+    /// The time window the ranking counted messages inside.
+    pub(crate) fn window(&self) -> &TimeFilter {
+        &self.window
+    }
+
     /// The terms a hit's line is matched with: the ranking's, or in exact
     /// mode the phrase alone, as retrieval requires it of a hit.
     pub(crate) fn stop_query(&self) -> stops::StopQuery {

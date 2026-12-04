@@ -20,9 +20,10 @@
   - A semantic result opens at the first match in the passage it was ranked
     for. Without one it opens at the passage's first message, and the status
     bar shows `0/N`.
-  - Under a time window, open (`Enter`) on a lexical result, or on a
-    semantic one without a passage, opens it at its first match inside the
-    window, or at the window's first message without one.
+  - Under a time window, a lexical result opens at its first match inside
+    the window. Without one it opens at the line the result shows, and the
+    status bar shows `0/N`. A semantic result without a passage opens at its
+    first match inside the window, or at the window's first message.
   - Opening a session from a result takes about 1.8x as long (on one
     example session).
 - Show under each result of the list's search the line the viewer opens it
@@ -35,7 +36,8 @@
     After 100 ms, a spinner (`⠙`) shows where the label goes, and where the
     selected result's counts go until they are counted.
   - A result found by its title, summary or project alone shows its first
-    prompt without a label.
+    prompt without a label, or under a time window its first text inside the
+    window.
   - Under a time window, the line is a line of a message inside the window.
 - Show in each lexical or exact `agent search` and `agent within` hit its
   matching line, the line the viewer's next match (`n`) stops on, with
@@ -232,6 +234,9 @@
 - Fix the list's lexical search with a time window finding a session by its
   messages outside the window. It now searches the messages inside the
   window, and ranks the session by its last message inside it.
+- Fix the list's search with a time window showing text from outside the
+  window under a result found by its title, summary or project. The text now
+  comes from the messages inside the window.
 - Fix the list's semantic search continuing to use CPU after the user
   cleared the query, switched to lexical mode or left the list. On Windows it
   could keep embedding while a resumed session's agent ran.
@@ -347,7 +352,9 @@
     containing the most terms, marked `terms=2/3`.
   - A session with the terms only in its title, summary or project is listed
     with `hits=0 matched-in=summary`, naming those fields, and a recipe
-    reading its first messages, inside the time window when one is given.
+    reading its first messages, inside the time window when one is given:
+    a sub-agent's, `<ref>:s<N>:m<A>..m<B>`, when the session's own messages
+    are all outside it.
     With `--flat`, a `title` record names the fields; it and the recipe print
     before the records of the sessions ranked below it.
   - With a time window, a title, summary or project name now matches as

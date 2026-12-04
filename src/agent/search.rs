@@ -8,7 +8,9 @@ use crate::agent::protocol::{
     CalledParts, budget_atom, cut_short, decimal_digits, flags_showing, full_atom,
     protocol_snippet, smallest_budget_fitting, title_for_conversation,
 };
-use crate::agent::refs::{AgentConversationKey, MessageRange, ResolvedConversation, ThreadRange};
+use crate::agent::refs::{
+    AgentConversationKey, MessageRange, ResolvedConversation, Thread, ThreadRange,
+};
 use crate::agent::retrieval::{
     AgentHitRenderOptions, AgentHitSource, AgentRetrievalOptions, AgentSearchHit as RetrievalHit,
     AgentTranscriptSearchTarget, LineFacts, format_evidence_preview, preview_after_call,
@@ -1302,9 +1304,10 @@ pub fn run_global_lexical_search_reporting(
 
 /// The group listing `ranked`, a session without hits, when its title,
 /// summary or project contains a term: at its ranking score, with a recipe
-/// reading its first messages inside `window`. `places` contains the
-/// session's own messages. `None` when none of the fields contains a term or
-/// none of the session's own messages is inside `window`.
+/// reading its first messages inside `window`: the session's own, else a
+/// sub-agent's. `places` contains the session's own messages and the thread
+/// of its first message inside `window`. `None` when none of the fields
+/// contains a term or none of the placed messages is inside `window`.
 fn group_without_hits(
     ranked: RankedSession,
     conversation: &Conversation,
@@ -1330,7 +1333,10 @@ fn group_without_hits(
         field_match: Some(FieldMatch {
             fields: ranked.matched_fields,
             first_message: first_messages,
-            render_options: AgentHitRenderOptions::default(),
+            render_options: AgentHitRenderOptions {
+                subagents: first_messages.hit.thread != Thread::Parent,
+                ..AgentHitRenderOptions::default()
+            },
             flat_place: None,
         }),
     })

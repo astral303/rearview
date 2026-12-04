@@ -689,13 +689,14 @@ mod tests {
             let mut queries_with_evidence = 0;
             for query in QUERIES {
                 let parsed = ParsedQuery::parse(query);
-                let read_from_memory = build_lexical_evidence(&cached[0], Some(held), &parsed);
+                let read_from_memory =
+                    build_lexical_evidence(&cached[0], Some(held), None, &parsed);
                 queries_with_evidence += usize::from(read_from_memory.is_some());
                 assert_eq!(
                     context_line(&cached[0], read_from_memory, 80),
                     context_line(
                         &original[0],
-                        build_lexical_evidence(&original[0], None, &parsed),
+                        build_lexical_evidence(&original[0], None, None, &parsed),
                         80
                     ),
                     "{} {query:?}: the context line is the parsed session's",
@@ -1158,7 +1159,7 @@ mod tests {
                 let line = |row: &Conversation, texts| {
                     context_line(
                         row,
-                        build_lexical_evidence(row, texts, &parsed_query),
+                        build_lexical_evidence(row, texts, None, &parsed_query),
                         width,
                     )
                 };

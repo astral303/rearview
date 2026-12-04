@@ -507,12 +507,24 @@ pub struct ViewStop {
     pub rank: usize,
 }
 
-/// The first block a passage without a stop shows: the block an open at
-/// the passage scrolls to the top.
+/// The block an open at a passage without a stop scrolls to the top, and
+/// the line of the block it then scrolls onto the screen.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct PassageStart {
     pub place: crate::tui::viewer::StopPlace,
     pub kind: crate::tui::viewer::StopBlockKind,
+    /// `None` for the passage's first shown block.
+    pub line: Option<PassageLine>,
+}
+
+/// A line of a passage's block that isn't one of the search's stops: the
+/// rule of the passage's lines it was found under, and its rank among the
+/// lines of that rule drawn before it in the same rows, as
+/// [`ViewStop::rank`] counts.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PassageLine {
+    pub rule: crate::search::lexical::stops::StopRule,
+    pub rank: usize,
 }
 
 /// The steps left to show the current stop's block.

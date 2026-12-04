@@ -313,6 +313,7 @@ impl SearchWorkerState {
             ListSearchMode::Semantic => ShownWithResults {
                 evidence: list_line::evidence_without_lines(
                     conversations,
+                    &self.searchable,
                     &self.texts,
                     &results,
                     &HashMap::new(),
