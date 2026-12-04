@@ -2082,6 +2082,210 @@ fn summary_match_with_only_subagent_messages_inside_window_is_printed_where_list
 }
 
 #[test]
+fn summary_match_with_subagent_then_own_message_inside_window_opens_at_own_with_thinking_shown() {
+    let home = ClaudeHome::new();
+    let transcript = home.write_records(
+        "surveyed",
+        &[
+            json!({"type": "summary", "summary": "Granite quarry survey", "leafUuid": "leaf"}),
+            prompt(0, "start the work"),
+            reply(1, json!([{"type": "text", "text": "Started."}])),
+            json!({
+                "type": "user",
+                "timestamp": "2026-10-01T12:20:00Z",
+                "message": {"role": "user", "content": "check the samples"},
+            }),
+        ],
+    );
+    home.write_subagent(
+        &transcript,
+        "explore",
+        10,
+        &["map the site", "note the samples"],
+    );
+    let after = october_1_at(5, 0);
+
+    let (_cache, mut app) = list_searching_from(&home, after, "granite");
+    let lines = drawn_list_rows_at(&app, 100);
+    app.show_thinking = true;
+    open_selected_result(&mut app);
+    let output = agent_search_from(&home, after, "granite");
+
+    assert!(
+        lines
+            .iter()
+            .any(|line| line.starts_with(" ▌ Granite quarry survey check the samples")),
+        "the row shows the session's own first message inside the window: {lines:#?}"
+    );
+    assert!(
+        first_recipe_ref(&output).ends_with(":m3"),
+        "the recipe reads the session's own m3: {output}"
+    );
+    assert!(
+        view(&app).show_thinking,
+        "the viewer shows sub-agents' messages"
+    );
+    assert!(
+        focused_message_text(&app).contains("check the samples"),
+        "the list opens at the session's own message, not the sub-agent's before it: {:?}",
+        focused_message_text(&app)
+    );
+}
+
+#[test]
+fn most_terms_line_inside_window_is_where_list_opens_and_agent_search_hits() {
+    let home = ClaudeHome::new();
+    home.write(
+        "spread",
+        10,
+        &[
+            "survey the granite quarry",
+            "plan the trip",
+            "map the granite site",
+            "check the quarry",
+        ],
+    );
+    // From the second message on: the line of both words is before it.
+    let after = october_1_at(10, 1);
+
+    let (_cache, mut app) = list_searching_from(&home, after, "granite quarry");
+    assert!(
+        drawn_list_rows_at(&app, 120)
+            .iter()
+            .any(|line| line.starts_with(" ▌ said    map the granite site")),
+        "the row shows m3's line, the first inside the window with the most words: {:#?}",
+        drawn_list_rows_at(&app, 120)
+    );
+    open_selected_result(&mut app);
+    let output = agent_search_from(&home, after, "granite quarry");
+
+    assert!(
+        focused_message_text(&app).contains("map the granite site"),
+        "the list opens at the row's line, not at the window's first message: {:?}",
+        focused_message_text(&app)
+    );
+    assert_eq!(
+        view(&app).search_stops.position,
+        StopPosition::Before(1),
+        "the search is after m1's stop, the session's one stop"
+    );
+    assert!(
+        status_bar(&app).contains("/ words: granite quarry  0/1  "),
+        "the bar shows the search before a stop: {:?}",
+        status_bar(&app)
+    );
+    assert!(
+        output.lines().any(|line| line.starts_with("hit ")
+            && line.contains(" terms=1/2 ")
+            && line.ends_with(" | map the granite site")),
+        "agent search hits the line the row shows: {output}"
+    );
+    let hit = output
+        .lines()
+        .find(|line| line.starts_with("read ref="))
+        .and_then(|recipe| crate::agent::test_support::atom(recipe, "hit"));
+    assert_eq!(
+        hit,
+        Some("m3"),
+        "the hit is m3, the message the list opens at: {output}"
+    );
+}
+
+/// A session whose window holds two runs, m2 and m4, opened at m4's line
+/// "map the granite site": the query's stops are m1, m3 and m5, and m3's is
+/// between the runs.
+fn opened_at_line_after_stop_between_runs(home: &ClaudeHome) -> (TemporaryCacheDirectory, App) {
+    home.write_records(
+        "runs",
+        &[
+            prompt(0, "survey the granite quarry"),
+            prompt(10, "plan the trip"),
+            prompt(50, "check the granite quarry"),
+            prompt(20, "map the granite site\nreach the quarry"),
+            prompt(55, "test the granite quarry"),
+        ],
+    );
+    let (cache, environment) = caching_environment(home);
+    let rows = cached_rows(home, &environment);
+    let mut app = app_reading(rows, environment);
+    receive_until(&mut app, |app| !app.is_reading_search_texts());
+    app.set_list_window(TimeFilter {
+        after: Some(october_1_at(0, 10)),
+        before: Some(october_1_at(0, 30)),
+    });
+    type_into(&mut app, "granite quarry");
+    settle_lines_and_counts(&mut app);
+    open_selected_result(&mut app);
+    assert!(
+        focused_message_text(&app).contains("map the granite site"),
+        "the session opens at m4's line: {:?}",
+        focused_message_text(&app)
+    );
+    (cache, app)
+}
+
+#[test]
+fn next_match_from_most_terms_line_goes_to_first_stop_after_the_line() {
+    let home = ClaudeHome::new();
+    let (_cache, mut app) = opened_at_line_after_stop_between_runs(&home);
+
+    press(&mut app, KeyCode::Char('n'));
+    finish_view_render(&mut app, VIEWPORT);
+
+    assert!(
+        current_stop_text(&app).contains("test the granite quarry"),
+        "`n` goes to m5's stop, after the line, not to m3's between the runs: {:?}",
+        current_stop_text(&app)
+    );
+}
+
+#[test]
+fn previous_match_from_most_terms_line_goes_to_stop_between_runs() {
+    let home = ClaudeHome::new();
+    let (_cache, mut app) = opened_at_line_after_stop_between_runs(&home);
+
+    press(&mut app, KeyCode::Char('N'));
+    finish_view_render(&mut app, VIEWPORT);
+
+    assert!(
+        current_stop_text(&app).contains("check the granite quarry"),
+        "`N` goes to m3's stop, between the runs, not to m1's before them: {:?}",
+        current_stop_text(&app)
+    );
+}
+
+#[test]
+fn most_terms_line_below_screen_in_long_message_opens_on_screen() {
+    let home = ClaudeHome::new();
+    let steps = (1..=40)
+        .map(|step| format!("step {step}"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let long = format!("{steps}\nmap the granite site");
+    home.write(
+        "long",
+        10,
+        &["survey the granite quarry", &long, "check the quarry"],
+    );
+    let after = october_1_at(10, 1);
+
+    let (_cache, mut app) = list_searching_from(&home, after, "granite quarry");
+    open_selected_result(&mut app);
+
+    let state = view(&app);
+    let screen = state.scroll_offset..(state.scroll_offset + VIEWPORT).min(state.total_lines);
+    let shown = state.rendered_lines[screen]
+        .iter()
+        .map(|line| line.text())
+        .collect::<Vec<_>>();
+    assert!(
+        shown.iter().any(|row| row.contains("map the granite site")),
+        "the line 40 rows into its message shows: {shown:#?}"
+    );
+    assert_eq!(state.search_stops.position, StopPosition::Before(1));
+}
+
+#[test]
 fn summary_match_shows_window_first_message_where_list_opens_and_agent_search_reads() {
     let home = ClaudeHome::new();
     home.write_records(

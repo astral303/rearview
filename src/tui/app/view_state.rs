@@ -1,25 +1,25 @@
 use super::session_store::{FinishedRefresh, ReadCause, SessionCopy};
 use super::text_block_focus::list_of_item;
 use super::viewer_render::Rendered;
-use super::viewer_search::{CarriedSearch, SearchedTexts};
+use super::viewer_search::{CarriedSearch, SearchedTexts, find_stops_among};
 use super::{
     App, AppMode, CopyIdentity, CountHighlight, DialogMode, Focus, HeaderRow, KeptPosition,
-    OpenSessionStatus, PassageStart, PendingRender, PendingViewSearch, RowsRead, StopPosition,
-    StopReveal, StopsArrival, TextBlockFocus, ViewSearchMode, ViewSpot, ViewState, ViewStop,
-    ViewStops,
+    OpenSessionStatus, PassageLine, PassageStart, PendingRender, PendingViewSearch, RowsRead,
+    StopPosition, StopReveal, StopsArrival, TextBlockFocus, ViewSearchMode, ViewSpot, ViewState,
+    ViewStop, ViewStops,
 };
 use crate::history::provider::{RenamedTitle, SessionRead, SessionTitle, TitleAndSummary};
 use crate::history::sqlite_cache::{AdoptedCopy, EntryHashes, Publication, SessionAddress};
 use crate::history::{Conversation, InteractiveCache, InteractiveRead, Source};
 use crate::log_entry::{LogEntry, RECAP_LABEL};
-use crate::search::lexical::stops::{SessionStops, StopFinder, StopQuery};
+use crate::search::lexical::stops::{SessionStops, Stop, StopFinder, StopQuery, StopRule};
 use crate::search::query::QueryKind;
 use crate::tui::ui;
 use crate::tui::viewer::{
     BlockLocation, CallArea, CallPart, CallRange, ConversationTail, DetailCall, EntryRelocation,
     MessageInPlace, MessageRange, ParsedConversation, RenderOptions, RenderedConversation,
     RenderedLine, ReplacedEntries, ReplacedRows, RereadConversation, RowsToRender, ShownRender,
-    ShownRows, StopBlockKind, StopPlace, StopTexts, ToolOutputId, ViewedConversation,
+    ShownRows, StopBlockKind, StopPlace, StopText, StopTexts, ToolOutputId, ViewedConversation,
     drawn_block_order, entry_rendering_alone, message_showing,
     parse_conversation_file_interactively, render_message_in_place,
     reread_conversation_interactively, row_content_column, splice_tail, stop_line_rows,
@@ -440,10 +440,28 @@ pub(super) struct OpenedRow {
 #[derive(Clone, Debug)]
 pub(super) struct CarriedQuery {
     pub(super) query: String,
-    /// The runs of messages of the result's passage, where the open goes: a
-    /// semantic result's passage, or under the list's window the result's
-    /// runs of messages inside it. `None` opens at the query's first stop.
-    pub(super) passage: Option<Arc<[crate::agent::refs::MessageRange]>>,
+    /// The result's passage, where the open goes. `None` opens at the
+    /// query's first stop.
+    pub(super) passage: Option<CarriedPassage>,
+}
+
+/// The passage of a result an open goes to: a semantic result's passage, or
+/// under the list's window the result's runs of messages inside it.
+#[derive(Clone, Debug)]
+pub(super) struct CarriedPassage {
+    pub(super) runs: Arc<[crate::agent::refs::MessageRange]>,
+    pub(super) without_stop: PassageWithoutStop,
+}
+
+/// The place an open goes to in a passage without a stop.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum PassageWithoutStop {
+    /// The passage's first shown block: a semantic result's passage.
+    FirstBlock,
+    /// The passage's first line by precedence of those containing the most
+    /// terms, the line the list's row shows under its window; the first
+    /// shown block without a line containing a term.
+    MostTermsLine,
 }
 
 impl OpenedRow {
@@ -472,7 +490,7 @@ impl OpenedRow {
             &self.publication,
             self.carried
                 .as_ref()
-                .and_then(|carried| carried.passage.as_deref()),
+                .and_then(|carried| Some(&*carried.passage.as_ref()?.runs)),
         ))
     }
 }
@@ -509,38 +527,76 @@ pub(super) struct OpeningSearch {
 enum OpeningTarget {
     /// The stop at this index.
     Stop(usize),
-    /// The first block a passage without a stop shows, and the place to
-    /// reveal while thinking hides every entry of the passage.
+    /// The place a passage without a stop opens at, and the places to reveal
+    /// while thinking hides it.
     PassageStart {
         start: PassageStart,
-        reveal: Option<StopPlace>,
+        reveal: Vec<StopPlace>,
     },
 }
 
 impl OpeningTarget {
-    /// The first stop by precedence among the stops in `passage_entries`;
-    /// without one, the first block of the passage's first entry a render
-    /// with `show_thinking` draws, or else of its first entry, revealed.
+    /// The first stop by precedence among the stops in `passage_entries`.
+    /// Without one, the place `without_stop` names: the passage's first line
+    /// by precedence of those containing the most terms, revealed; or the
+    /// first block of the passage's first entry of the session's own thread
+    /// a render with `show_thinking` draws, or else of that first entry,
+    /// revealed. A passage without an entry of the session's own thread
+    /// opens at a sub-agent's entry the same way.
     fn in_passage(
         conversation: &ParsedConversation,
         search: &CarriedSearch,
         passage_entries: &[usize],
+        without_stop: PassageWithoutStop,
         show_thinking: bool,
     ) -> Self {
         let texts = search.texts.texts();
-        let first_in_passage = search.stops.first_by_precedence_among(|stop| {
+        let is_in_passage = |text: usize| {
             passage_entries
-                .binary_search(&texts[stop.text].place.entry_index)
+                .binary_search(&texts[text].place.entry_index)
                 .is_ok()
-        });
+        };
+        let first_in_passage = search
+            .stops
+            .first_by_precedence_among(|stop| is_in_passage(stop.text));
         if let Some(index) = first_in_passage {
             return Self::Stop(index);
         }
-        let first_entry = passage_entries[0];
-        let (entry, reveal) = match first_entry_drawn(conversation, passage_entries, show_thinking)
+        if without_stop == PassageWithoutStop::MostTermsLine
+            && let Some((line, rule)) = first_most_terms_line(search, is_in_passage)
         {
-            Some(entry) => (entry, None),
-            None => (first_entry, Some(StopPlace::first_of(first_entry))),
+            let reveal = if show_thinking {
+                Vec::new()
+            } else {
+                blocks_hidden_with_thinking(conversation, &line)
+            };
+            let start = PassageStart {
+                place: line.place,
+                kind: line.kind,
+                line: Some(PassageLine {
+                    rule,
+                    rank: line.rank,
+                }),
+            };
+            return Self::PassageStart { start, reveal };
+        }
+        let own_entries = passage_entries
+            .iter()
+            .copied()
+            .filter(|&entry_index| {
+                conversation
+                    .entry(entry_index)
+                    .is_some_and(|entry| !is_subagent_entry(entry))
+            })
+            .collect::<Vec<_>>();
+        let entries = if own_entries.is_empty() {
+            passage_entries
+        } else {
+            &own_entries
+        };
+        let (entry, reveal) = match first_entry_drawn(conversation, entries, show_thinking) {
+            Some(entry) => (entry, Vec::new()),
+            None => (entries[0], vec![StopPlace::first_of(entries[0])]),
         };
         Self::PassageStart {
             start: first_block_shown(&search.texts, entry, show_thinking),
@@ -563,42 +619,43 @@ impl OpeningSearch {
     /// the thread that read it, before its first render.
     ///
     /// The open goes to the first stop by precedence among the stops in
-    /// `passage_entries`, a result's passage; without one, to the
-    /// passage's first shown block, the search before the next stop.
-    /// Without passage entries, it goes to the query's first stop.
+    /// `passage_entries`, a result's passage; without one, to the place
+    /// `without_stop` names, the search before the next stop. Without
+    /// passage entries, it goes to the query's first stop.
     fn find(
         conversation: &ParsedConversation,
         query: String,
         passage_entries: &[usize],
+        without_stop: PassageWithoutStop,
         mut options: RenderOptions,
     ) -> Self {
         let search = CarriedSearch::find(conversation, query);
         let mut stops = ViewStops::of(&search.texts, &search.stops);
-        let target = match passage_entries.first() {
-            Some(&first_entry) => {
-                let target = OpeningTarget::in_passage(
-                    conversation,
-                    &search,
-                    passage_entries,
-                    options.show_thinking,
-                );
-                stops.position = match target {
-                    OpeningTarget::Stop(index) => StopPosition::On(index),
-                    OpeningTarget::PassageStart { .. } => StopPosition::Before(
-                        stops
-                            .stops
-                            .partition_point(|stop| stop.place.entry_index <= first_entry),
-                    ),
-                };
-                Some(target)
-            }
-            None => stops.current_index().map(OpeningTarget::Stop),
+        let target = if passage_entries.is_empty() {
+            stops.current_index().map(OpeningTarget::Stop)
+        } else {
+            let target = OpeningTarget::in_passage(
+                conversation,
+                &search,
+                passage_entries,
+                without_stop,
+                options.show_thinking,
+            );
+            stops.position = match &target {
+                OpeningTarget::Stop(index) => StopPosition::On(*index),
+                OpeningTarget::PassageStart { start, .. } => StopPosition::Before(
+                    stops
+                        .stops
+                        .partition_point(|stop| stop.place.entry_index <= start.place.entry_index),
+                ),
+            };
+            Some(target)
         };
         let revealed_blocks = match &target {
             Some(OpeningTarget::Stop(index)) if !options.show_thinking => {
                 blocks_hidden_with_thinking(conversation, &stops.stops[*index])
             }
-            Some(OpeningTarget::PassageStart { reveal, .. }) => reveal.iter().copied().collect(),
+            Some(OpeningTarget::PassageStart { reveal, .. }) => reveal.clone(),
             _ => Vec::new(),
         };
         options
@@ -619,6 +676,23 @@ impl OpeningSearch {
             passage_start,
         }
     }
+}
+
+/// The first line by precedence of the lines containing the most terms of
+/// `search`'s query among its texts `is_in_passage` accepts, given each
+/// text's index, with the rule it was found under; `None` when none of them
+/// contains a term. The list's row shows this line for a result without a
+/// line of every term inside the list's window.
+fn first_most_terms_line(
+    search: &CarriedSearch,
+    is_in_passage: impl Fn(usize) -> bool,
+) -> Option<(ViewStop, StopRule)> {
+    let lines = find_stops_among(&search.texts, &search.query, is_in_passage);
+    let first = lines.first_by_precedence()?;
+    Some((
+        ViewStop::ranked_among(&search.texts, &lines.stops, first),
+        lines.rule,
+    ))
 }
 
 /// The first of `entries` a render with `show_thinking` draws before any
@@ -653,10 +727,12 @@ fn first_block_shown(texts: &StopTexts, entry_index: usize, show_thinking: bool)
             PassageStart {
                 place: StopPlace::first_of(entry_index),
                 kind: StopBlockKind::Text,
+                line: None,
             },
             |text| PassageStart {
                 place: text.place,
                 kind: text.kind,
+                line: None,
             },
         )
 }
@@ -719,10 +795,16 @@ impl ViewerRead<RowRead> {
             let read = row.read(&cache);
             let carried = row.carried.take().and_then(|carried| {
                 let viewed = read.as_ref()?.copy()?;
+                let without_stop = carried
+                    .passage
+                    .map_or(PassageWithoutStop::FirstBlock, |passage| {
+                        passage.without_stop
+                    });
                 Some(OpeningSearch::find(
                     &viewed.conversation,
                     carried.query,
                     &viewed.passage_entries,
+                    without_stop,
                     options,
                 ))
             });
@@ -1767,7 +1849,8 @@ impl App {
     /// Scroll the first row of `start`'s block to the top, as a stop's
     /// block shows ([`stop_area`]), and focus its message and its call. A
     /// metadata row's block is the rows between the messages around it, and
-    /// doesn't focus a message.
+    /// doesn't focus a message. When `start` names a line below the screen,
+    /// scroll on until it shows at the bottom.
     fn show_passage_start(state: &mut ViewState, start: PassageStart, viewport_height: usize) {
         let block = ViewStop {
             place: start.place,
@@ -1778,10 +1861,22 @@ impl App {
         let Some(area) = stop_area(state, &block) else {
             return;
         };
-        state.scroll_offset = area
-            .rows
-            .start
-            .min(state.total_lines.saturating_sub(viewport_height));
+        let line_end = start.line.and_then(|line| {
+            let query = StopQuery::parse(&state.search_query);
+            let rows = stop_line_rows(
+                &state.rendered_lines,
+                area.rows.clone(),
+                row_content_column(state.show_timing),
+                line.rank,
+                query.finder().stop_line_test(line.rule),
+            )?;
+            Some(rows.end)
+        });
+        let top = match line_end {
+            Some(end) if end > area.rows.start + viewport_height => end - viewport_height,
+            _ => area.rows.start,
+        };
+        state.scroll_offset = top.min(state.total_lines.saturating_sub(viewport_height));
         if let Some(message) = area.message {
             state.message_nav_active = true;
             state.focus = Some(Focus {
@@ -3404,29 +3499,67 @@ fn capture_anchor(
     })
 }
 
+/// The rows a stop's text draws in, which [`ViewStop::rank`] counts the
+/// stops of: a call's or a result's block, a prompt's or reply's text in its
+/// entry, or its entry's thinking.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+struct StopRows {
+    kind: StopBlockKind,
+    entry_index: usize,
+    /// The block of a call or a result.
+    block_index: Option<usize>,
+}
+
+impl StopRows {
+    fn of(text: &StopText) -> Self {
+        Self {
+            kind: text.kind,
+            entry_index: text.place.entry_index,
+            block_index: matches!(text.kind, StopBlockKind::Call | StopBlockKind::Result)
+                .then_some(text.place.block_index),
+        }
+    }
+}
+
+impl ViewStop {
+    /// `stop`, on `text`, ranked `rank` among the stops drawn before it in
+    /// the same rows.
+    fn on(text: &StopText, stop: &Stop, rank: usize) -> Self {
+        Self {
+            place: text.place,
+            kind: text.kind,
+            line: stop.line.clone(),
+            rank,
+        }
+    }
+
+    /// `stops[index]`, a stop on `texts`, ranked among the stops before it.
+    fn ranked_among(texts: &StopTexts, stops: &[Stop], index: usize) -> Self {
+        let texts = texts.texts();
+        let rows = |stop: &Stop| StopRows::of(&texts[stop.text]);
+        let stop = &stops[index];
+        let rank = stops[..index]
+            .iter()
+            .filter(|earlier| rows(earlier) == rows(stop))
+            .count();
+        Self::on(&texts[stop.text], stop, rank)
+    }
+}
+
 impl ViewStops {
     /// The stops `session` found in `texts`, each ranked among the earlier
     /// stops drawn in the same rows: a call's or a result's among its
     /// block's, a prompt's or reply's text among its entry's text, thinking
     /// among its entry's thinking.
     fn of(texts: &StopTexts, session: &SessionStops) -> Self {
-        let mut earlier: HashMap<(StopBlockKind, usize, Option<usize>), usize> = HashMap::new();
+        let mut earlier: HashMap<StopRows, usize> = HashMap::new();
         let stops = session
             .stops
             .iter()
             .map(|stop| {
                 let text = &texts.texts()[stop.text];
-                let block = matches!(text.kind, StopBlockKind::Call | StopBlockKind::Result)
-                    .then_some(text.place.block_index);
-                let rank = earlier
-                    .entry((text.kind, text.place.entry_index, block))
-                    .or_default();
-                let view_stop = ViewStop {
-                    place: text.place,
-                    kind: text.kind,
-                    line: stop.line.clone(),
-                    rank: *rank,
-                };
+                let rank = earlier.entry(StopRows::of(text)).or_default();
+                let view_stop = ViewStop::on(text, stop, *rank);
                 *rank += 1;
                 view_stop
             })
@@ -3515,15 +3648,23 @@ fn blocks_hidden_with_thinking(
 /// message or a recap.
 fn is_shown_only_with_thinking(entry: &LogEntry) -> bool {
     match entry {
-        LogEntry::User {
-            parent_tool_use_id, ..
-        }
-        | LogEntry::Assistant {
-            parent_tool_use_id, ..
-        } => parent_tool_use_id.is_some(),
         LogEntry::PiMetadata { label, .. } => label == RECAP_LABEL,
-        _ => false,
+        entry => is_subagent_entry(entry),
     }
+}
+
+/// True for a sub-agent's prompt or reply.
+fn is_subagent_entry(entry: &LogEntry) -> bool {
+    matches!(
+        entry,
+        LogEntry::User {
+            parent_tool_use_id: Some(_),
+            ..
+        } | LogEntry::Assistant {
+            parent_tool_use_id: Some(_),
+            ..
+        }
+    )
 }
 
 /// Reveal the blocks of `stop` that show with thinking alone. True when any

@@ -3,7 +3,8 @@
 //! drawing thread keeps reading keys while it runs.
 
 use super::latest_request::LatestRequestWorker;
-use crate::search::lexical::stops::{SessionStops, StopQuery};
+use crate::search::SearchOrigin;
+use crate::search::lexical::stops::{SessionStops, Stop, StopQuery};
 use crate::tui::viewer::{ParsedConversation, StopTexts};
 use std::sync::Arc;
 use std::time::Duration;
@@ -19,9 +20,49 @@ pub(super) fn find_stops(
     query: &str,
     keep_going: &dyn Fn() -> bool,
 ) -> Option<SessionStops> {
+    stops_in(texts.origins_and_texts(), query, keep_going)
+}
+
+/// The stops of `query` in the texts of `texts` that `is_searched` accepts,
+/// given each text's index; each stop's text is numbered as in `texts`.
+pub(super) fn find_stops_among(
+    texts: &StopTexts,
+    query: &str,
+    is_searched: impl Fn(usize) -> bool,
+) -> SessionStops {
+    let texts = texts.texts();
+    let searched = (0..texts.len())
+        .filter(|&index| is_searched(index))
+        .collect::<Vec<_>>();
+    let found = stops_in(
+        searched
+            .iter()
+            .map(|&index| (texts[index].origin, texts[index].text.as_str())),
+        query,
+        &|| true,
+    )
+    .expect("a search that keeps going ends");
+    SessionStops {
+        rule: found.rule,
+        stops: found
+            .stops
+            .into_iter()
+            .map(|stop| Stop {
+                text: searched[stop.text],
+                ..stop
+            })
+            .collect(),
+    }
+}
+
+fn stops_in<'t>(
+    origins_and_texts: impl Iterator<Item = (SearchOrigin, &'t str)>,
+    query: &str,
+    keep_going: &dyn Fn() -> bool,
+) -> Option<SessionStops> {
     StopQuery::parse(query)
         .finder()
-        .session_stops(texts.origins_and_texts(), keep_going)
+        .session_stops(origins_and_texts, keep_going)
 }
 
 /// The list's query an open carries into the viewer, with the texts of the
