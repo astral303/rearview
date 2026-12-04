@@ -511,25 +511,36 @@ impl HitPlaces {
         })
     }
 
-    /// The addresses of a recipe reading the first run of the session's own
-    /// messages that `is_inside` accepts: a hit on the run's first message,
-    /// and the run's last message as the last it may read. `is_inside` is
-    /// given each message's ordinal. `None` when it doesn't accept any of the
-    /// session's own messages.
+    /// The addresses of a recipe reading the first run of messages that
+    /// `is_inside` accepts, of the session's own thread, else of the placed
+    /// sub-agent thread whose accepted message comes first: a hit on the
+    /// run's first message, and the run's last message as the last it may
+    /// read. `is_inside` is given each message's ordinal. `None` when it
+    /// doesn't accept any placed thread's message.
     pub fn first_message_addresses(
         &self,
         is_inside: impl Fn(usize) -> bool,
     ) -> Option<HitAddresses> {
-        let own_messages = self.threads.get(&Thread::Parent)?;
-        let first = own_messages
-            .iter()
-            .position(|&ordinal| is_inside(ordinal))?;
-        let run_length = own_messages[first..]
+        let first_inside =
+            |ordinals: &[usize]| ordinals.iter().position(|&ordinal| is_inside(ordinal));
+        let (thread, ordinals, first) = self
+            .threads
+            .get(&Thread::Parent)
+            .and_then(|own| Some((Thread::Parent, own, first_inside(own)?)))
+            .or_else(|| {
+                self.threads
+                    .iter()
+                    .filter_map(|(&thread, ordinals)| {
+                        Some((thread, ordinals, first_inside(ordinals)?))
+                    })
+                    .min_by_key(|&(_, ordinals, first)| ordinals[first])
+            })?;
+        let run_length = ordinals[first..]
             .iter()
             .take_while(|&&ordinal| is_inside(ordinal))
             .count();
         Some(HitAddresses {
-            hit: ThreadRange::one(Thread::Parent, first + 1),
+            hit: ThreadRange::one(thread, first + 1),
             last_readable: first + run_length,
         })
     }
@@ -833,6 +844,45 @@ mod tests {
             None,
             "a message left out of the places doesn't get an address"
         );
+    }
+
+    /// The recipe of a session listed without hits, reading one message
+    /// after the first of the messages whose ordinals `inside` holds.
+    fn first_run_inside(places: &HitPlaces, inside: &[usize]) -> Option<String> {
+        let addresses = places.first_message_addresses(|ordinal| inside.contains(&ordinal))?;
+        let context_after = HitContext {
+            before: 0,
+            after: 1,
+        };
+        Some(addresses.recipe_range(context_after).to_string())
+    }
+
+    #[test]
+    fn first_run_inside_window_is_the_sessions_own_before_a_subagents() {
+        let places = addresses().hit_places(1..=9);
+
+        assert_eq!(
+            first_run_inside(&places, &[3, 4, 5, 7]).as_deref(),
+            Some("m2..m3"),
+            "the session's own run m2..m3 is read though alpha's m2 comes first"
+        );
+    }
+
+    #[test]
+    fn first_run_inside_window_without_own_messages_is_the_earliest_subagents() {
+        let places = addresses().hit_places(1..=9);
+
+        assert_eq!(
+            first_run_inside(&places, &[5, 6, 8]).as_deref(),
+            Some("s2:m1..m2"),
+            "beta's m1 comes before alpha's m3"
+        );
+        assert_eq!(
+            first_run_inside(&places, &[6]).as_deref(),
+            Some("s1:m3"),
+            "alpha's m3 is its thread's last message"
+        );
+        assert_eq!(first_run_inside(&places, &[]), None);
     }
 
     #[test]

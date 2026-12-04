@@ -387,18 +387,25 @@ impl HeldCopy<'_> {
     }
 
     /// The messages numbered `ordinals`, each whole, as the viewer shows
-    /// them, read through the index on the message numbers, with their
-    /// places for the addresses of hits on them. `path` is the session's
+    /// them, read through the index on the message numbers, with the places
+    /// of those messages and of `also_placed`, a message placed without being
+    /// read, for the addresses of hits on them. `path` is the session's
     /// transcript.
     pub(crate) fn agent_messages(
         &self,
         path: &Path,
         ordinals: &[usize],
+        also_placed: Option<usize>,
     ) -> Result<crate::agent::search::SearchedTranscript> {
         let stored = entries::read_messages(self.connection, self.session, self.places, ordinals)?;
+        let placed = ordinals
+            .iter()
+            .copied()
+            .chain(also_placed)
+            .collect::<Vec<_>>();
         Ok(crate::agent::search::SearchedTranscript {
             transcript: crate::agent::transcript::AgentTranscript::from_stored(path, stored)?,
-            places: entries::read_hit_places(self.connection, self.session, ordinals)?,
+            places: entries::read_hit_places(self.connection, self.session, &placed)?,
             copy_generation: Some(self.generation),
             lines: None,
         })

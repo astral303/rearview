@@ -1958,6 +1958,122 @@ fn lexical_result_opens_at_stop_inside_window_not_between_its_runs() {
     );
 }
 
+/// `home`'s sessions listed over a session cache under the list's window
+/// from `after` on, with `query` typed, once its lines and counts are found.
+fn list_searching_from(
+    home: &ClaudeHome,
+    after: chrono::DateTime<crate::clock::Zone>,
+    query: &str,
+) -> (TemporaryCacheDirectory, App) {
+    let (cache, environment) = caching_environment(home);
+    let rows = cached_rows(home, &environment);
+    let mut app = app_reading(rows, environment);
+    receive_until(&mut app, |app| !app.is_reading_search_texts());
+    app.set_list_window(TimeFilter {
+        after: Some(after),
+        before: None,
+    });
+    type_into(&mut app, query);
+    settle_lines_and_counts(&mut app);
+    (cache, app)
+}
+
+/// Enter on the selected result, with the viewer shown.
+fn open_selected_result(app: &mut App) {
+    press(app, KeyCode::Enter);
+    assert!(finish_pending_open(app, FRAME_WIDTH));
+    finish_view_render(app, VIEWPORT);
+}
+
+/// The output of `agent <args>` over `home`'s sessions, run on a thread of
+/// its own: the test's thread is the TUI's drawing thread, which doesn't
+/// open the session cache's waiting reader.
+fn agent_output(home: &ClaudeHome, args: &[&str]) -> String {
+    std::thread::scope(|scope| {
+        scope
+            .spawn(|| {
+                crate::agent::service::AgentService::new(home.environment())
+                    .execute(crate::agent::test_support::agent_command(args))
+                    .unwrap()
+            })
+            .join()
+            .unwrap()
+    })
+}
+
+/// The output of `agent search <query> --after <after>` over `home`'s
+/// sessions.
+fn agent_search_from(
+    home: &ClaudeHome,
+    after: chrono::DateTime<crate::clock::Zone>,
+    query: &str,
+) -> String {
+    let after = after.format("%Y-%m-%dT%H:%M:%S").to_string();
+    agent_output(home, &["search", query, "--after", &after])
+}
+
+/// The `ref=` of the first `read` recipe of `output`, an `agent search`.
+fn first_recipe_ref(output: &str) -> &str {
+    output
+        .lines()
+        .find(|line| line.starts_with("read ref="))
+        .and_then(|recipe| crate::agent::test_support::atom(recipe, "ref"))
+        .unwrap_or_else(|| panic!("the output has a `read` recipe:\n{output}"))
+}
+
+/// The ref of `recipe_ref`'s first message: the ref with the end of its
+/// range cut off.
+fn first_message_of(recipe_ref: &str) -> &str {
+    recipe_ref
+        .split_once("..")
+        .map_or(recipe_ref, |(first, _)| first)
+}
+
+#[test]
+fn summary_match_with_only_subagent_messages_inside_window_is_printed_where_list_opens() {
+    let home = ClaudeHome::new();
+    let transcript = home.write_records(
+        "surveyed",
+        &[
+            json!({"type": "summary", "summary": "Granite quarry survey", "leafUuid": "leaf"}),
+            prompt(0, "start the work"),
+            reply(1, json!([{"type": "text", "text": "Started."}])),
+        ],
+    );
+    home.write_subagent(
+        &transcript,
+        "explore",
+        10,
+        &["map the site", "note the samples"],
+    );
+    let after = october_1_at(5, 0);
+
+    let (_cache, mut app) = list_searching_from(&home, after, "granite");
+    assert_eq!(app.filtered.len(), 1, "the list shows the session");
+    open_selected_result(&mut app);
+    let output = agent_search_from(&home, after, "granite");
+
+    assert!(
+        focused_message_text(&app).contains("map the site"),
+        "the list opens at the sub-agent's first message inside the window: {:?}",
+        focused_message_text(&app)
+    );
+    assert!(
+        output.contains(" hits=0 total=0 matched-in=summary : Granite quarry survey\n"),
+        "agent search prints the session matched in its summary: {output}"
+    );
+    let recipe_ref = first_recipe_ref(&output);
+    assert!(
+        recipe_ref.ends_with(":s1:m1..m2"),
+        "the recipe reads the sub-agent's messages inside the window: {output}"
+    );
+    let first_message = agent_output(&home, &["read", first_message_of(recipe_ref)]);
+    assert!(
+        first_message.contains("map the site") && !first_message.contains("note the samples"),
+        "the recipe's first message is the one the list opens at: {first_message}"
+    );
+}
+
 #[test]
 fn quoted_only_semantic_result_under_list_window_opens_at_stop_inside_it() {
     let home = ClaudeHome::new();

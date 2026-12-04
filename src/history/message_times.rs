@@ -103,6 +103,11 @@ impl MessageTimes {
         ranges
     }
 
+    /// The first message inside `window`; `None` when none of them is.
+    pub fn first_within(&self, window: &TimeFilter) -> Option<usize> {
+        (1..=self.spans.len()).find(|&ordinal| window.contains_message(self.span(ordinal)))
+    }
+
     /// The last second of any message; `None` when no message has a time.
     pub fn last_second(&self) -> Option<i64> {
         self.last_second_within(&TimeFilter::default())
