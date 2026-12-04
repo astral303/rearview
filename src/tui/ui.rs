@@ -7,8 +7,9 @@ use crate::search::list_line::OriginStopCounts;
 use crate::search::preview::find_normalized_match_ranges;
 use crate::search::preview::{
     HighlightQuery, build_context_segments_from_ranges, build_literal_context_segments,
-    build_match_segments, build_match_segments_for_query, literal_context_texts,
-    merge_match_ranges, sanitize_preview, simple_truncate, truncate_around_ranges,
+    build_literal_context_segments_from_hits, build_match_segments, build_match_segments_for_query,
+    literal_context_texts, merge_match_ranges, sanitize_preview, simple_truncate,
+    truncate_around_ranges,
 };
 use crate::search::query::{EXACT_HINT, QueryKind};
 use crate::search::{LexicalEvidence, ListLine, SearchOrigin};
@@ -2434,9 +2435,8 @@ fn preview_and_context(
     let query_normalized = frame_inputs.query.context_text();
 
     let max_preview_len = width.saturating_sub(4 + label_width);
-    let lexical_evidence =
-        lexical_evidence.filter(|_| !semantic_mode || semantic_metadata.is_none());
-    let lexical_context = lexical_evidence.and_then(|evidence| {
+    let shown_evidence = lexical_evidence.filter(|_| !semantic_mode || semantic_metadata.is_none());
+    let lexical_context = shown_evidence.and_then(|evidence| {
         build_context_segments_from_ranges(
             &evidence.texts(conv),
             &evidence.context_ranges,
@@ -2452,7 +2452,7 @@ fn preview_and_context(
         context.clone()
     } else {
         sanitize_preview(
-            lexical_evidence.map_or(conv.preview.as_str(), |evidence| evidence.preview(conv)),
+            shown_evidence.map_or(conv.preview.as_str(), |evidence| evidence.preview(conv)),
         )
     };
     let preview = if query_normalized.is_empty() {
@@ -2467,8 +2467,9 @@ fn preview_and_context(
 
     let context = if lexical_context.is_none() && frame_inputs.query.needs_literal_context(&preview)
     {
-        build_literal_context_segments(
-            &literal_context_texts(conv),
+        literal_context_line(
+            conv,
+            lexical_evidence,
             &preview,
             frame_inputs.query,
             width.saturating_sub(4),
@@ -2478,6 +2479,27 @@ fn preview_and_context(
     };
 
     (preview, context)
+}
+
+/// The context line of the literals of `query` that `preview` doesn't
+/// contain. Under a window, when `evidence` was built from texts in memory,
+/// the line comes from the hits it found in the texts of the messages inside
+/// the window; otherwise from `conv`'s title, summary and dialogue.
+fn literal_context_line(
+    conv: &Conversation,
+    evidence: Option<&LexicalEvidence>,
+    preview: &str,
+    query: &HighlightQuery,
+    max_width: usize,
+) -> Option<String> {
+    match evidence.and_then(LexicalEvidence::literal_hits_under_window) {
+        Some((texts, found)) => {
+            build_literal_context_segments_from_hits(&texts, found, preview, query, max_width)
+        }
+        None => {
+            build_literal_context_segments(&literal_context_texts(conv), preview, query, max_width)
+        }
+    }
 }
 
 /// The row's `lines_per_item` lines, with the theme's styles applied and the

@@ -25,6 +25,18 @@ pub struct LexicalEvidence {
     body: Option<EvidenceBody>,
     /// Ranges in `title_and_summary`, then `body`, each after a separator.
     pub context_ranges: Vec<(usize, usize)>,
+    /// Under a window, the hits the evidence found of each of the query's
+    /// literals, as ranges like `context_ranges`. `None` without a window,
+    /// and for a cached row without texts in memory.
+    window_literal_hits: Option<Vec<LiteralHits>>,
+}
+
+/// One of the query's literals and the ranges of its hits in the texts of
+/// a [`LexicalEvidence`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct LiteralHits {
+    pub(crate) text: String,
+    pub(crate) ranges: Vec<(usize, usize)>,
 }
 
 /// The texts evidence reads after a row's title and summary, as ranges of
@@ -46,21 +58,35 @@ impl LexicalEvidence {
     /// The texts `context_ranges` index, `conversation` being the row the
     /// evidence was built for.
     pub(crate) fn texts<'a>(&'a self, conversation: &'a Conversation) -> SeparatedTexts<'a> {
-        let title_and_summary = self.title_and_summary();
         match &self.body {
-            Some(body) => SeparatedTexts::new(
-                title_and_summary.chain(
-                    body.text_ranges
-                        .iter()
-                        .map(|range| &body.text[range.clone()]),
-                ),
-            ),
-            None => SeparatedTexts::new(title_and_summary.chain([
+            Some(body) => self.body_texts(body),
+            None => SeparatedTexts::new(self.title_and_summary().chain([
                 conversation.full_text.as_str(),
                 conversation.agent_search_text.as_str(),
                 conversation.thinking_and_tool_call_text.as_str(),
             ])),
         }
+    }
+
+    /// Under a window, the texts the evidence read, the row's title and
+    /// summary then the texts of its messages inside the window, with the
+    /// hits it found in them of each of the query's literals. `None` without
+    /// a window, and for a cached row without texts in memory.
+    pub(crate) fn literal_hits_under_window(&self) -> Option<(SeparatedTexts<'_>, &[LiteralHits])> {
+        let body = self.body.as_ref()?;
+        let hits = self.window_literal_hits.as_deref()?;
+        Some((self.body_texts(body), hits))
+    }
+
+    /// The row's title and summary, then the texts of `body`.
+    fn body_texts<'a>(&'a self, body: &'a EvidenceBody) -> SeparatedTexts<'a> {
+        SeparatedTexts::new(
+            self.title_and_summary().chain(
+                body.text_ranges
+                    .iter()
+                    .map(|range| &body.text[range.clone()]),
+            ),
+        )
     }
 
     /// The line the row shows without a context line: under a window, the
@@ -215,6 +241,7 @@ pub fn build_lexical_evidence(
             .collect(),
         body,
         context_ranges: Vec::new(),
+        window_literal_hits: None,
     };
     let dialogue = |range: Range<usize>| match &evidence.body {
         Some(body) => &body.text[range],
@@ -229,6 +256,13 @@ pub fn build_lexical_evidence(
     let texts = evidence.texts(conversation);
     let hits = find_hits_dialogue_first(&texts, dialogue_end, &specs);
     let ranges = select_context_ranges(&texts, &hits, evidence.preview(conversation), &specs);
+    let is_body_under_window = evidence
+        .body
+        .as_ref()
+        .is_some_and(|body| body.window_preview.is_some());
+    if is_body_under_window {
+        evidence.window_literal_hits = Some(literal_hits(&specs, &hits));
+    }
     match ranges {
         Some(ranges) => evidence.context_ranges = ranges,
         None if messages_inside_window.is_some() => {}
@@ -358,6 +392,25 @@ fn dedupe_specs(specs: &[EvidenceSpec]) -> Vec<EvidenceSpec> {
         }
     }
     deduped
+}
+
+/// Each literal of `specs` with the ranges of its hits among `hits`.
+fn literal_hits(specs: &[EvidenceSpec], hits: &[TermHit]) -> Vec<LiteralHits> {
+    specs
+        .iter()
+        .enumerate()
+        .filter_map(|(term_idx, spec)| match spec {
+            EvidenceSpec::Literal(literal) => Some(LiteralHits {
+                text: literal.text().to_owned(),
+                ranges: hits
+                    .iter()
+                    .filter(|hit| hit.term_idx == term_idx)
+                    .map(|hit| (hit.start, hit.end))
+                    .collect(),
+            }),
+            EvidenceSpec::Normalized(_) => None,
+        })
+        .collect()
 }
 
 /// The context ranges in `texts` of `all_hits`, the hits of `specs` in them

@@ -2,7 +2,9 @@
 //! preview to show at a width, and where the query matches inside it.
 
 use crate::history::{Conversation, MESSAGE_SEPARATOR};
-use crate::search::evidence::{MAX_CONTEXT_SPECS, SpecMask, select_hidden_context_ranges};
+use crate::search::evidence::{
+    LiteralHits, MAX_CONTEXT_SPECS, SpecMask, select_hidden_context_ranges,
+};
 use crate::search::literal::{Literal, match_literal_ranges};
 use crate::search::normalize_for_search;
 use crate::search::query::ParsedQuery;
@@ -227,8 +229,9 @@ fn truncate_around_range(text: &str, (start, end): (usize, usize), max_width: us
     )
 }
 
-/// The texts a quoted phrase's context line reads in `conversation`: its
-/// title and summary, then its `full_text`.
+/// The texts a quoted phrase's context line reads in `conversation`
+/// without a window, or without the row's [`crate::search::LexicalEvidence`]
+/// built from texts in memory: its title and summary, then its `full_text`.
 pub(crate) fn literal_context_texts(conversation: &Conversation) -> SeparatedTexts<'_> {
     SeparatedTexts::new(
         conversation
@@ -259,6 +262,37 @@ pub(crate) fn build_literal_context_segments(
     max_width: usize,
 ) -> Option<String> {
     build_context_segments_with_specs(texts, preview, &query.literal_context_specs(), max_width)
+}
+
+/// [`build_literal_context_segments`] from `found`, the hits of the query's
+/// literals in `texts` a [`crate::search::LexicalEvidence`] found when it
+/// was built, without searching `texts` again.
+pub(crate) fn build_literal_context_segments_from_hits(
+    texts: &SeparatedTexts<'_>,
+    found: &[LiteralHits],
+    preview: &str,
+    query: &HighlightQuery,
+    max_width: usize,
+) -> Option<String> {
+    let specs = dedupe_context_specs(&query.literal_context_specs());
+    let mut hits = specs
+        .iter()
+        .enumerate()
+        .flat_map(|(term_idx, spec)| {
+            let (text, _) = spec.key();
+            found
+                .iter()
+                .filter(move |literal| literal.text.eq_ignore_ascii_case(text))
+                .flat_map(|literal| &literal.ranges)
+                .map(move |&(start, end)| TermHit {
+                    start,
+                    end,
+                    term_idx,
+                })
+        })
+        .collect::<Vec<_>>();
+    hits.sort_unstable_by_key(|hit| hit.start);
+    build_context_segments_from_hits(texts, preview, &specs, &hits, max_width)
 }
 
 #[cfg(test)]
