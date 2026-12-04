@@ -653,6 +653,7 @@ fn other_reader_misses(
     use crate::search::lexical::{RetrievalTerms, precompute_agent_search_text, try_agent_search};
     use crate::search::preview::{
         HighlightQuery, build_context_segments_from_ranges, build_literal_context_segments,
+        literal_context_texts,
     };
     use crate::search::query::ParsedQuery;
     let mut misses = Vec::new();
@@ -728,8 +729,12 @@ fn other_reader_misses(
             }
         }
         let quoted = format!("\"{query}\"");
-        let line =
-            build_literal_context_segments(row, &row.preview, &HighlightQuery::parse(&quoted), 80);
+        let line = build_literal_context_segments(
+            &literal_context_texts(row),
+            &row.preview,
+            &HighlightQuery::parse(&quoted),
+            80,
+        );
         if !line.as_deref().is_some_and(|line| line.contains(word)) {
             misses.push(format!("the literal context line shows {word:?}: {line:?}"));
         }

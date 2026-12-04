@@ -226,12 +226,9 @@ pub fn build_lexical_evidence(
             .chain(dialogue_ranges.into_iter().map(dialogue)),
     )
     .len();
-    let ranges = select_context_ranges(
-        &evidence.texts(conversation),
-        dialogue_end,
-        evidence.preview(conversation),
-        &specs,
-    );
+    let texts = evidence.texts(conversation);
+    let hits = find_hits_dialogue_first(&texts, dialogue_end, &specs);
+    let ranges = select_context_ranges(&texts, &hits, evidence.preview(conversation), &specs);
     match ranges {
         Some(ranges) => evidence.context_ranges = ranges,
         None if messages_inside_window.is_some() => {}
@@ -363,11 +360,11 @@ fn dedupe_specs(specs: &[EvidenceSpec]) -> Vec<EvidenceSpec> {
     deduped
 }
 
-/// The context ranges in `texts`: the title, the summary and the dialogue,
-/// ending at `dialogue_end`, then the other fields' texts.
+/// The context ranges in `texts` of `all_hits`, the hits of `specs` in them
+/// ([`find_hits_dialogue_first`]).
 fn select_context_ranges(
     texts: &SeparatedTexts<'_>,
-    dialogue_end: usize,
+    all_hits: &[TermHit],
     preview: &str,
     specs: &[EvidenceSpec],
 ) -> Option<Vec<(usize, usize)>> {
@@ -380,7 +377,6 @@ fn select_context_ranges(
         }
     }
 
-    let all_hits = find_hits_dialogue_first(texts, dialogue_end, specs);
     if all_hits.is_empty() {
         return None;
     }

@@ -227,8 +227,18 @@ fn truncate_around_range(text: &str, (start, end): (usize, usize), max_width: us
     )
 }
 
-/// Build a context string showing snippets around hidden matches in the
-/// row's title, summary and `full_text`.
+/// The texts a quoted phrase's context line reads in `conversation`: its
+/// title and summary, then its `full_text`.
+pub(crate) fn literal_context_texts(conversation: &Conversation) -> SeparatedTexts<'_> {
+    SeparatedTexts::new(
+        conversation
+            .title_and_summary_texts()
+            .chain([conversation.full_text.as_str()]),
+    )
+}
+
+/// Build a context string showing snippets around hidden matches in
+/// `texts`, such as [`literal_context_texts`].
 ///
 /// Selection is cluster-based: collect every term hit in those texts, group
 /// nearby hits into clusters, then rank clusters by:
@@ -243,21 +253,12 @@ fn truncate_around_range(text: &str, (start, end): (usize, usize), max_width: us
 /// of `audio` + `generation` occurrences in unrelated boilerplate.
 /// Operates on the raw texts and sanitises each extracted slice independently.
 pub(crate) fn build_literal_context_segments(
-    conversation: &Conversation,
+    texts: &SeparatedTexts<'_>,
     preview: &str,
     query: &HighlightQuery,
     max_width: usize,
 ) -> Option<String> {
-    build_context_segments_with_specs(
-        &SeparatedTexts::new(
-            conversation
-                .title_and_summary_texts()
-                .chain([conversation.full_text.as_str()]),
-        ),
-        preview,
-        &query.literal_context_specs(),
-        max_width,
-    )
+    build_context_segments_with_specs(texts, preview, &query.literal_context_specs(), max_width)
 }
 
 #[cfg(test)]
@@ -313,7 +314,20 @@ fn build_context_segments_with_specs(
     }
 
     let specs = dedupe_context_specs(specs);
-    if specs.is_empty() {
+    let hits = SpecTexts::new(full_text).hits(&specs);
+    build_context_segments_from_hits(full_text, preview, &specs, &hits, max_width)
+}
+
+/// [`build_context_segments_with_specs`] from `all_hits`, every hit of
+/// `specs` in `full_text`, sorted by start.
+fn build_context_segments_from_hits(
+    full_text: &SeparatedTexts<'_>,
+    preview: &str,
+    specs: &[ContextMatchSpec],
+    all_hits: &[TermHit],
+    max_width: usize,
+) -> Option<String> {
+    if all_hits.is_empty() || max_width == 0 {
         return None;
     }
 
@@ -327,11 +341,6 @@ fn build_context_segments_with_specs(
         }
     }
 
-    let all_hits = SpecTexts::new(full_text).hits(&specs);
-    if all_hits.is_empty() {
-        return None;
-    }
-
     // Fallback: if every term is already visible in the preview, only emit a
     // context line when full_text contains *more* hits than the preview does.
     // We don't try to skip positionally — `preview` is sanitized/truncated and
@@ -340,7 +349,7 @@ fn build_context_segments_with_specs(
     // informative cluster across the whole document. Worst case it picks one
     // that overlaps preview content, which is still the best snippet we have.
     if missing_count == 0 {
-        let preview_hit_count = preview_texts.hits(&specs).len();
+        let preview_hit_count = preview_texts.hits(specs).len();
         if all_hits.len() <= preview_hit_count {
             return None;
         }

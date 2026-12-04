@@ -7,8 +7,8 @@ use crate::search::list_line::OriginStopCounts;
 use crate::search::preview::find_normalized_match_ranges;
 use crate::search::preview::{
     HighlightQuery, build_context_segments_from_ranges, build_literal_context_segments,
-    build_match_segments, build_match_segments_for_query, merge_match_ranges, sanitize_preview,
-    simple_truncate, truncate_around_ranges,
+    build_match_segments, build_match_segments_for_query, literal_context_texts,
+    merge_match_ranges, sanitize_preview, simple_truncate, truncate_around_ranges,
 };
 use crate::search::query::{EXACT_HINT, QueryKind};
 use crate::search::{LexicalEvidence, ListLine, SearchOrigin};
@@ -2467,7 +2467,12 @@ fn preview_and_context(
 
     let context = if lexical_context.is_none() && frame_inputs.query.needs_literal_context(&preview)
     {
-        build_literal_context_segments(conv, &preview, frame_inputs.query, width.saturating_sub(4))
+        build_literal_context_segments(
+            &literal_context_texts(conv),
+            &preview,
+            frame_inputs.query,
+            width.saturating_sub(4),
+        )
     } else {
         None
     };
