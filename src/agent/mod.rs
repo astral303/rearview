@@ -28,6 +28,8 @@ pub mod protocol;
 mod read_coverage;
 pub mod record_writer;
 pub mod refs;
+#[cfg(test)]
+mod reply_before_first_prompt_coverage;
 pub mod retrieval;
 #[cfg(test)]
 mod rewritten_sessions;

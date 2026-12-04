@@ -436,6 +436,34 @@ fn compaction_appended_resumes() {
     assert_eq!(session.update().outcome, Ok(()), "the compaction resumes");
 }
 
+/// The checkpoint stands between `Warmup` and its reply. The update resumes
+/// from there and stores what a fresh write stores: the reply stays
+/// unnumbered.
+#[test]
+fn warmups_reply_after_checkpoint_resumes_unnumbered() {
+    let warmup_then_prompt = [
+        prompt("10:00:00", "Warmup"),
+        reply("10:00:01", "msg_warmup", "Ready to help."),
+        prompt("10:00:02", "Start the work"),
+    ];
+    let mut session = ClaudeSession::stored(&warmup_then_prompt, &[]);
+    write_lines(
+        &session.own.clone(),
+        &with(
+            &warmup_then_prompt,
+            &[reply("10:00:03", "msg_a1", "Starting.")],
+        ),
+    );
+
+    let update = session.update();
+
+    assert_eq!(update.outcome, Ok(()), "the session resumes");
+    assert_eq!(
+        update.tail_entries, 3,
+        "the read derives the entries from the warmup's reply on"
+    );
+}
+
 #[test]
 fn malformed_line_near_end_resumes_and_gains_its_context_after() {
     let broken = with(&opening(), &["{\"type\": \"user\", truncated".to_owned()]);
