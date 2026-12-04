@@ -16,6 +16,14 @@ impl App {
         }
     }
 
+    /// True when [`Self::session_to_act_on`] has a session.
+    pub(super) fn has_session_to_act_on(&self) -> bool {
+        matches!(self.app_mode, AppMode::View(_))
+            || self
+                .selected
+                .is_some_and(|selected| selected < self.filtered.len())
+    }
+
     /// True while the actions menu waits for a `fork` declaration read on a
     /// background thread.
     pub fn is_reading_fork(&self) -> bool {

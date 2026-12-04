@@ -78,7 +78,9 @@ impl App {
     pub fn availability(&self, action: UserAction) -> ActionAvailability {
         match action {
             UserAction::Open => self.open_availability(),
-            UserAction::Select | UserAction::ActionsMenu => ActionAvailability::Available,
+            UserAction::Select | UserAction::ActionsMenu => {
+                available_if(self.has_session_to_act_on())
+            }
             UserAction::RefreshList => self.list_refresh_availability(),
             UserAction::RefreshSession => self.session_refresh_availability(),
             UserAction::OnSession(action) => match &self.dialog_mode {
@@ -91,13 +93,14 @@ impl App {
     /// Open waits for the list's load until the launch has sent `Listed`:
     /// the listed rows are the cache's copies and the viewer reads them from
     /// the cache. While another rearview rebuilds the cache, open waits.
+    /// Otherwise it needs a selected row.
     fn open_availability(&self) -> ActionAvailability {
         let opens_listed_rows =
             self.is_launch_listed && self.cache_wait != Some(OtherRearview::Rebuilding);
         if self.is_loading() && !opens_listed_rows {
             ActionAvailability::Waiting(Wait::ListLoading)
         } else {
-            ActionAvailability::Available
+            available_if(self.has_session_to_act_on())
         }
     }
 
@@ -204,11 +207,7 @@ impl App {
             SessionAction::Delete => provider.delete().is_capable(),
             SessionAction::Rename => provider.rename().is_capable(),
         };
-        if is_capable {
-            ActionAvailability::Available
-        } else {
-            ActionAvailability::Unavailable
-        }
+        available_if(is_capable)
     }
 
     /// This rearview's work on the list that rename and delete of `session`
@@ -234,6 +233,14 @@ impl App {
     /// The agent of the listed session at `session`.
     pub(super) fn listed_source(&self, session: &Path) -> Option<Source> {
         self.listed_row(session).map(|row| row.source)
+    }
+}
+
+fn available_if(is_available: bool) -> ActionAvailability {
+    if is_available {
+        ActionAvailability::Available
+    } else {
+        ActionAvailability::Unavailable
     }
 }
 

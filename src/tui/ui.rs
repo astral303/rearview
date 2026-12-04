@@ -2759,6 +2759,7 @@ mod tests {
     use crate::tui::semantic_worker::{SemanticSearchMessage, SemanticSearchResponse};
     use crate::tui::viewer::ToolDisplayMode;
     use chrono::TimeZone;
+    use crossterm::event::{KeyCode, KeyModifiers};
     use ratatui::Terminal;
     use ratatui::backend::{Backend, TestBackend};
     use std::collections::HashMap;
@@ -3673,6 +3674,26 @@ mod tests {
     }
 
     #[test]
+    fn actions_menu_shows_list_loading_beside_rename_and_delete_while_list_loads() {
+        let mut app = loading_list_with_one_row();
+        app.handle_key(KeyCode::Char('x'), KeyModifiers::CONTROL, 10);
+        let DialogMode::ActionsMenu { selected, .. } = app.dialog_mode() else {
+            panic!("`Ctrl+X` opens the actions menu on the listed row");
+        };
+        let mut terminal = Terminal::new(TestBackend::new(80, 20)).unwrap();
+
+        terminal
+            .draw(|frame| render_actions_menu(frame, &app, *selected))
+            .unwrap();
+
+        for action in ["Rename…", "Delete…"] {
+            let (_, y) = cell_of(&terminal, action);
+            let row = row_text(&terminal, y);
+            assert!(row.contains("list loading"), "{action}: {row:?}");
+        }
+    }
+
+    #[test]
     fn actions_menu_greys_out_every_action_for_copy_outside_its_agents_folder() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("abc123.jsonl");
@@ -4234,9 +4255,9 @@ mod tests {
         list_bar_key_fg(app, REFRESH_KEY)
     }
 
-    #[test]
-    fn open_key_is_dimmed_and_actions_key_lit_while_list_loads() {
-        let loading = App::new_loading_with_options(
+    /// A list that is still loading, with one row listed.
+    fn loading_list_with_one_row() -> App {
+        let mut loading = App::new_loading_with_options(
             ToolDisplayMode::Truncated,
             false,
             KeyBindings::default(),
@@ -4244,6 +4265,13 @@ mod tests {
             TuiSearchOptions::default(),
             test_environment(Vec::new(), None),
         );
+        loading.append_conversations(vec![test_conversation()]);
+        loading
+    }
+
+    #[test]
+    fn open_key_is_dimmed_and_actions_key_lit_while_list_loads() {
+        let loading = loading_list_with_one_row();
         let loaded = lexical_list_app();
 
         assert_eq!(
@@ -4256,6 +4284,24 @@ mod tests {
             [rgb(th().accent); 2],
             "lit once it has loaded"
         );
+    }
+
+    #[test]
+    fn open_and_actions_keys_are_dimmed_without_selected_row() {
+        let empty = lexical_app_on(Vec::new(), Arc::new(TestClock::default()));
+        let mut unmatched = lexical_list_app();
+        for character in "zzz".chars() {
+            unmatched.handle_key(KeyCode::Char(character), KeyModifiers::NONE, 10);
+        }
+        unmatched.settle_search_for_test();
+
+        for (name, app) in [("empty list", empty), ("search without results", unmatched)] {
+            assert_eq!(
+                ["Enter", ACTIONS_KEY].map(|key| list_bar_key_fg(&app, key)),
+                [rgb(th().dim_key); 2],
+                "a press of either key does nothing: {name}"
+            );
+        }
     }
 
     #[test]
