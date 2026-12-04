@@ -675,7 +675,7 @@ impl App {
         self.semantic_result_metadata(conversation_index)
     }
 
-    pub fn semantic_status_text(&self) -> Option<String> {
+    pub(super) fn semantic_status_text(&self) -> Option<String> {
         if self.list_search_mode != ListSearchMode::Semantic {
             return None;
         }
@@ -694,7 +694,7 @@ impl App {
         }
     }
 
-    pub fn semantic_activity_status_text(&self) -> Option<String> {
+    pub(super) fn semantic_activity_status_text(&self) -> Option<String> {
         if self.list_search_mode != ListSearchMode::Semantic || self.semantic_search.error.is_some()
         {
             return None;

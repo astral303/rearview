@@ -666,7 +666,7 @@ impl App {
     /// running load or background job publishes, or the refresh the
     /// sessions in `RowsAwaitingRefresh` wait for; `None` while the list
     /// doesn't wait for another rearview.
-    pub fn another_rearview_activity(&self) -> Option<OtherRearview> {
+    pub(super) fn another_rearview_activity(&self) -> Option<OtherRearview> {
         self.cache_wait
             .or_else(|| match self.store.awaiting.as_ref()?.awaited {
                 AwaitedRefresh::AnotherRearview(activity) => Some(activity),

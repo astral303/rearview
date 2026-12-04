@@ -1,6 +1,6 @@
 use crate::clock::{Moment, Zone};
 use crate::config::KeyBindings;
-use crate::history::{Conversation, LoadProgress, OtherRearview};
+use crate::history::Conversation;
 use crate::search::lexical::stops::StopQuery;
 use crate::search::list_line::OriginStopCounts;
 #[cfg(test)]
@@ -14,7 +14,7 @@ use crate::search::query::{EXACT_HINT, QueryKind};
 use crate::search::{LexicalEvidence, ListLine, SearchOrigin};
 use crate::tui::actions_menu::{self, ActionAvailability, SessionAction};
 use crate::tui::app::{
-    App, AppMode, DialogMode, HeaderRow, ListSearchMode, LoadingState, OpenSessionStatus,
+    App, AppMode, BarStatus, DialogMode, HeaderRow, LOADING_SESSION_LABEL, ListSearchMode,
     RowCounts, RowLine, SemanticResultMetadata, ViewSearchMode, ViewState, list_lines_per_item,
 };
 use crate::tui::theme::{self, Theme};
@@ -44,9 +44,6 @@ fn rgb(c: (u8, u8, u8)) -> Color {
 /// The search bar's cue to the key that lists the filters in force. One string
 /// so the width it is budgeted and the spans it renders as cannot disagree.
 const FILTER_CUE: &str = " · ^L filters";
-
-/// Duration before status messages auto-clear
-const STATUS_TTL: std::time::Duration = std::time::Duration::from_secs(3);
 
 /// Format model name for display (e.g., "claude-opus-4-5-20251101" → "opus-4.5")
 fn format_model_name(model: &str) -> String {
@@ -173,22 +170,8 @@ fn render_list_mode(frame: &mut Frame, app: &App) {
         dim_area(frame, chunks[1]);
     }
 
-    // Render bottom bar: opening label > confirm dialog > held exit > status
-    // message > another rearview's work > deletes in progress > hotkeys
-    if app.is_opening() {
-        render_list_status_bar(frame, app, chunks[2]);
-    } else if let DialogMode::ConfirmDelete { session } = app.dialog_mode() {
+    if let DialogMode::ConfirmDelete { session } = app.dialog_mode() {
         render_confirm_dialog(frame, app, session, chunks[2]);
-    } else if let Some(status) = app.held_exit_status_text() {
-        render_activity_status(frame, &status, chunks[2]);
-    } else if let Some((msg, shown)) = app.status_message()
-        && app.clock().elapsed_since(*shown) < STATUS_TTL
-    {
-        render_status_message(frame, msg, chunks[2]);
-    } else if let Some(activity) = app.another_rearview_activity() {
-        render_activity_status(frame, another_rearview_label(activity), chunks[2]);
-    } else if let Some(status) = app.deleting_status_text() {
-        render_activity_status(frame, &status, chunks[2]);
     } else {
         render_list_status_bar(frame, app, chunks[2]);
     }
@@ -220,10 +203,10 @@ fn dim_area(frame: &mut Frame, area: Rect) {
         .set_style(area, Style::default().fg(rgb(th().dim_label)));
 }
 
-fn render_status_message(frame: &mut Frame, msg: &str, area: Rect) {
+fn render_status_message(frame: &mut Frame, msg: &str, color: Color, area: Rect) {
     let status_line = Line::from(vec![
         Span::raw("  "),
-        Span::styled(msg, Style::default().fg(Color::Yellow)),
+        Span::styled(msg, Style::default().fg(color)),
     ]);
     let status = Paragraph::new(status_line).style(Style::default().bg(rgb(th().status_bar_bg)));
     frame.render_widget(status, area);
@@ -238,42 +221,11 @@ fn render_activity_status(frame: &mut Frame, msg: &str, area: Rect) {
     frame.render_widget(status, area);
 }
 
-/// The viewer's bottom bar while the session is missing from the cache,
-/// until its refresh finishes.
-const LOADING_SESSION_LABEL: &str = "Loading…";
-/// The bottom bar while the list waits for another rearview's refresh of the
-/// session cache.
-const ANOTHER_REFRESH_LABEL: &str = "Another rearview is refreshing…";
-/// The bottom bar while the list waits for an exclusive lock on the session
-/// cache, as another rearview's rebuild holds.
-const ANOTHER_REBUILD_LABEL: &str = "Another rearview is rebuilding the session cache…";
-
-/// The label in place of the viewer's whole bottom bar for `status`, the
-/// open session's; `None` for an update, which the bar's mode cell shows
-/// ([`App::view_mode_cell_status_text`]).
-fn open_session_label(status: OpenSessionStatus) -> Option<&'static str> {
-    match status {
-        OpenSessionStatus::AnotherRearview(activity) => Some(another_rearview_label(activity)),
-        OpenSessionStatus::Loading => Some(LOADING_SESSION_LABEL),
-        OpenSessionStatus::Updating => None,
-    }
-}
-
-/// The bottom bar's label while the list waits for `activity`.
-fn another_rearview_label(activity: OtherRearview) -> &'static str {
-    match activity {
-        OtherRearview::Refreshing => ANOTHER_REFRESH_LABEL,
-        OtherRearview::Rebuilding => ANOTHER_REBUILD_LABEL,
-    }
-}
-
 const ACTIONS_HELP: &str = "Resume, fork, delete or rename";
 /// The status bar's name for `Ctrl+X`; the actions menu key has no setting.
 const ACTIONS_KEY: &str = "^X";
 /// The status bar's name for `Ctrl+R`; the refresh key has no setting.
 const REFRESH_KEY: &str = "^R";
-/// Shown in place of the match count while a refresh runs.
-const REFRESHING_LABEL: &str = "refreshing…";
 
 fn render_list_status_bar(frame: &mut Frame, app: &App, area: Rect) {
     let is_loading = app.is_loading();
@@ -284,14 +236,16 @@ fn render_list_status_bar(frame: &mut Frame, app: &App, area: Rect) {
     let dim_key_style = Style::default().fg(rgb(th().dim_key));
     let dim_label_style = Style::default().fg(rgb(th().dim_label));
 
-    if let Some(status) = app.opening_status_text() {
-        render_activity_status(frame, &status, area);
-        return;
-    }
-
-    if let Some(status) = app.semantic_activity_status_text() {
-        render_activity_status(frame, &status, area);
-        return;
+    match app.bar_status() {
+        Some(BarStatus::Activity(status)) => {
+            render_activity_status(frame, &status, area);
+            return;
+        }
+        Some(BarStatus::Message(message)) => {
+            render_status_message(frame, &message, Color::Yellow, area);
+            return;
+        }
+        None => {}
     }
 
     let (action_key, action_label) = if is_loading {
@@ -1172,31 +1126,16 @@ fn top_row_day(state: &ViewState, today: NaiveDate, zone: Zone) -> Option<String
 }
 
 fn render_view_status_bar(frame: &mut Frame, app: &App, state: &ViewState, area: Rect) {
-    if let Some(status) = app.held_exit_status_text() {
-        render_activity_status(frame, &status, area);
-        return;
-    }
-    if let Some(label) = app.open_session_status().and_then(open_session_label) {
-        render_activity_status(frame, label, area);
-        return;
-    }
-
-    // Check for status message first
-    if let Some((msg, shown)) = app.status_message()
-        && app.clock().elapsed_since(*shown) < STATUS_TTL
-    {
-        let status_line = Line::from(vec![
-            Span::raw("  "),
-            Span::styled(msg, Style::default().fg(Color::Green)),
-        ]);
-        let status =
-            Paragraph::new(status_line).style(Style::default().bg(rgb(th().status_bar_bg)));
-        frame.render_widget(status, area);
-        return;
-    }
-    if let Some(activity) = app.another_rearview_activity() {
-        render_activity_status(frame, another_rearview_label(activity), area);
-        return;
+    match app.bar_status() {
+        Some(BarStatus::Activity(status)) => {
+            render_activity_status(frame, &status, area);
+            return;
+        }
+        Some(BarStatus::Message(message)) => {
+            render_status_message(frame, &message, Color::Green, area);
+            return;
+        }
+        None => {}
     }
 
     let scroll_pos = scroll_position(state, app.today(), app.clock().zone());
@@ -1539,47 +1478,8 @@ fn styled_span(text: &str, style: &LineStyle) -> Span<'static> {
     Span::styled(text.to_string(), build_style(style))
 }
 
-fn loading_status(loaded: usize, progress: Option<&LoadProgress>) -> String {
-    match progress {
-        Some(progress) => format!(
-            "Loading {} {}/{} transcripts · {loaded} sessions loaded",
-            progress.source.display_label(),
-            progress.done,
-            progress.total
-        ),
-        None => format!("Loading... {loaded}"),
-    }
-}
-
 fn render_search_bar(frame: &mut Frame, app: &App, area: Rect) {
-    let count_text = match app.loading_state() {
-        LoadingState::Loading { loaded, progress } => loading_status(*loaded, progress.as_ref()),
-        LoadingState::Ready => match (app.search_status_text(), app.selected()) {
-            (Some(status), _) => status,
-            (None, _) if app.is_refreshing() => REFRESHING_LABEL.to_owned(),
-            (None, Some(selected)) => format!(
-                "{}/{}{}",
-                selected + 1,
-                app.filtered().len(),
-                app.search_reads_label()
-            ),
-            (None, None) => format!("0/{}{}", app.filtered().len(), app.search_reads_label()),
-        },
-    };
-    let status_text = if app.list_search_mode() == ListSearchMode::Semantic {
-        app.semantic_status_text()
-            .map(|status| {
-                format!(
-                    "{} {} {}",
-                    app.list_search_mode().label(),
-                    count_text,
-                    status
-                )
-            })
-            .unwrap_or_else(|| format!("{} {}", app.list_search_mode().label(), count_text))
-    } else {
-        count_text
-    };
+    let status_text = app.list_count_text();
 
     let prompt_style = Style::default().fg(rgb(th().accent));
     let (mut prompt_spans, mut prefix_width) = if app.workspace_filter() {
@@ -2829,6 +2729,7 @@ fn highlight_ranges(
 mod tests {
     use super::*;
     use crate::clock::{Clock, TestClock};
+    use crate::history::OtherRearview;
     use crate::history::environment::test_support::{
         cache_session, environment_on, test_environment,
     };
@@ -2840,8 +2741,8 @@ mod tests {
     };
     use crate::tui::actions_menu::MenuAvailability;
     use crate::tui::app::{
-        CountHighlight, ListScope, SemanticProgress, SemanticResultKind, SemanticResultMetadata,
-        TuiSearchOptions,
+        ANOTHER_REBUILD_LABEL, ANOTHER_REFRESH_LABEL, CountHighlight, DirectFile, ListScope,
+        SemanticProgress, SemanticResultKind, SemanticResultMetadata, TuiSearchOptions,
     };
     use crate::tui::semantic_worker::{SemanticSearchMessage, SemanticSearchResponse};
     use crate::tui::viewer::ToolDisplayMode;
@@ -2851,30 +2752,6 @@ mod tests {
     use std::collections::HashMap;
     use std::path::{Path, PathBuf};
     use std::sync::{Arc, mpsc};
-
-    #[test]
-    fn loading_status_names_source_being_loaded_and_sessions_so_far() {
-        let codex = LoadProgress {
-            source: Source::Codex,
-            done: 120,
-            total: 3994,
-        };
-        let claude = LoadProgress {
-            source: Source::Claude,
-            done: 12,
-            total: 80,
-        };
-
-        assert_eq!(
-            loading_status(1240, Some(&codex)),
-            "Loading Codex 120/3994 transcripts · 1240 sessions loaded"
-        );
-        assert_eq!(
-            loading_status(0, Some(&claude)),
-            "Loading Claude 12/80 transcripts · 0 sessions loaded"
-        );
-        assert_eq!(loading_status(0, None), "Loading... 0");
-    }
 
     #[test]
     fn view_help_overlay_handles_tiny_terminal() {
@@ -4830,6 +4707,321 @@ mod tests {
             viewer_line.contains("quit"),
             "the viewer's bottom bar shows its keys: {viewer_line:?}"
         );
+    }
+
+    /// The status message the rename key shows while a list refresh runs.
+    const LIST_MESSAGE: &str = "Rename is unavailable while the list refreshes";
+
+    /// Show [`LIST_MESSAGE`] on `app`'s list: press the rename key while a
+    /// list refresh runs.
+    fn show_list_message(app: &mut App) {
+        app.begin_refresh().unwrap();
+        app.handle_key(
+            crossterm::event::KeyCode::F(2),
+            crossterm::event::KeyModifiers::NONE,
+            10,
+        );
+    }
+
+    /// The end of the status message the path display (`p`) shows in the
+    /// viewer of [`viewer_app`]: the file's name.
+    const VIEWER_MESSAGE: &str = "session.jsonl";
+
+    /// Show [`VIEWER_MESSAGE`] on `app`'s viewer through the path display.
+    fn show_viewer_message(app: &mut App) {
+        app.handle_key(
+            crossterm::event::KeyCode::Char('p'),
+            crossterm::event::KeyModifiers::NONE,
+            10,
+        );
+    }
+
+    fn list_bottom_bar(app: &App) -> String {
+        row_text(&draw_list_mode(app), BOTTOM_BAR_ROW)
+    }
+
+    fn assert_bar_shows(bar: &str, winner: &str, loser: &str) {
+        assert!(
+            bar.contains(winner) && !bar.contains(loser),
+            "{winner:?} shows, not {loser:?}: {bar:?}"
+        );
+    }
+
+    #[test]
+    fn list_bar_shows_opening_over_status_message() {
+        let mut app = lexical_list_app();
+        show_list_message(&mut app);
+        assert!(app.request_open());
+
+        assert_bar_shows(&list_bottom_bar(&app), "Opening…", LIST_MESSAGE);
+    }
+
+    #[test]
+    fn list_bar_shows_held_exit_over_status_message() {
+        let mut app = lexical_list_app();
+        show_list_message(&mut app);
+        app.hold_exit();
+
+        assert_bar_shows(
+            &list_bottom_bar(&app),
+            "Renaming before leaving…",
+            LIST_MESSAGE,
+        );
+    }
+
+    #[test]
+    fn list_bar_shows_status_message_over_another_rearviews_refresh() {
+        let mut app = lexical_list_app();
+        show_list_message(&mut app);
+        app.set_cache_wait(Some(OtherRearview::Refreshing));
+
+        assert_bar_shows(&list_bottom_bar(&app), LIST_MESSAGE, ANOTHER_REFRESH_LABEL);
+    }
+
+    #[test]
+    fn list_bar_shows_delete_prompt_over_delete_progress() {
+        let mut app = lexical_app_on(
+            vec![test_conversation(), other_conversation()],
+            Arc::new(TestClock::default()),
+        );
+        app.request_delete(&other_conversation().path);
+        app.set_dialog_mode_for_test(DialogMode::ConfirmDelete {
+            session: test_conversation().path,
+        });
+
+        assert_bar_shows(&list_bottom_bar(&app), "Delete \"", "Deleting…");
+    }
+
+    /// A second session for [`test_conversation`]'s list, a year older.
+    fn other_conversation() -> Conversation {
+        Conversation {
+            session_id: "other".to_owned(),
+            path: PathBuf::from("/tmp/other.jsonl"),
+            timestamp: Local.with_ymd_and_hms(2023, 1, 1, 0, 0, 0).unwrap(),
+            ..test_conversation()
+        }
+    }
+
+    #[test]
+    fn list_bar_shows_another_rearviews_refresh_over_delete_progress() {
+        let mut app = lexical_list_app();
+        app.request_delete(&test_conversation().path);
+        app.set_cache_wait(Some(OtherRearview::Refreshing));
+
+        assert_bar_shows(&list_bottom_bar(&app), ANOTHER_REFRESH_LABEL, "Deleting…");
+    }
+
+    #[test]
+    fn list_bar_shows_delete_progress_over_semantic_embedding() {
+        let mut app = semantic_searching_app(
+            "sentinel",
+            SemanticProgress::Embedding {
+                completed: 21,
+                total: 42,
+            },
+        );
+        app.request_delete(&test_conversation().path);
+
+        assert_bar_shows(&list_bottom_bar(&app), "Deleting…", "sem embedding");
+    }
+
+    #[test]
+    fn viewer_bar_shows_held_exit_over_open_sessions_label() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = viewer_waiting_for_another_rearview(&dir);
+        app.hold_exit();
+
+        assert_bar_shows(
+            &viewer_status_bar(&app),
+            "Renaming before leaving…",
+            ANOTHER_REFRESH_LABEL,
+        );
+    }
+
+    #[test]
+    fn viewer_bar_shows_status_message_over_open_sessions_label_for_three_seconds() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = viewer_waiting_for_another_rearview(&dir);
+        show_viewer_message(&mut app);
+        let with_message = viewer_status_bar(&app);
+        app.clock()
+            .sleep(std::time::Duration::from_secs(3) - std::time::Duration::from_millis(1));
+        let at_its_last_millisecond = viewer_status_bar(&app);
+        app.clock().sleep(std::time::Duration::from_millis(1));
+
+        assert_bar_shows(&with_message, VIEWER_MESSAGE, ANOTHER_REFRESH_LABEL);
+        assert_bar_shows(
+            &at_its_last_millisecond,
+            VIEWER_MESSAGE,
+            ANOTHER_REFRESH_LABEL,
+        );
+        assert_bar_shows(
+            &viewer_status_bar(&app),
+            ANOTHER_REFRESH_LABEL,
+            VIEWER_MESSAGE,
+        );
+    }
+
+    #[test]
+    fn viewer_bar_shows_loading_over_another_rearviews_refresh_of_other_sessions() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("session.jsonl");
+        let mut app = App::new_single_file(
+            DirectFile {
+                typed: path.clone(),
+                canonical: path,
+            },
+            ToolDisplayMode::Hidden,
+            false,
+            KeyBindings::default(),
+            test_environment(Vec::new(), None),
+        );
+        app.set_cache_wait(Some(OtherRearview::Refreshing));
+
+        assert_bar_shows(
+            &viewer_status_bar(&app),
+            LOADING_SESSION_LABEL,
+            ANOTHER_REFRESH_LABEL,
+        );
+    }
+
+    #[test]
+    fn viewer_bar_shows_status_message_over_another_rearviews_refresh() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = viewer_app(&dir);
+        app.set_cache_wait(Some(OtherRearview::Refreshing));
+        show_viewer_message(&mut app);
+
+        assert_bar_shows(
+            &viewer_status_bar(&app),
+            VIEWER_MESSAGE,
+            ANOTHER_REFRESH_LABEL,
+        );
+    }
+
+    #[test]
+    fn viewer_bar_shows_its_keys_over_delete_progress_and_semantic_prewarm() {
+        let dir = tempfile::tempdir().unwrap();
+        let opened = Conversation {
+            path: dir.path().join("opened.jsonl"),
+            ..test_conversation()
+        };
+        std::fs::write(
+            &opened.path,
+            concat!(
+                r#"{"type":"user","timestamp":"2024-01-01T00:00:00Z","message":{"role":"user","content":"hello"}}"#,
+                "\n",
+            ),
+        )
+        .unwrap();
+        let mut app = App::new_with_options(
+            vec![opened.clone(), other_conversation()],
+            ToolDisplayMode::Truncated,
+            false,
+            KeyBindings::default(),
+            vec![],
+            TuiSearchOptions {
+                default_mode: ListSearchMode::Semantic,
+            },
+            environment_on(Arc::new(TestClock::default())),
+        );
+        let (progress, progress_receiver) = mpsc::channel();
+        app.set_semantic_receiver_for_test(7, progress_receiver);
+        app.set_semantic_prewarm_generation_for_test(7);
+        progress
+            .send(SemanticSearchMessage::Progress {
+                generation: 7,
+                progress: SemanticProgress::Embedding {
+                    completed: 21,
+                    total: 42,
+                },
+            })
+            .unwrap();
+        app.receive_search_results();
+        let list_with_prewarm = list_bottom_bar(&app);
+        app.request_delete(&other_conversation().path);
+        let list_with_delete = list_bottom_bar(&app);
+        assert!(app.request_open());
+        assert!(crate::tui::app::test_waits::finish_pending_open(
+            &mut app, 160
+        ));
+
+        assert!(
+            list_with_prewarm.contains("sem embedding") && list_with_delete.contains("Deleting…"),
+            "the prewarm and the delete run: {list_with_prewarm:?}, {list_with_delete:?}"
+        );
+        let AppMode::View(state) = app.app_mode() else {
+            panic!("the viewer opens");
+        };
+        assert_eq!(state.conversation_path, opened.path);
+        let bar = viewer_status_bar(&app);
+        assert!(
+            bar.contains("quit") && !bar.contains("Deleting…") && !bar.contains("sem embedding"),
+            "{bar:?}"
+        );
+    }
+
+    /// A viewer whose open session waits for another rearview's refresh.
+    fn viewer_waiting_for_another_rearview(dir: &tempfile::TempDir) -> App {
+        let mut app = viewer_app(dir);
+        let AppMode::View(state) = app.app_mode() else {
+            unreachable!()
+        };
+        let open_path = state.conversation_path.clone();
+        app.await_refresh_for_test(
+            [open_path],
+            AwaitedRefresh::AnotherRearview(OtherRearview::Refreshing),
+        );
+        let bar = viewer_status_bar(&app);
+        assert!(bar.contains(ANOTHER_REFRESH_LABEL), "{bar:?}");
+        app
+    }
+
+    /// The list's search bar for `app`, 80 columns wide.
+    fn list_search_bar(app: &App) -> String {
+        let mut terminal = Terminal::new(TestBackend::new(80, 2)).unwrap();
+        terminal
+            .draw(|frame| render_search_bar(frame, app, frame.area()))
+            .unwrap();
+        row_text(&terminal, 0)
+    }
+
+    /// Starts a search on `app` two seconds ago.
+    fn start_search_two_seconds_ago(app: &mut App) {
+        app.set_search_started_at_for_test(app.clock().now());
+        app.clock().sleep(std::time::Duration::from_secs(2));
+    }
+
+    #[test]
+    fn search_bar_shows_load_progress_over_search_spinner() {
+        let mut app = App::new_loading_with_options(
+            ToolDisplayMode::Truncated,
+            false,
+            KeyBindings::default(),
+            ListScope::default(),
+            TuiSearchOptions::default(),
+            test_environment(Vec::new(), None),
+        );
+        start_search_two_seconds_ago(&mut app);
+
+        assert_bar_shows(&list_search_bar(&app), "Loading", "searching");
+    }
+
+    #[test]
+    fn search_bar_shows_search_spinner_over_refreshing() {
+        let mut app = lexical_list_app();
+        app.begin_refresh().unwrap();
+        start_search_two_seconds_ago(&mut app);
+
+        assert_bar_shows(&list_search_bar(&app), "searching 2s", "refreshing…");
+    }
+
+    #[test]
+    fn search_bar_shows_refreshing_over_result_count() {
+        let mut app = lexical_list_app();
+        app.begin_refresh().unwrap();
+
+        assert_bar_shows(&list_search_bar(&app), "refreshing…", "1/1");
     }
 
     fn lexical_list_app() -> App {
