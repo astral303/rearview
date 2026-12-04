@@ -1818,16 +1818,8 @@ impl App {
                 shown_line = Some((area, line_rows));
             }
         }
-        let ids: BTreeSet<ToolOutputId> = ids
-            .into_iter()
-            .filter(|id| state.expanded_tool_outputs.insert(id.clone()))
-            .collect();
-        if !ids.is_empty() {
-            self.schedule_toggled_outputs_render(&ids);
-            if self.is_view_render_pending() {
-                return;
-            }
-            return self.continue_stop_reveal(viewport_height);
+        if self.expand_then_continue(ids, viewport_height) {
+            return;
         }
         let AppMode::View(state) = &mut self.app_mode else {
             return;
@@ -1844,6 +1836,31 @@ impl App {
         if let Some(area) = area {
             Self::scroll_to_current_stop(state, &area, viewport_height, &finder);
         }
+    }
+
+    /// Expand each of `ids` not expanded yet, render those outputs again in
+    /// place and take the next step of [`Self::continue_stop_reveal`] once
+    /// their rows show. False when each of `ids` was expanded already.
+    fn expand_then_continue(
+        &mut self,
+        ids: BTreeSet<ToolOutputId>,
+        viewport_height: usize,
+    ) -> bool {
+        let AppMode::View(state) = &mut self.app_mode else {
+            return false;
+        };
+        let ids: BTreeSet<ToolOutputId> = ids
+            .into_iter()
+            .filter(|id| state.expanded_tool_outputs.insert(id.clone()))
+            .collect();
+        if ids.is_empty() {
+            return false;
+        }
+        self.schedule_toggled_outputs_render(&ids);
+        if !self.is_view_render_pending() {
+            self.continue_stop_reveal(viewport_height);
+        }
+        true
     }
 
     /// Scroll the first row of `start`'s block to the top, as a stop's
