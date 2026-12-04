@@ -2285,6 +2285,95 @@ fn most_terms_line_below_screen_in_long_message_opens_on_screen() {
     assert_eq!(state.search_stops.position, StopPosition::Before(1));
 }
 
+/// A session whose one line containing both words of `granite quarry`, m1,
+/// is before the window from second 5 on, and whose tool output inside it,
+/// 100 lines long, has "map the granite site" at line `line`, the first
+/// line by precedence containing the most terms. Its row is opened from
+/// the list under that window; returns the rows on the screen, and
+/// `agent search`'s output.
+fn opened_at_line_of_tool_output(
+    home: &ClaudeHome,
+    line: usize,
+) -> (TemporaryCacheDirectory, App, Vec<String>, String) {
+    let output: String = (1..=100)
+        .map(|number| match number {
+            number if number == line => "map the granite site\n".to_owned(),
+            62 => "reach the quarry\n".to_owned(),
+            number => format!("line {number}\n"),
+        })
+        .collect();
+    home.write_records(
+        "truncated",
+        &[
+            prompt(0, "survey the granite quarry"),
+            call(
+                10,
+                "toolu_cat",
+                "Bash",
+                json!({"command": "cat survey.log"}),
+            ),
+            result(11, "toolu_cat", &output),
+            reply(12, json!([{"type": "text", "text": "Mapped."}])),
+        ],
+    );
+    let after = october_1_at(0, 5);
+
+    let (cache, mut app) = list_searching_from(home, after, "granite quarry");
+    open_selected_result(&mut app);
+    let output = agent_search_from(home, after, "granite quarry");
+    let state = view(&app);
+    let screen = state.scroll_offset..(state.scroll_offset + VIEWPORT).min(state.total_lines);
+    let shown = state.rendered_lines[screen]
+        .iter()
+        .map(|line| line.text().to_owned())
+        .collect::<Vec<_>>();
+    (cache, app, shown, output)
+}
+
+#[test]
+fn most_terms_line_in_truncated_output_opens_with_output_whole_and_line_on_screen() {
+    let home = ClaudeHome::new();
+    let (_cache, app, shown, output) = opened_at_line_of_tool_output(&home, 60);
+
+    let state = view(&app);
+    assert!(
+        output.lines().any(|line| line.starts_with("hit ")
+            && line.contains(" terms=1/2 ")
+            && line.ends_with("map the granite site")),
+        "agent search hits the line the list opens at: {output}"
+    );
+    assert!(
+        viewer_text(&app).contains("line 100"),
+        "the output shows whole: {}",
+        viewer_text(&app)
+    );
+    assert!(
+        shown.iter().any(|row| row.contains("map the granite site")),
+        "the line 60 rows into the output shows: {shown:#?}"
+    );
+    assert_eq!(
+        state.search_stops.position,
+        StopPosition::Before(1),
+        "the search is after m1's stop, the session's one stop"
+    );
+}
+
+#[test]
+fn most_terms_line_in_truncated_outputs_shown_rows_keeps_output_truncated() {
+    let home = ClaudeHome::new();
+    let (_cache, app, shown, _) = opened_at_line_of_tool_output(&home, 2);
+
+    let text = viewer_text(&app);
+    assert!(
+        text.contains("more lines...") && !text.contains("line 100"),
+        "the output stays truncated: {text}"
+    );
+    assert!(
+        shown.iter().any(|row| row.contains("map the granite site")),
+        "the output's second line shows: {shown:#?}"
+    );
+}
+
 #[test]
 fn summary_match_shows_window_first_message_where_list_opens_and_agent_search_reads() {
     let home = ClaudeHome::new();
@@ -2361,6 +2450,138 @@ fn project_match_of_cached_row_without_texts_in_memory_shows_its_preview_under_w
         "the row shows its preview, not a blank line: {:?}",
         evidence.preview(row)
     );
+}
+
+#[test]
+fn quoted_project_match_under_window_doesnt_show_phrase_from_before_window() {
+    let home = ClaudeHome::new();
+    home.write_in(
+        "-tmp-quarry",
+        "survey",
+        10,
+        &["survey the quarry", "plan the trip", "pack the bags"],
+    );
+    let after = october_1_at(10, 1);
+    let output = agent_search_from(&home, after, "\"quarry\"");
+    let (_cache, environment) = caching_environment(&home);
+
+    assert!(
+        output.contains(" hits=0 ") && !output.lines().any(|line| line.starts_with("hit ")),
+        "agent search doesn't print a line containing the phrase: {output}"
+    );
+    assert!(
+        first_recipe_ref(&output).ends_with(":m2..m3"),
+        "the recipe reads the messages inside the window: {output}"
+    );
+    for (path, rows) in cached_and_parsed_rows(&home, &environment, "survey the quarry") {
+        let mut app = app_reading(rows, environment.clone());
+        receive_until(&mut app, |app| !app.is_reading_search_texts());
+        app.set_list_window(TimeFilter {
+            after: Some(after),
+            before: None,
+        });
+        type_into(&mut app, "\"quarry\"");
+        settle_lines_and_counts(&mut app);
+        let lines = drawn_list_rows_at(&app, 100);
+
+        assert_eq!(app.filtered.len(), 1, "{path}: the list shows the session");
+        assert!(
+            lines.iter().any(|line| line.contains("plan the trip"))
+                && !lines.iter().any(|line| line.contains("survey the quarry")),
+            "{path}: the row shows m2, the window's first message, and doesn't show m1's \
+             phrase before the window: {lines:#?}"
+        );
+    }
+}
+
+/// `home`'s one session as a cached row, and as a row not in the session
+/// cache: the cached copy read, its texts in memory. Each with its path's
+/// name.
+fn cached_and_parsed_rows(
+    home: &ClaudeHome,
+    environment: &Environment,
+    phrase_before_window: &str,
+) -> [(&'static str, Vec<Conversation>); 2] {
+    let cached = cached_rows(home, environment);
+    let parsed = cached[0]
+        .load_held_content()
+        .expect("the cached copy is read")
+        .row
+        .into_owned();
+    assert!(
+        parsed.cached_session.is_none(),
+        "the copy read is not in the session cache"
+    );
+    assert!(
+        parsed.full_text.contains(phrase_before_window),
+        "the copy read contains m1's phrase: {:?}",
+        parsed.full_text
+    );
+    [
+        ("cached", cached),
+        ("not in the session cache", vec![parsed]),
+    ]
+}
+
+#[test]
+fn semantic_result_under_window_shows_quoted_phrase_from_inside_window() {
+    use super::semantic_test_helpers::{
+        connect_semantic_search_channels, send_semantic_complete_response,
+        test_semantic_metadata_of_passage,
+    };
+    let home = ClaudeHome::new();
+    home.write(
+        "quoted",
+        10,
+        &[
+            "map the granite quarry",
+            "plan the trip",
+            "survey the granite quarry",
+        ],
+    );
+    let after = october_1_at(10, 1);
+    let (_cache, environment) = caching_environment(&home);
+
+    for (path, rows) in cached_and_parsed_rows(&home, &environment, "map the granite quarry") {
+        let mut app = app_reading(rows, environment.clone());
+        receive_until(&mut app, |app| !app.is_reading_search_texts());
+        app.set_list_window(TimeFilter {
+            after: Some(after),
+            before: None,
+        });
+        app.list_search_mode = ListSearchMode::Semantic;
+        let (_request_tx, _request_rx, response_tx) = connect_semantic_search_channels(&mut app);
+        type_into(&mut app, "survey \"granite quarry\"");
+        app.dispatch_search();
+        receive_until(&mut app, |app| app.lexical_evidence(0).is_some());
+        send_semantic_complete_response(
+            &response_tx,
+            app.search_generation(),
+            vec![0],
+            std::collections::HashMap::from([(
+                0,
+                test_semantic_metadata_of_passage(0, "plan the trip", messages(2, 2)),
+            )]),
+            SemanticProgress::Complete,
+        );
+        receive_until(&mut app, |app| !app.has_search_work_in_flight());
+        let lines = drawn_list_rows_at(&app, 100);
+
+        assert!(
+            lines.iter().any(|line| line.contains("plan the trip")),
+            "{path}: the row shows its passage, without the phrase: {lines:#?}"
+        );
+        assert!(
+            lines
+                .iter()
+                .any(|line| line.contains("survey the granite quarry"))
+                && !lines
+                    .iter()
+                    .any(|line| line.contains("map the granite quarry")),
+            "{path}: the context line shows m3's phrase, inside the window, not m1's \
+             before it: {lines:#?}"
+        );
+    }
 }
 
 #[test]

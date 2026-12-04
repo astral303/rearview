@@ -21,9 +21,10 @@
     for. Without one it opens at the passage's first message, and the status
     bar shows `0/N`.
   - Under a time window, a lexical result opens at its first match inside
-    the window. Without one it opens at the line the result shows, and the
-    status bar shows `0/N`. A semantic result without a passage opens at its
-    first match inside the window, or at the window's first message.
+    the window. Without one it opens at the line the result shows, with a
+    truncated output containing that line shown whole, and the status bar
+    shows `0/N`. A semantic result without a passage opens at its first
+    match inside the window, or at the window's first message.
   - Opening a session from a result takes about 1.8x as long (on one
     example session).
 - Show under each result of the list's search the line the viewer opens it
@@ -235,8 +236,9 @@
   messages outside the window. It now searches the messages inside the
   window, and ranks the session by its last message inside it.
 - Fix the list's search with a time window showing text from outside the
-  window under a result found by its title, summary or project. The text now
-  comes from the messages inside the window.
+  window under a result found by its title, summary or project, and in the
+  context line for quoted text. The text now comes from the messages inside
+  the window.
 - Fix the list's semantic search continuing to use CPU after the user
   cleared the query, switched to lexical mode or left the list. On Windows it
   could keep embedding while a resumed session's agent ran.
