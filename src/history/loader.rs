@@ -537,6 +537,7 @@ fn stream_cache_then_refresh(
     meter.wait_status().set(Some(OtherRearview::Refreshing));
     let as_is = OperationScope::as_is(environment.cache_base(), Arc::clone(meter.wait_status()));
     let (history, known) = stream_history(tx, environment, options, meter, &as_is)?;
+    let _ = tx.send(LoaderMessage::Listed);
     let changes = super::refresh_sessions(environment, &known, options, operation)?;
     let _ = tx.send(LoaderMessage::Changes(changes));
     Ok(history)

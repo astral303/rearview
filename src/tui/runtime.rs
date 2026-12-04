@@ -478,6 +478,7 @@ impl Runtime {
             LoaderMessage::SkippedSessions(sessions) => {
                 self.app.add_skipped_sessions(sessions);
             }
+            LoaderMessage::Listed => self.app.mark_launch_listed(),
             LoaderMessage::Changes(changes) => self.app.add_launch_changes(changes),
             LoaderMessage::CacheWritesStopped(stale) => {
                 self.app.refresh_what_the_launch_could_not_cache(stale);

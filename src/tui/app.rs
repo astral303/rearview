@@ -28,6 +28,7 @@ use std::sync::mpsc;
 use std::time::Duration;
 
 mod actions_state;
+mod availability;
 mod bar_status;
 mod call_part_focus;
 mod dialog_state;
@@ -48,6 +49,7 @@ mod view_state;
 mod viewer_render;
 mod viewer_search;
 mod worker_thread;
+pub use availability::{ActionAvailability, UserAction};
 pub use bar_status::BarStatus;
 pub(crate) use bar_status::LOADING_SESSION_LABEL;
 #[cfg(test)]
@@ -215,6 +217,8 @@ pub struct App {
     /// The other rearview the running load or background job waits for;
     /// `None` while neither waits.
     cache_wait: Option<crate::history::OtherRearview>,
+    /// True once the launch has sent `Listed`.
+    is_launch_listed: bool,
     /// The storages, session cache and clock this TUI reads. The drawing
     /// thread reads the session cache only through
     /// [`Self::interactive_cache`].
@@ -455,6 +459,7 @@ impl App {
                 session_store::SessionStore::default()
             },
             cache_wait: None,
+            is_launch_listed: false,
             environment: parts.environment,
             _drawing_thread: DrawingThread::mark_this_thread(),
             show_last: false,
@@ -1091,13 +1096,12 @@ impl App {
     }
 
     /// Ask to open the selected session on the next frame; false when nothing
-    /// is pending. While the list loads, show that open is unavailable.
+    /// is pending.
     pub fn request_open(&mut self) -> bool {
         if !matches!(self.app_mode, AppMode::List) || self.dialog_mode != DialogMode::None {
             return false;
         }
-        if self.is_loading() {
-            self.set_status_until_loaded("Open is unavailable while the list loads");
+        if !self.accept_or_report_wait(UserAction::Open) {
             return false;
         }
         let Some(&index) = self
@@ -1106,6 +1110,7 @@ impl App {
         else {
             return false;
         };
+        self.anchor_selection_while_loading();
         let row = &self.conversations[index];
         self.pending_open = Some(PendingOpen {
             path: row.path.clone(),
@@ -1156,11 +1161,9 @@ impl App {
             .narrowed_to(passage, &self.list_window)
     }
 
-    /// The action that selects the selected session and exits. While the
-    /// list loads, show that select is unavailable.
+    /// The action that selects the selected session and exits.
     fn request_select(&mut self) -> Option<Action> {
-        if self.is_loading() {
-            self.set_status_until_loaded("Select is unavailable while the list loads");
+        if !self.accept_or_report_wait(UserAction::Select) {
             return None;
         }
         self.get_selected_path().map(Action::Select)

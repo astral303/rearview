@@ -572,6 +572,16 @@ impl SessionStore {
         self.is_list_refresh_running || !self.refreshing.is_empty()
     }
 
+    /// True from a list `Ctrl+R` until its refresh begins.
+    pub(super) fn is_list_refresh_requested(&self) -> bool {
+        self.is_list_refresh_requested
+    }
+
+    /// True while a refresh of the session at `path` waits to begin.
+    pub(super) fn is_session_refresh_requested_for(&self, path: &Path) -> bool {
+        self.requested.contains(path)
+    }
+
     /// True while a list refresh runs.
     pub(super) fn is_list_refresh_running(&self) -> bool {
         self.is_list_refresh_running

@@ -8,7 +8,7 @@ use super::session_store::{
     SessionCopy, UnlistedSession,
 };
 use super::view_state::{ReloadedSession, SESSION_READ_FAILED};
-use super::{App, AppMode, DialogMode, DirectFileJob};
+use super::{App, AppMode, DialogMode, DirectFileJob, UserAction};
 use crate::error::Result;
 use crate::history::listing::{self, SessionOrigin, SessionTimes};
 use crate::history::provider::{
@@ -204,7 +204,7 @@ impl App {
     /// Request a list refresh, as `Ctrl+R` does. One request waits at most:
     /// the background worker runs it once no other job runs.
     pub fn request_list_refresh(&mut self) {
-        if !self.single_file_mode {
+        if self.availability(UserAction::RefreshList).accepts_press() {
             self.store.request_list_refresh();
         }
     }
@@ -312,6 +312,13 @@ impl App {
             .add_launch_outcome(Ok(RefreshOutcome::Changes(Box::new(changes))), now);
         self.follow_open_session();
         self.apply_finished_refresh();
+    }
+
+    /// Record that the launch has listed every session of the cache as it
+    /// is, behind another rearview's refresh, and reads the changes once
+    /// that refresh ends.
+    pub fn mark_launch_listed(&mut self) {
+        self.is_launch_listed = true;
     }
 
     /// The launch's cache writes stopped part way: ask for a session refresh

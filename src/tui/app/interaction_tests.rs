@@ -1,3 +1,4 @@
+use super::availability::Wait;
 use super::claude_home::{ClaudeHome, app_reading};
 use super::refresh_tests::{
     listed_names, selected_name, serve_list_change, serve_session_refresh, status_text,
@@ -7,7 +8,7 @@ use super::test_waits::{finish_view_render, finish_view_search};
 use super::*;
 use crate::config::KeyBinding;
 use crate::history::environment::test_support::{cache_rows, test_environment};
-use crate::tui::actions_menu::{ActionAvailability, SessionAction};
+use crate::tui::actions_menu::SessionAction;
 use chrono::TimeZone;
 use std::cell::RefCell;
 
@@ -863,6 +864,30 @@ fn row_click_while_list_loads_shows_open_is_unavailable_as_enter_does() {
     assert_eq!(status_text(&clicked), status_text(&pressed));
 }
 
+/// While the launch streams the cache behind another rearview's refresh,
+/// open waits until the launch has sent `Listed`, and again while another
+/// rearview rebuilds the cache.
+#[test]
+fn open_waits_until_launch_lists_cache_and_while_another_rearview_rebuilds() {
+    let mut app = app_loading_with_row(PathBuf::from("plain.jsonl"));
+    app.set_cache_wait(Some(crate::history::OtherRearview::Refreshing));
+    let while_streaming = app.availability(UserAction::Open);
+    app.mark_launch_listed();
+    let once_listed = app.availability(UserAction::Open);
+
+    app.set_cache_wait(Some(crate::history::OtherRearview::Rebuilding));
+
+    assert_eq!(
+        while_streaming,
+        ActionAvailability::Waiting(Wait::ListLoading)
+    );
+    assert_eq!(once_listed, ActionAvailability::Available);
+    assert_eq!(
+        app.availability(UserAction::Open),
+        ActionAvailability::Waiting(Wait::ListLoading)
+    );
+}
+
 #[test]
 fn row_click_while_list_loads_selects_clicked_row() {
     let mut app = app_loading_with_row(PathBuf::from("first.jsonl"));
@@ -891,16 +916,35 @@ fn click_below_last_shown_row_doesnt_open_next_pages_session() {
 }
 
 #[test]
-fn ctrl_o_while_list_loads_shows_select_is_unavailable_and_doesnt_type() {
-    let mut app = app_loading_with_row(PathBuf::from("plain.jsonl"));
+fn ctrl_o_while_list_loads_selects_selected_session_and_doesnt_type() {
+    let path = PathBuf::from("plain.jsonl");
+    let mut app = app_loading_with_row(path.clone());
 
     let action = press_with(&mut app, KeyCode::Char('o'), KeyModifiers::CONTROL);
 
-    assert!(action.is_none(), "the key doesn't select a session");
+    assert!(
+        matches!(action, Some(Action::Select(selected)) if selected == path),
+        "the key selects the selected session"
+    );
     assert_eq!(app.query(), "", "the key doesn't type into the query");
+    assert_eq!(status_text(&app), None);
+}
+
+#[test]
+fn ctrl_x_while_list_loads_opens_actions_menu_with_resume_available() {
+    let mut app = app_loading_with_row(PathBuf::from("plain.jsonl"));
+
+    press_with(&mut app, KeyCode::Char('x'), KeyModifiers::CONTROL);
+
+    assert!(app.is_actions_menu_open());
+    assert!(
+        app.is_action_available(SessionAction::Resume),
+        "Resume runs from the menu"
+    );
     assert_eq!(
-        status_text(&app),
-        Some("Select is unavailable while the list loads")
+        app.availability(UserAction::OnSession(SessionAction::Rename)),
+        ActionAvailability::Waiting(Wait::ListLoading),
+        "Rename waits for the load"
     );
 }
 
@@ -1314,10 +1358,9 @@ fn first_result_is_selected_after_selection_moved_on_loaded_list_while_search_ru
 }
 
 #[test]
-fn load_end_clears_open_select_and_rename_statuses() {
+fn load_end_clears_open_and_rename_statuses() {
     for (code, modifiers) in [
         (KeyCode::Enter, KeyModifiers::empty()),
-        (KeyCode::Char('o'), KeyModifiers::CONTROL),
         (KeyCode::F(2), KeyModifiers::empty()),
     ] {
         let mut app = app_loading_with_row(PathBuf::from("plain.jsonl"));
@@ -2932,7 +2975,7 @@ fn fork_shows_as_loading_while_its_declaration_is_read() {
     let fork = press_with(&mut app, KeyCode::Char('f'), KeyModifiers::empty());
 
     assert_eq!(
-        app.action_availability(SessionAction::Fork),
+        app.availability(UserAction::OnSession(SessionAction::Fork)),
         ActionAvailability::Loading
     );
     assert!(fork.is_none());
@@ -2951,7 +2994,10 @@ fn menu_shows_fork_once_its_declaration_arrives() {
         finish_read.send(is_capable).unwrap();
         app.receive_fork_read();
 
-        assert_eq!(app.action_availability(SessionAction::Fork), availability);
+        assert_eq!(
+            app.availability(UserAction::OnSession(SessionAction::Fork)),
+            availability
+        );
         assert!(!app.is_reading_fork());
     }
 }

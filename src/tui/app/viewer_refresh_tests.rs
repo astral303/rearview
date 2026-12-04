@@ -172,6 +172,23 @@ fn refresh_reads_on_next_frame_and_second_press_adds_no_read() {
 }
 
 #[test]
+fn refresh_of_open_session_is_unavailable_while_one_is_requested() {
+    let home = ClaudeHome::new();
+    write_messages(&home.transcript("session"), &numbered(0..3));
+    let mut app = viewer_on(&home);
+    let before_press = app.availability(UserAction::RefreshSession);
+
+    app.handle_key(KeyCode::Char('r'), KeyModifiers::CONTROL, VIEWPORT);
+
+    assert_eq!(before_press, ActionAvailability::Available);
+    assert_eq!(
+        app.availability(UserAction::RefreshSession),
+        ActionAvailability::Unavailable,
+        "a second press would do nothing"
+    );
+}
+
+#[test]
 fn reload_keeps_old_copy_under_updating_until_its_read_lands() {
     let home = ClaudeHome::new();
     let path = home.transcript("session");

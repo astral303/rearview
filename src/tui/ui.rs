@@ -12,10 +12,11 @@ use crate::search::preview::{
 };
 use crate::search::query::{EXACT_HINT, QueryKind};
 use crate::search::{LexicalEvidence, ListLine, SearchOrigin};
-use crate::tui::actions_menu::{self, ActionAvailability, SessionAction};
+use crate::tui::actions_menu::{self, SessionAction};
 use crate::tui::app::{
-    App, AppMode, BarStatus, DialogMode, HeaderRow, LOADING_SESSION_LABEL, ListSearchMode,
-    RowCounts, RowLine, SemanticResultMetadata, ViewSearchMode, ViewState, list_lines_per_item,
+    ActionAvailability, App, AppMode, BarStatus, DialogMode, HeaderRow, LOADING_SESSION_LABEL,
+    ListSearchMode, RowCounts, RowLine, SemanticResultMetadata, UserAction, ViewSearchMode,
+    ViewState, list_lines_per_item,
 };
 use crate::tui::theme::{self, Theme};
 use crate::tui::viewer::{
@@ -227,14 +228,25 @@ const ACTIONS_KEY: &str = "^X";
 /// The status bar's name for `Ctrl+R`; the refresh key has no setting.
 const REFRESH_KEY: &str = "^R";
 
-fn render_list_status_bar(frame: &mut Frame, app: &App, area: Rect) {
-    let is_loading = app.is_loading();
+/// The key and label styles of `action`'s hint: lit when a press runs or
+/// requests it, dimmed when a press does nothing.
+fn hint_styles(app: &App, action: UserAction) -> (Style, Style) {
+    if app.availability(action).accepts_press() {
+        (
+            Style::default().fg(rgb(th().accent)),
+            Style::default().fg(rgb(th().text_muted)),
+        )
+    } else {
+        (
+            Style::default().fg(rgb(th().dim_key)),
+            Style::default().fg(rgb(th().dim_label)),
+        )
+    }
+}
 
+fn render_list_status_bar(frame: &mut Frame, app: &App, area: Rect) {
     let key_style = Style::default().fg(rgb(th().accent));
     let label_style = Style::default().fg(rgb(th().text_muted));
-    // Dimmed styles for unavailable shortcuts during loading
-    let dim_key_style = Style::default().fg(rgb(th().dim_key));
-    let dim_label_style = Style::default().fg(rgb(th().dim_label));
 
     match app.bar_status() {
         Some(BarStatus::Activity(status)) => {
@@ -248,21 +260,14 @@ fn render_list_status_bar(frame: &mut Frame, app: &App, area: Rect) {
         None => {}
     }
 
-    let (action_key, action_label) = if is_loading {
-        (dim_key_style, dim_label_style)
-    } else {
-        (key_style, label_style)
-    };
-    let (refresh_key, refresh_label) = if is_loading || app.is_refreshing() {
-        (dim_key_style, dim_label_style)
-    } else {
-        (key_style, label_style)
-    };
+    let (open_key, open_label) = hint_styles(app, UserAction::Open);
+    let (action_key, action_label) = hint_styles(app, UserAction::ActionsMenu);
+    let (refresh_key, refresh_label) = hint_styles(app, UserAction::RefreshList);
 
     let mut spans = vec![
         Span::raw("  "),
-        Span::styled("Enter", action_key),
-        Span::styled(" open  ", action_label),
+        Span::styled("Enter", open_key),
+        Span::styled(" open  ", open_label),
         Span::styled(ACTIONS_KEY, action_key),
         Span::styled(" actions  ", action_label),
     ];
@@ -1195,6 +1200,8 @@ fn render_view_status_bar(frame: &mut Frame, app: &App, state: &ViewState, area:
         let room = (area.width as usize).saturating_sub(used);
         spans.extend(view_search_spans(app, state, key_style, label_style, room));
     } else {
+        let (actions_key, actions_label) = hint_styles(app, UserAction::ActionsMenu);
+        let (refresh_key, refresh_label) = hint_styles(app, UserAction::RefreshSession);
         spans.extend([
             Span::styled("?", key_style),
             Span::styled("help  ", label_style),
@@ -1204,12 +1211,12 @@ fn render_view_status_bar(frame: &mut Frame, app: &App, state: &ViewState, area:
             Span::styled("xport  ", label_style),
             Span::styled("y", key_style),
             Span::styled("ank  ", label_style),
-            Span::styled(ACTIONS_KEY, key_style),
-            Span::styled(" actions  ", label_style),
+            Span::styled(ACTIONS_KEY, actions_key),
+            Span::styled(" actions  ", actions_label),
             Span::styled("q", key_style),
             Span::styled("uit  ", label_style),
-            Span::styled(REFRESH_KEY, key_style),
-            Span::styled(" refresh", label_style),
+            Span::styled(REFRESH_KEY, refresh_key),
+            Span::styled(" refresh", refresh_label),
         ]);
     }
 
@@ -1658,14 +1665,15 @@ fn render_actions_menu(frame: &mut Frame, app: &App, selected: Option<SessionAct
     let mut lines: Vec<Line> = SessionAction::ALL
         .into_iter()
         .map(|action| {
-            let availability = app.action_availability(action);
+            let availability = app.availability(UserAction::OnSession(action));
             let hint = match availability {
                 ActionAvailability::Available if action == SessionAction::Rename => {
                     rename_key.as_str()
                 }
-                ActionAvailability::Waiting(reason) => reason,
+                ActionAvailability::Waiting(wait) => wait.menu_reason(),
                 ActionAvailability::Available
                 | ActionAvailability::Unavailable
+                | ActionAvailability::Queued
                 | ActionAvailability::Loading => "",
             };
             actions_menu_line(
@@ -1714,7 +1722,8 @@ fn actions_menu_line(
         ActionAvailability::Loading => actions_menu::LOADING_LABEL,
         ActionAvailability::Available
         | ActionAvailability::Unavailable
-        | ActionAvailability::Waiting(_) => action.label(),
+        | ActionAvailability::Waiting(_)
+        | ActionAvailability::Queued => action.label(),
     }
     .chars()
     .collect();
@@ -2740,6 +2749,7 @@ mod tests {
         SemanticScoreBreakdown,
     };
     use crate::tui::actions_menu::MenuAvailability;
+    use crate::tui::app::claude_home::{ClaudeHome, viewer_over};
     use crate::tui::app::{
         ANOTHER_REBUILD_LABEL, ANOTHER_REFRESH_LABEL, CountHighlight, DirectFile, ListScope,
         SemanticProgress, SemanticResultKind, SemanticResultMetadata, TuiSearchOptions,
@@ -4207,19 +4217,24 @@ mod tests {
         assert!(!line.contains("lex boost"), "{line:?}");
     }
 
-    /// The color of `^R` in the list's status bar.
-    fn refresh_key_fg(app: &App) -> Color {
+    /// The colour of `key` in the list's status bar.
+    fn list_bar_key_fg(app: &App, key: &str) -> Color {
         let mut terminal = Terminal::new(TestBackend::new(120, 2)).unwrap();
         terminal
             .draw(|frame| render_list_status_bar(frame, app, frame.area()))
             .unwrap();
-        let (x, y) = cell_of(&terminal, REFRESH_KEY);
+        let (x, y) = cell_of(&terminal, key);
         cell_fg(&terminal, x, y)
     }
 
+    /// The colour of `^R` in the list's status bar.
+    fn refresh_key_fg(app: &App) -> Color {
+        list_bar_key_fg(app, REFRESH_KEY)
+    }
+
     #[test]
-    fn refresh_key_is_dimmed_while_list_loads() {
-        let app = App::new_loading_with_options(
+    fn open_key_is_dimmed_and_actions_key_lit_while_list_loads() {
+        let loading = App::new_loading_with_options(
             ToolDisplayMode::Truncated,
             false,
             KeyBindings::default(),
@@ -4227,18 +4242,65 @@ mod tests {
             TuiSearchOptions::default(),
             test_environment(Vec::new(), None),
         );
+        let loaded = lexical_list_app();
 
-        assert_eq!(refresh_key_fg(&app), rgb(th().dim_key));
+        assert_eq!(
+            ["Enter", ACTIONS_KEY].map(|key| list_bar_key_fg(&loading, key)),
+            [rgb(th().dim_key), rgb(th().accent)],
+            "open waits for the load; the actions menu opens"
+        );
+        assert_eq!(
+            ["Enter", ACTIONS_KEY].map(|key| list_bar_key_fg(&loaded, key)),
+            [rgb(th().accent); 2],
+            "lit once it has loaded"
+        );
     }
 
     #[test]
-    fn refresh_key_is_dimmed_while_refresh_runs() {
+    fn refresh_key_is_lit_while_list_loads_until_a_refresh_is_requested() {
+        let mut app = App::new_loading_with_options(
+            ToolDisplayMode::Truncated,
+            false,
+            KeyBindings::default(),
+            ListScope::default(),
+            TuiSearchOptions::default(),
+            test_environment(Vec::new(), None),
+        );
+        let while_loading = refresh_key_fg(&app);
+
+        app.request_list_refresh();
+
+        assert_eq!(
+            while_loading,
+            rgb(th().accent),
+            "a press requests a refresh"
+        );
+        assert_eq!(
+            refresh_key_fg(&app),
+            rgb(th().dim_key),
+            "a second press would do nothing"
+        );
+    }
+
+    #[test]
+    fn refresh_key_is_lit_while_refresh_runs_until_another_is_requested() {
         let mut app = lexical_list_app();
         assert_eq!(refresh_key_fg(&app), rgb(th().accent));
 
         app.begin_refresh().unwrap();
+        let while_refreshing = refresh_key_fg(&app);
+        app.request_list_refresh();
 
-        assert_eq!(refresh_key_fg(&app), rgb(th().dim_key));
+        assert_eq!(
+            while_refreshing,
+            rgb(th().accent),
+            "a press requests another refresh"
+        );
+        assert_eq!(
+            refresh_key_fg(&app),
+            rgb(th().dim_key),
+            "a second press would do nothing"
+        );
     }
 
     #[test]
@@ -4541,6 +4603,72 @@ mod tests {
         ));
 
         assert_eq!(rows, all_rows(&content_with(&app, false, None)));
+    }
+
+    /// The colour of `key` in the viewer's status bar.
+    fn viewer_bar_key_fg(app: &App, key: &str) -> Color {
+        let AppMode::View(state) = app.app_mode() else {
+            unreachable!()
+        };
+        let mut terminal = Terminal::new(TestBackend::new(160, 1)).unwrap();
+        terminal
+            .draw(|frame| render_view_status_bar(frame, app, state, frame.area()))
+            .unwrap();
+        let (x, y) = cell_of(&terminal, key);
+        cell_fg(&terminal, x, y)
+    }
+
+    #[test]
+    fn viewer_refresh_key_is_dimmed_while_its_refresh_is_requested() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = viewer_app(&dir);
+        let before_press = viewer_bar_key_fg(&app, REFRESH_KEY);
+
+        app.handle_key(
+            crossterm::event::KeyCode::Char('r'),
+            crossterm::event::KeyModifiers::CONTROL,
+            10,
+        );
+
+        assert_eq!(before_press, rgb(th().accent));
+        assert!(app.is_open_session_updating(), "the refresh is requested");
+        assert_eq!(
+            viewer_bar_key_fg(&app, REFRESH_KEY),
+            rgb(th().dim_key),
+            "a second press would do nothing"
+        );
+    }
+
+    #[test]
+    fn viewer_refresh_key_is_lit_while_its_refresh_runs() {
+        let home = ClaudeHome::new();
+        home.write("session", 0, &["hello"]);
+        let environment = home.environment();
+        let row = home.rows(&environment).remove(0);
+        let mut app = viewer_over(row, environment);
+        let press_refresh = |app: &mut App| {
+            app.handle_key(
+                crossterm::event::KeyCode::Char('r'),
+                crossterm::event::KeyModifiers::CONTROL,
+                10,
+            )
+        };
+        press_refresh(&mut app);
+        app.begin_session_refresh()
+            .expect("the session's refresh begins");
+        let while_running = (
+            app.availability(UserAction::RefreshSession),
+            viewer_bar_key_fg(&app, REFRESH_KEY),
+        );
+
+        press_refresh(&mut app);
+
+        assert_eq!(
+            while_running,
+            (ActionAvailability::Queued, rgb(th().accent)),
+            "a press requests another refresh"
+        );
+        assert!(app.is_session_refresh_requested());
     }
 
     #[test]

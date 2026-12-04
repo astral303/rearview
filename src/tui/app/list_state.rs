@@ -14,9 +14,9 @@ const LIST_PAGE_ROWS: isize = 10;
 /// A delete at least this long records its stages in the debug log.
 const SLOW_DELETE_THRESHOLD: Duration = Duration::from_secs(1);
 
-/// The status when the user resumes, forks or selects a session being
-/// deleted: the TUI stays.
-const SESSION_BEING_DELETED: &str = "Session is being deleted";
+/// The status when the user renames a session being deleted. When the user
+/// resumes, forks or selects one, it reports that the TUI stays.
+pub(super) const SESSION_BEING_DELETED: &str = "Session is being deleted";
 
 /// The session the list's selection stays on while the rows change.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -203,10 +203,15 @@ impl App {
         self.choose_row(row);
     }
 
-    /// Select `row` as the user's choice. While the list loads, anchor the
-    /// selection to the row's session, so the load's end keeps it selected.
+    /// Select `row` as the user's choice.
     fn choose_row(&mut self, row: usize) {
         self.place_selection(SelectionTarget::row(row));
+        self.anchor_selection_while_loading();
+    }
+
+    /// While the list loads, anchor the selection to the selected session,
+    /// so the load's end keeps it selected.
+    pub(super) fn anchor_selection_while_loading(&mut self) {
         if self.is_loading() {
             self.selection_anchor = self
                 .get_selected_path()

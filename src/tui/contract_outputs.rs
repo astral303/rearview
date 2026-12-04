@@ -102,6 +102,7 @@ fn load(app: &mut App, messages: std::sync::mpsc::Receiver<LoaderMessage>) {
             LoaderMessage::Progress(progress) => app.report_load_progress(progress),
             LoaderMessage::Ignored(term) => app.add_active_filter(term),
             LoaderMessage::SkippedSessions(sessions) => app.add_skipped_sessions(sessions),
+            LoaderMessage::Listed => app.mark_launch_listed(),
             LoaderMessage::Changes(changes) => app.add_launch_changes(changes),
             LoaderMessage::CacheWritesStopped(stale) => {
                 app.refresh_what_the_launch_could_not_cache(stale)

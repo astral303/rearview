@@ -120,6 +120,8 @@
 - Show the session list at once while another rearview refreshes the session
   cache, under `Another rearview is refreshing…`. The list updates when that
   refresh completes.
+  - Open (`Enter` or a click) works on the listed sessions before the list
+    has loaded.
   - While another rearview rebuilds the session cache, the list waits under
     `Another rearview is rebuilding the session cache…`.
 - Open a changed session without waiting for it to be read again: the viewer
@@ -278,8 +280,9 @@
 - Fix an unassigned Ctrl key combination typing its letter into the list's
   query or the viewer's search.
 - Fix open (`Enter` or a click on a row) giving no feedback while the list
-  loads, and select (`Ctrl+O`) typing `o` into the query. Each now shows a
-  status, such as `Open is unavailable while the list loads`.
+  loads, and select (`Ctrl+O`) typing `o` into the query. Open now shows
+  `Open is unavailable while the list loads`, and select selects the
+  session.
   - The status clears when the load ends. The status of rename (`F2`)
     now does too.
 - Fix a click on the blank line below the list's last visible row opening

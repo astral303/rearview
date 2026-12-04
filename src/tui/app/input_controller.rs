@@ -1,4 +1,6 @@
-use super::{Action, App, AppMode, DialogMode, Focus, ListSearchMode, ViewSearchMode, ViewState};
+use super::{
+    Action, App, AppMode, DialogMode, Focus, ListSearchMode, UserAction, ViewSearchMode, ViewState,
+};
 use crate::search;
 use crate::search::query::QueryKind;
 use crossterm::event::{KeyCode, KeyModifiers};
@@ -229,7 +231,9 @@ impl App {
         }
 
         if code == KeyCode::Char('r') && modifiers.contains(KeyModifiers::CONTROL) {
-            self.request_open_session_refresh();
+            if self.accept_or_report_wait(UserAction::RefreshSession) {
+                self.request_open_session_refresh();
+            }
             return None;
         }
 
@@ -478,7 +482,9 @@ impl App {
         viewport_height: usize,
     ) -> Option<Action> {
         if code == KeyCode::Char('r') && modifiers.contains(KeyModifiers::CONTROL) {
-            return Some(Action::Refresh);
+            return self
+                .accept_or_report_wait(UserAction::RefreshList)
+                .then_some(Action::Refresh);
         }
         if let Some(action) = self.handle_session_key(code, modifiers) {
             return action;
