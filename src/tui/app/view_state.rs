@@ -1760,8 +1760,11 @@ impl App {
     /// 4. The view scrolls to the stop's line and focuses its message, and
     ///    its call when the stop is in one.
     ///
-    /// On the first rows of an open at a passage without a stop, the
-    /// passage's start scrolls to the top ([`Self::show_passage_start`]).
+    /// On the first rows of an open at a passage without a stop, the view
+    /// scrolls to the passage start's block ([`Self::show_passage_start`]).
+    /// When the start names a line that a truncated output's shown rows
+    /// don't contain, the output shows whole, and once it renders the view
+    /// scrolls the line onto the screen.
     pub(crate) fn continue_stop_reveal(&mut self, viewport_height: usize) {
         if self.is_view_render_pending() {
             return;
@@ -1769,9 +1772,22 @@ impl App {
         let AppMode::View(state) = &mut self.app_mode else {
             return;
         };
-        if let Some(start) = state.passage_start.take() {
-            Self::show_passage_start(state, start, viewport_height);
+        if let Some(start) = state.passage_start.take()
+            && let Some(shown) = PassageStartRows::of(state, start)
+        {
+            Self::show_passage_start(state, &shown, viewport_height);
+            if shown.line == PassageLineRows::Hidden
+                && let Some(id) = truncated_block_id(state, &shown.area)
+            {
+                state.passage_start = Some(start);
+                if self.expand_then_continue(BTreeSet::from([id]), viewport_height) {
+                    return;
+                }
+            }
         }
+        let AppMode::View(state) = &mut self.app_mode else {
+            return;
+        };
         let Some(stop) = state.search_stops.current_stop().cloned() else {
             state.reveal = None;
             return;
@@ -1863,34 +1879,17 @@ impl App {
         true
     }
 
-    /// Scroll the first row of `start`'s block to the top, as a stop's
+    /// Scroll the first row of `shown`'s block to the top, as a stop's
     /// block shows ([`stop_area`]), and focus its message and its call. A
     /// metadata row's block is the rows between the messages around it, and
-    /// doesn't focus a message. When `start` names a line below the screen,
+    /// doesn't focus a message. When `shown`'s line is below the screen,
     /// scroll on until it shows at the bottom.
-    fn show_passage_start(state: &mut ViewState, start: PassageStart, viewport_height: usize) {
-        let block = ViewStop {
-            place: start.place,
-            kind: start.kind,
-            line: 0..0,
-            rank: 0,
-        };
-        let Some(area) = stop_area(state, &block) else {
-            return;
-        };
-        let line_end = start.line.and_then(|line| {
-            let query = StopQuery::parse(&state.search_query);
-            let rows = stop_line_rows(
-                &state.rendered_lines,
-                area.rows.clone(),
-                row_content_column(state.show_timing),
-                line.rank,
-                query.finder().stop_line_test(line.rule),
-            )?;
-            Some(rows.end)
-        });
-        let top = match line_end {
-            Some(end) if end > area.rows.start + viewport_height => end - viewport_height,
+    fn show_passage_start(state: &mut ViewState, shown: &PassageStartRows, viewport_height: usize) {
+        let area = &shown.area;
+        let top = match &shown.line {
+            PassageLineRows::Shown(rows) if rows.end > area.rows.start + viewport_height => {
+                rows.end - viewport_height
+            }
             _ => area.rows.start,
         };
         state.scroll_offset = top.min(state.total_lines.saturating_sub(viewport_height));
@@ -3746,6 +3745,51 @@ struct StopArea {
     rows: std::ops::Range<usize>,
     message: Option<usize>,
     call: Option<usize>,
+}
+
+/// The shown rows of a passage start's block, and of its line.
+struct PassageStartRows {
+    area: StopArea,
+    line: PassageLineRows,
+}
+
+/// The rows of a passage start's line among its block's shown rows.
+#[derive(Debug, PartialEq, Eq)]
+enum PassageLineRows {
+    /// The start names its block, not a line.
+    WholeBlock,
+    Shown(std::ops::Range<usize>),
+    /// The block's shown rows don't contain the line.
+    Hidden,
+}
+
+impl PassageStartRows {
+    /// The shown rows of `start`'s block, as a stop's block shows
+    /// ([`stop_area`]), and of its line; `None` when the block doesn't show.
+    fn of(state: &ViewState, start: PassageStart) -> Option<Self> {
+        let block = ViewStop {
+            place: start.place,
+            kind: start.kind,
+            line: 0..0,
+            rank: 0,
+        };
+        let area = stop_area(state, &block)?;
+        let line = match start.line {
+            None => PassageLineRows::WholeBlock,
+            Some(line) => {
+                let query = StopQuery::parse(&state.search_query);
+                stop_line_rows(
+                    &state.rendered_lines,
+                    area.rows.clone(),
+                    row_content_column(state.show_timing),
+                    line.rank,
+                    query.finder().stop_line_test(line.rule),
+                )
+                .map_or(PassageLineRows::Hidden, PassageLineRows::Shown)
+            }
+        };
+        Some(Self { area, line })
+    }
 }
 
 /// The shown rows of `stop`'s block: a call's or result's own rows; for
