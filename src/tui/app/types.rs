@@ -50,10 +50,10 @@ pub enum DialogMode {
         cursor: usize,
     },
     /// The `Ctrl+X` actions menu on the session at `session`, the one it was
-    /// opened for, `None` when it opened without a session; `selected` is the
-    /// row `▶` marks, `None` when no action is available
+    /// opened for; `selected` is the row `▶` marks, `None` when no action is
+    /// available
     ActionsMenu {
-        session: Option<PathBuf>,
+        session: PathBuf,
         selected: Option<SessionAction>,
         availability: MenuAvailability,
     },
@@ -64,8 +64,9 @@ impl DialogMode {
     /// opened for; `None` for every other dialog.
     pub fn session(&self) -> Option<&Path> {
         match self {
-            Self::ConfirmDelete { session } | Self::Rename { session, .. } => Some(session),
-            Self::ActionsMenu { session, .. } => session.as_deref(),
+            Self::ConfirmDelete { session }
+            | Self::Rename { session, .. }
+            | Self::ActionsMenu { session, .. } => Some(session),
             Self::None
             | Self::ExportMenu { .. }
             | Self::YankMenu { .. }

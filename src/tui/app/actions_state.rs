@@ -104,14 +104,14 @@ impl App {
     /// read is read on a background thread, so the menu opens without
     /// waiting.
     pub(super) fn open_actions_menu(&mut self) {
-        let session = self.session_to_act_on();
+        let Some(session) = self.session_to_act_on() else {
+            return;
+        };
         let availability = MenuAvailability::read(|action| {
-            self.session_action_availability(session.as_deref(), action)
+            self.session_action_availability(Some(&session), action)
         });
         if availability.of(SessionAction::Fork) == ActionAvailability::Loading
-            && let Some(source) = session
-                .as_deref()
-                .and_then(|session| self.listed_source(session))
+            && let Some(source) = self.listed_source(&session)
         {
             self.start_fork_read(source);
         }
@@ -224,10 +224,8 @@ impl App {
 
     /// Run `action` on the session the menu was opened for.
     fn run_session_action(&mut self, action: SessionAction) -> Option<Action> {
-        let DialogMode::ActionsMenu {
-            session: Some(session),
-            ..
-        } = std::mem::replace(&mut self.dialog_mode, DialogMode::None)
+        let DialogMode::ActionsMenu { session, .. } =
+            std::mem::replace(&mut self.dialog_mode, DialogMode::None)
         else {
             return None;
         };

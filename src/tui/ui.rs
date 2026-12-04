@@ -3610,7 +3610,7 @@ mod tests {
     fn actions_menu_marks_each_key_letter_and_selected_row() {
         let mut app = semantic_searching_app("query", SemanticProgress::Complete);
         app.set_dialog_mode_for_test(DialogMode::ActionsMenu {
-            session: None,
+            session: test_conversation().path,
             selected: Some(SessionAction::Delete),
             availability: MenuAvailability::read(|_| ActionAvailability::Available),
         });
@@ -3652,7 +3652,7 @@ mod tests {
     fn actions_menu_shows_loading_fork_in_grey_in_place_of_fork() {
         let mut app = semantic_searching_app("query", SemanticProgress::Complete);
         app.set_dialog_mode_for_test(DialogMode::ActionsMenu {
-            session: None,
+            session: test_conversation().path,
             selected: Some(SessionAction::Resume),
             availability: MenuAvailability::read(|action| match action {
                 SessionAction::Fork => ActionAvailability::Loading,

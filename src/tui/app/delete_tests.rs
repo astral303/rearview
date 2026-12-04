@@ -441,7 +441,7 @@ fn menu_stays_open_when_another_session_leaves_list() {
     finish_deleting(&mut app, &c);
 
     assert!(
-        matches!(&app.dialog_mode, DialogMode::ActionsMenu { session: Some(session), .. }
+        matches!(&app.dialog_mode, DialogMode::ActionsMenu { session, .. }
             if *session == path_of(&app, "b")),
         "the menu stays open on its own session"
     );
@@ -797,7 +797,7 @@ fn rename_finishing_keeps_selection_and_menu_on_another_session() {
         "the selection stays on its session"
     );
     assert!(
-        matches!(&app.dialog_mode, DialogMode::ActionsMenu { session: Some(session), .. }
+        matches!(&app.dialog_mode, DialogMode::ActionsMenu { session, .. }
             if *session == c),
         "the menu stays open on its own session: {:?}",
         app.dialog_mode
