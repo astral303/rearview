@@ -54,6 +54,7 @@ pub use bar_status::BarStatus;
 pub(crate) use bar_status::LOADING_SESSION_LABEL;
 #[cfg(test)]
 pub(crate) use bar_status::{ANOTHER_REBUILD_LABEL, ANOTHER_REFRESH_LABEL};
+pub(crate) use input_controller::HELP_KEY;
 pub use list_lines::{RowCounts, RowLine};
 pub(crate) use refresh_state::SessionRefresh;
 #[allow(unused_imports)]

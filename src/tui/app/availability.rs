@@ -1,10 +1,14 @@
-//! One answer for each action the user takes while background work runs:
-//! its key, its menu row and its hint all ask [`App::availability`].
+//! One answer for each action the user takes, from the session the keys act
+//! on and the background work: its key, its menu row and its hint all ask
+//! [`App::availability`]. [`App::is_hint_lit`] answers for each hint on the
+//! bar.
 
+use super::input_controller::is_typed_character;
 use super::list_state::SESSION_BEING_DELETED;
-use super::{App, AppMode, DialogMode};
+use super::{App, AppMode, DialogMode, HELP_KEY, ViewSearchMode};
 use crate::history::{OtherRearview, Source};
 use crate::tui::actions_menu::SessionAction;
+use crossterm::event::KeyEvent;
 use std::path::Path;
 
 /// An action the user takes with a key, a click or a menu row.
@@ -139,6 +143,38 @@ impl App {
         } else {
             ActionAvailability::Available
         }
+    }
+
+    /// True when a press of `key`, the key of a hint on the bar, does what
+    /// the hint's label names. An open dialog reads every key before the
+    /// screen under it:
+    /// - under help, the help key alone is lit; it closes help;
+    /// - under any other dialog, every hint is dimmed.
+    ///
+    /// Without a dialog, the search line reads a typed character as part of
+    /// the query, and the hint of `action` is lit while a press is accepted.
+    pub fn is_hint_lit(&self, key: KeyEvent, action: Option<UserAction>) -> bool {
+        match &self.dialog_mode {
+            DialogMode::None => {
+                !self.is_typing_view_search(key)
+                    && action.is_none_or(|action| self.availability(action).accepts_press())
+            }
+            DialogMode::Help { .. } => key.code == HELP_KEY,
+            DialogMode::ConfirmDelete { .. }
+            | DialogMode::ExportMenu { .. }
+            | DialogMode::YankMenu { .. }
+            | DialogMode::SemanticDebug
+            | DialogMode::ActiveFilters
+            | DialogMode::Rename { .. }
+            | DialogMode::ActionsMenu { .. } => false,
+        }
+    }
+
+    /// True when the viewer's search line reads `key` as a character of its
+    /// query.
+    fn is_typing_view_search(&self, key: KeyEvent) -> bool {
+        matches!(&self.app_mode, AppMode::View(state) if state.search_mode == ViewSearchMode::Typing)
+            && is_typed_character(key.code, key.modifiers)
     }
 
     /// True when `action` is available on the session the open menu acts on,
