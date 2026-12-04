@@ -713,6 +713,7 @@ fn other_reader_misses(
             let evidence = crate::search::evidence::build_lexical_evidence(
                 row,
                 texts,
+                None,
                 &ParsedQuery::parse(&query),
             );
             let line = evidence.as_ref().and_then(|evidence| {
@@ -733,8 +734,13 @@ fn other_reader_misses(
             misses.push(format!("the literal context line shows {word:?}: {line:?}"));
         }
         let quoted = ParsedQuery::parse(&quoted);
-        let evidence =
-            crate::search::build_session_list_evidence(conversations, &in_memory, &[0], &quoted);
+        let evidence = crate::search::build_session_list_evidence(
+            conversations,
+            &crate::search::precompute_search_text(conversations),
+            &in_memory,
+            &[0],
+            &quoted,
+        );
         let preview =
             super::exact_literal::exact_literal_results(conversations, &evidence, &[0], &quoted)
                 .remove(&0)

@@ -143,6 +143,7 @@ pub fn lines_and_evidence<C: Borrow<Conversation> + Sync>(
     );
     let evidence = evidence_without_lines(
         conversations,
+        searchable,
         texts,
         results,
         &lines,
@@ -158,9 +159,11 @@ pub fn lines_and_evidence<C: Borrow<Conversation> + Sync>(
 
 /// The evidence for `parsed` of the results among the first
 /// [`MAX_EVIDENCE_ROWS`] of `results` that `lines` doesn't have a line for,
-/// by conversation index.
+/// by conversation index; under the window `searchable` was built for, of
+/// their messages inside it.
 pub fn evidence_without_lines<C: Borrow<Conversation> + Sync>(
     conversations: &[C],
+    searchable: &[SearchableConversation],
     texts: &SearchTextsInMemory,
     results: &[ListResult],
     lines: &HashMap<usize, ListLine>,
@@ -172,7 +175,7 @@ pub fn evidence_without_lines<C: Borrow<Conversation> + Sync>(
         .map(|result| result.index)
         .filter(|index| !lines.contains_key(index))
         .collect::<Vec<_>>();
-    build_session_list_evidence(conversations, texts, &without_lines, parsed)
+    build_session_list_evidence(conversations, searchable, texts, &without_lines, parsed)
 }
 
 /// The results among the first [`MAX_EVIDENCE_ROWS`] of `results` whose

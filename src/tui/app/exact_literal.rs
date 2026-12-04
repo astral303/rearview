@@ -24,10 +24,13 @@ pub(super) fn exact_literal_results(
     hits.iter()
         .map(|&index| {
             let conversation = &conversations[index];
-            let preview = evidence
-                .get(&index)
-                .and_then(|evidence| first_range_window(conversation, evidence))
-                .unwrap_or_else(|| conversation.preview.clone());
+            let preview = evidence.get(&index).map_or_else(
+                || conversation.preview.clone(),
+                |evidence| {
+                    first_range_window(conversation, evidence)
+                        .unwrap_or_else(|| evidence.preview(conversation).to_owned())
+                },
+            );
             (
                 index,
                 exact_literal_metadata(conversation, index, parsed, preview),

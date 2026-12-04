@@ -2050,6 +2050,13 @@ fn summary_match_with_only_subagent_messages_inside_window_is_printed_where_list
 
     let (_cache, mut app) = list_searching_from(&home, after, "granite");
     assert_eq!(app.filtered.len(), 1, "the list shows the session");
+    let lines = drawn_list_rows_at(&app, 100);
+    assert!(
+        lines
+            .iter()
+            .any(|line| line.starts_with(" ▌ Granite quarry survey map the site")),
+        "the row shows the sub-agent's first message inside the window: {lines:#?}"
+    );
     open_selected_result(&mut app);
     let output = agent_search_from(&home, after, "granite");
 
@@ -2071,6 +2078,84 @@ fn summary_match_with_only_subagent_messages_inside_window_is_printed_where_list
     assert!(
         first_message.contains("map the site") && !first_message.contains("note the samples"),
         "the recipe's first message is the one the list opens at: {first_message}"
+    );
+}
+
+#[test]
+fn summary_match_shows_window_first_message_where_list_opens_and_agent_search_reads() {
+    let home = ClaudeHome::new();
+    home.write_records(
+        "header",
+        &[
+            json!({"type": "summary", "summary": "Quarry survey notes", "leafUuid": "leaf"}),
+            prompt(0, "start the work"),
+            reply(1, json!([{"type": "text", "text": "Started."}])),
+            prompt(10, "check the samples"),
+        ],
+    );
+    let after = october_1_at(0, 5);
+
+    let (_cache, mut app) = list_searching_from(&home, after, "quarry");
+    let lines = drawn_list_rows_at(&app, 100);
+    assert!(
+        lines
+            .iter()
+            .any(|line| line.starts_with(" ▌ Quarry survey notes check the samples")),
+        "the summary and the window's first message show, not the first prompt: {lines:#?}"
+    );
+    open_selected_result(&mut app);
+    let output = agent_search_from(&home, after, "quarry");
+
+    assert!(
+        focused_message_text(&app).contains("check the samples"),
+        "the list opens at the message the row shows: {:?}",
+        focused_message_text(&app)
+    );
+    let recipe_ref = first_recipe_ref(&output);
+    assert!(
+        recipe_ref.ends_with(":m3"),
+        "the recipe reads m3, the message the row shows: {output}"
+    );
+    let first_message = agent_output(&home, &["read", first_message_of(recipe_ref)]);
+    assert!(
+        first_message.contains("check the samples"),
+        "the recipe's message is the one the row shows: {first_message}"
+    );
+}
+
+#[test]
+fn project_match_of_cached_row_without_texts_in_memory_shows_its_preview_under_window() {
+    let home = ClaudeHome::new();
+    home.write_in(
+        "-tmp-quarry",
+        "survey",
+        10,
+        &["plan the trip", "pack the bags"],
+    );
+    let (_cache, environment) = caching_environment(&home);
+    let rows = cached_rows(&home, &environment);
+    let row = &rows[0];
+    assert!(
+        row.cached_session.is_some() && row.full_text.is_empty(),
+        "the row is cached, its texts not held"
+    );
+    let messages = row.message_times.ranges_within(&TimeFilter {
+        after: Some(october_1_at(10, 1)),
+        before: None,
+    });
+
+    let evidence = crate::search::evidence::build_lexical_evidence(
+        row,
+        None,
+        Some(&messages),
+        &crate::search::query::ParsedQuery::parse("quarry"),
+    )
+    .expect("evidence under a window is built for its preview");
+
+    assert!(
+        !row.preview.is_empty() && evidence.preview(row) == row.preview,
+        "the row shows its preview, not a blank line: {:?}",
+        evidence.preview(row)
     );
 }
 
@@ -2106,5 +2191,40 @@ fn quoted_only_semantic_result_under_list_window_opens_at_stop_inside_it() {
         current_stop_text(&app).contains("map the granite quarry"),
         "the session opens at m3's stop, inside the window, not at m1's: {:?}",
         current_stop_text(&app)
+    );
+}
+
+#[test]
+fn quoted_only_semantic_result_under_list_window_shows_phrases_message_not_first_prompt() {
+    let home = ClaudeHome::new();
+    home.write(
+        "quoted",
+        10,
+        &[
+            "plan the trip",
+            "survey the granite quarry",
+            "pack the bags",
+        ],
+    );
+    let (_cache, environment) = caching_environment(&home);
+    let rows = cached_rows(&home, &environment);
+    let mut app = app_reading(rows, environment);
+    receive_until(&mut app, |app| !app.is_reading_search_texts());
+    app.set_list_window(TimeFilter {
+        after: Some(october_1_at(10, 1)),
+        before: None,
+    });
+    app.list_search_mode = ListSearchMode::Semantic;
+    type_into(&mut app, "\"granite quarry\"");
+    app.dispatch_search();
+    receive_until(&mut app, |app| !app.has_search_work_in_flight());
+
+    let preview = app
+        .semantic_result_metadata_for_selection()
+        .map(|metadata| metadata.explanation.evidence_preview.clone());
+    assert_eq!(
+        preview.as_deref(),
+        Some("survey the granite quarry"),
+        "the row shows m2, the phrase's message inside the window, not m1 before it"
     );
 }

@@ -61,6 +61,19 @@ pub struct SessionSearchTexts {
     viewer_order: Box<[u32]>,
 }
 
+/// The texts of some of a session's messages, as byte ranges of one text
+/// holding them laid out as [`SessionSearchTexts::read`] lays them out.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct MessageTextRuns {
+    /// A range for each run of texts, in layout order.
+    pub(crate) text_ranges: Box<[Range<usize>]>,
+    /// The count of the dialogue's runs, at the start of `runs`.
+    pub(crate) dialogue_runs: usize,
+    /// The first text of the dialogue, else of the sub-agents' text: the
+    /// line a result shows without a line of its own. `None` without either.
+    pub(crate) preview: Option<Range<usize>>,
+}
+
 /// A text as a layout places it: its text, placement, origin, line breaks
 /// ([`SessionSearchTexts::line_breaks`]) and `P`, its place in the order the
 /// viewer shows the texts.
@@ -411,6 +424,30 @@ impl SessionSearchTexts {
             group_start = group_end;
         }
         positions
+    }
+
+    /// The texts of the messages `messages` numbers as byte ranges of
+    /// [`Self::joined`], a range for each run of texts, in layout order.
+    pub(crate) fn joined_runs_of_messages(&self, messages: &[MessageRange]) -> MessageTextRuns {
+        let runs = self.positions_of_messages(messages);
+        let dialogue_runs = runs
+            .iter()
+            .take_while(|positions| positions.end <= self.group_ends[0])
+            .count();
+        let preview = runs
+            .first()
+            .filter(|positions| positions.start < self.group_ends[1])
+            .map(|positions| self.texts[positions.start].clone());
+        MessageTextRuns {
+            text_ranges: runs
+                .into_iter()
+                .map(|positions| {
+                    self.texts[positions.start].start..self.texts[positions.end - 1].end
+                })
+                .collect(),
+            dialogue_runs,
+            preview,
+        }
     }
 
     /// Each text with its origin, in order. The viewer coverage test

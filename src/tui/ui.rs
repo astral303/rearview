@@ -2451,7 +2451,9 @@ fn preview_and_context(
     } else if let Some(context) = lexical_context.as_ref() {
         context.clone()
     } else {
-        sanitize_preview(&conv.preview)
+        sanitize_preview(
+            lexical_evidence.map_or(conv.preview.as_str(), |evidence| evidence.preview(conv)),
+        )
     };
     let preview = if query_normalized.is_empty() {
         simple_truncate(&preview_text, max_preview_len)
@@ -5419,6 +5421,7 @@ mod tests {
         let evidence = crate::search::evidence::build_lexical_evidence(
             &conversation,
             None,
+            None,
             &ParsedQuery::parse("hiddenneedle"),
         )
         .unwrap();
@@ -5522,6 +5525,7 @@ mod tests {
         conversation.full_text = format!("hidden_unquoted {} exact_literal", "x ".repeat(120));
         let evidence = crate::search::evidence::build_lexical_evidence(
             &conversation,
+            None,
             None,
             &ParsedQuery::parse("hidden_unquoted \"exact_literal\""),
         )

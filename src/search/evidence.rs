@@ -1,6 +1,8 @@
+use crate::agent::refs::MessageRange;
 use crate::history::Conversation;
+use crate::history::message_texts::PADDED_MESSAGE_SEPARATOR;
 use crate::search::byte_search::{AsciiCaselessFinder, NonAsciiCapitals};
-use crate::search::lexical::{SearchTextsInMemory, SessionSearchTexts};
+use crate::search::lexical::{SearchTextsInMemory, SearchableConversation, SessionSearchTexts};
 use crate::search::literal::Literal;
 use crate::search::query::ParsedQuery;
 use crate::search::separated_texts::SeparatedTexts;
@@ -8,6 +10,7 @@ use crate::text_match::{is_word_start, normalize_for_search};
 use rayon::prelude::*;
 use std::borrow::Borrow;
 use std::collections::HashMap;
+use std::iter;
 use std::ops::Range;
 use std::sync::Arc;
 
@@ -16,12 +19,27 @@ pub struct LexicalEvidence {
     /// The row's title and summary as the evidence read them: a refresh can
     /// retitle the row before the evidence is built again.
     title_and_summary: Vec<String>,
-    /// The session's other texts, shared with the texts held in memory;
-    /// `None` for the conversation's own texts: its `full_text`, then its
+    /// The session's texts after the title and summary; `None` for the
+    /// conversation's whole texts: its `full_text`, then its
     /// `agent_search_text` and `thinking_and_tool_call_text`.
-    body: Option<Arc<str>>,
+    body: Option<EvidenceBody>,
     /// Ranges in `title_and_summary`, then `body`, each after a separator.
     pub context_ranges: Vec<(usize, usize)>,
+}
+
+/// The texts evidence reads after a row's title and summary, as ranges of
+/// one text.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct EvidenceBody {
+    /// The texts held in memory, or under a window the texts of the messages
+    /// inside it of a row not in the session cache.
+    text: Arc<str>,
+    /// The ranges of `text` read, each after a separator but the first.
+    text_ranges: Box<[Range<usize>]>,
+    /// Under a window, the range of `text` the row shows in place of the
+    /// conversation's preview: empty without a text of the dialogue or of a
+    /// sub-agent inside the window. `None` without a window.
+    window_preview: Option<Range<usize>>,
 }
 
 impl LexicalEvidence {
@@ -29,13 +47,33 @@ impl LexicalEvidence {
     /// evidence was built for.
     pub(crate) fn texts<'a>(&'a self, conversation: &'a Conversation) -> SeparatedTexts<'a> {
         let title_and_summary = self.title_and_summary();
-        match self.body.as_deref() {
-            Some(body) => SeparatedTexts::new(title_and_summary.chain([body])),
+        match &self.body {
+            Some(body) => SeparatedTexts::new(
+                title_and_summary.chain(
+                    body.text_ranges
+                        .iter()
+                        .map(|range| &body.text[range.clone()]),
+                ),
+            ),
             None => SeparatedTexts::new(title_and_summary.chain([
                 conversation.full_text.as_str(),
                 conversation.agent_search_text.as_str(),
                 conversation.thinking_and_tool_call_text.as_str(),
             ])),
+        }
+    }
+
+    /// The line the row shows without a context line: under a window, the
+    /// first text of the dialogue of the messages inside it, else of a
+    /// sub-agent's; without a window, `conversation`'s preview.
+    pub(crate) fn preview<'a>(&'a self, conversation: &'a Conversation) -> &'a str {
+        match &self.body {
+            Some(EvidenceBody {
+                text,
+                window_preview: Some(preview),
+                ..
+            }) => &text[preview.clone()],
+            _ => &conversation.preview,
         }
     }
 
@@ -118,9 +156,12 @@ pub const MAX_EVIDENCE_ROWS: usize = 200;
 /// The evidence the session list shows under its first [`MAX_EVIDENCE_ROWS`]
 /// search results, keyed by conversation index, built in parallel across
 /// results. `ranked_results` holds the result indices in rank order; `texts`
-/// holds the search texts read into memory so far.
+/// holds the search texts read into memory so far. Under the window
+/// `searchable` was built for, each result's evidence reads its messages
+/// inside the window.
 pub fn build_session_list_evidence<C: Borrow<Conversation> + Sync>(
     conversations: &[C],
+    searchable: &[SearchableConversation],
     texts: &SearchTextsInMemory,
     ranked_results: &[usize],
     parsed: &ParsedQuery,
@@ -130,8 +171,15 @@ pub fn build_session_list_evidence<C: Borrow<Conversation> + Sync>(
         .take(MAX_EVIDENCE_ROWS)
         .filter_map(|&index| {
             let conversation = conversations[index].borrow();
-            build_lexical_evidence(conversation, texts.get(conversation), parsed)
-                .map(|evidence| (index, evidence))
+            build_lexical_evidence(
+                conversation,
+                texts.get(conversation),
+                searchable[index]
+                    .messages_inside_window()
+                    .map(|runs| &**runs),
+                parsed,
+            )
+            .map(|evidence| (index, evidence))
         })
         .collect()
 }
@@ -144,36 +192,130 @@ pub fn build_session_list_evidence<C: Borrow<Conversation> + Sync>(
 /// memory reads its title and summary alone. The texts after the dialogue
 /// are read only when some query term doesn't have a hit in the title, the
 /// summary or the dialogue.
+///
+/// Given `messages_inside_window`, the texts after the title and summary are
+/// those of the messages inside the window, and the evidence's preview is
+/// the first of their texts ([`LexicalEvidence::preview`]). Under a window
+/// the evidence is returned without a context range too, for its preview.
 pub fn build_lexical_evidence(
     conversation: &Conversation,
     texts: Option<&SessionSearchTexts>,
+    messages_inside_window: Option<&[MessageRange]>,
     parsed: &ParsedQuery,
 ) -> Option<LexicalEvidence> {
     let specs = evidence_specs(parsed);
     if specs.is_empty() {
         return None;
     }
+    let (body, dialogue_ranges) = evidence_body(conversation, texts, messages_inside_window);
     let mut evidence = LexicalEvidence {
         title_and_summary: conversation
             .title_and_summary_texts()
             .map(str::to_owned)
             .collect(),
-        body: texts.map(|texts| Arc::clone(texts.joined())),
+        body,
         context_ranges: Vec::new(),
     };
-    let dialogue = texts.map_or(
-        conversation.full_text.as_str(),
-        SessionSearchTexts::dialogue,
-    );
-    let dialogue_end = SeparatedTexts::new(evidence.title_and_summary().chain([dialogue])).len();
+    let dialogue = |range: Range<usize>| match &evidence.body {
+        Some(body) => &body.text[range],
+        None => &conversation.full_text[range],
+    };
+    let dialogue_end = SeparatedTexts::new(
+        evidence
+            .title_and_summary()
+            .chain(dialogue_ranges.into_iter().map(dialogue)),
+    )
+    .len();
     let ranges = select_context_ranges(
         &evidence.texts(conversation),
         dialogue_end,
-        &conversation.preview,
+        evidence.preview(conversation),
         &specs,
-    )?;
-    evidence.context_ranges = ranges;
+    );
+    match ranges {
+        Some(ranges) => evidence.context_ranges = ranges,
+        None if messages_inside_window.is_some() => {}
+        None => return None,
+    }
     Some(evidence)
+}
+
+/// The texts the evidence for `conversation` reads after its title and
+/// summary, as [`build_lexical_evidence`] chooses them, with the ranges of
+/// those texts holding the dialogue. `None` for the conversation's whole
+/// texts: a row not in the session cache without a window, or a cached row
+/// without texts in memory.
+fn evidence_body(
+    conversation: &Conversation,
+    texts: Option<&SessionSearchTexts>,
+    messages_inside_window: Option<&[MessageRange]>,
+) -> (Option<EvidenceBody>, Vec<Range<usize>>) {
+    match (texts, messages_inside_window) {
+        (Some(texts), None) => (
+            Some(EvidenceBody {
+                text: Arc::clone(texts.joined()),
+                text_ranges: iter::once(0..texts.joined().len()).collect(),
+                window_preview: None,
+            }),
+            iter::once(0..texts.dialogue().len()).collect(),
+        ),
+        (Some(texts), Some(messages)) => {
+            let runs = texts.joined_runs_of_messages(messages);
+            let dialogue_ranges = runs.text_ranges[..runs.dialogue_runs].to_vec();
+            (
+                Some(EvidenceBody {
+                    text: Arc::clone(texts.joined()),
+                    text_ranges: runs.text_ranges,
+                    window_preview: Some(runs.preview.unwrap_or_default()),
+                }),
+                dialogue_ranges,
+            )
+        }
+        (None, Some(messages)) if conversation.cached_session.is_none() => {
+            let body = window_body(conversation, messages);
+            let dialogue_ranges = body.text_ranges.first().cloned().into_iter().collect();
+            (Some(body), dialogue_ranges)
+        }
+        (None, _) => (None, iter::once(0..conversation.full_text.len()).collect()),
+    }
+}
+
+/// The fields of [`Conversation::texts_of`] a window's preview is read from:
+/// the dialogue, then the sub-agents' text.
+const PREVIEWED_FIELDS: usize = 2;
+
+/// The body of the evidence for `conversation`, a row not in the session
+/// cache, under a window: its own texts of `messages`, the messages inside
+/// the window.
+fn window_body(conversation: &Conversation, messages: &[MessageRange]) -> EvidenceBody {
+    let fields = conversation.texts_of(messages).into_array();
+    let mut text = String::with_capacity(fields.iter().map(|field| field.len()).sum());
+    let mut text_ranges = Vec::new();
+    for field in &fields {
+        // A message's text starts with its separator unless it opens the
+        // field (`MessageStarts`).
+        let field = field
+            .strip_prefix(PADDED_MESSAGE_SEPARATOR)
+            .unwrap_or(field);
+        let start = text.len();
+        text.push_str(field);
+        text_ranges.push(start..text.len());
+    }
+    let first_text = |range: &Range<usize>| {
+        let field = &text[range.clone()];
+        let end = field.find(PADDED_MESSAGE_SEPARATOR).unwrap_or(field.len());
+        range.start..range.start + end
+    };
+    let window_preview = text_ranges[..PREVIEWED_FIELDS]
+        .iter()
+        .find(|range| !range.is_empty())
+        .map(first_text)
+        .unwrap_or_default();
+    EvidenceBody {
+        text: Arc::from(text),
+        text_ranges: text_ranges.into_boxed_slice(),
+        window_preview: Some(window_preview),
+    }
 }
 
 fn evidence_specs(parsed: &ParsedQuery) -> Vec<EvidenceSpec> {
@@ -710,7 +852,7 @@ mod tests {
         }
         let joined = conversation("unrelated preview", &joined_text);
         let line = |row: &Conversation, query: &str| {
-            let evidence = build_lexical_evidence(row, None, &ParsedQuery::parse(query))?;
+            let evidence = build_lexical_evidence(row, None, None, &ParsedQuery::parse(query))?;
             crate::search::preview::build_context_segments_from_ranges(
                 &evidence.texts(row),
                 &evidence.context_ranges,
@@ -809,6 +951,81 @@ mod tests {
     }
 
     #[test]
+    fn evidence_under_window_reads_and_previews_messages_inside_it() {
+        use crate::search::test_fixtures::{
+            october, timed_messages_conversation, window_on_october_10, with_agent_texts,
+        };
+        let mut row = timed_messages_conversation(
+            &[
+                ("start the work", october(9, 9)),
+                ("check the samples", october(10, 9)),
+                ("note the depth", october(10, 10)),
+            ],
+            None,
+        );
+        row.summary = Some("Quarry survey notes".to_owned());
+        row.preview = "start the work".to_owned();
+        let messages = row.message_times.ranges_within(&window_on_october_10());
+        let shown = |query: &str| {
+            let evidence =
+                build_lexical_evidence(&row, None, Some(&messages), &ParsedQuery::parse(query))
+                    .expect("evidence under a window is built for its preview");
+            let line = crate::search::preview::build_context_segments_from_ranges(
+                &evidence.texts(&row),
+                &evidence.context_ranges,
+                80,
+            );
+            (line, evidence.preview(&row).to_owned())
+        };
+
+        let (line, preview) = shown("quarry");
+        assert!(
+            line.as_deref().is_some_and(
+                |line| line.contains("check the samples") && !line.contains("start the work")
+            ),
+            "the summary's line goes on with the messages inside the window: {line:?}"
+        );
+        assert_eq!(preview, "check the samples");
+        assert_eq!(
+            shown("work"),
+            (None, "check the samples".to_owned()),
+            "a term outside the window doesn't give a line; the preview is the window's \
+             first message"
+        );
+        let (line, _) = shown("depth");
+        assert!(
+            line.as_deref()
+                .is_some_and(|line| line.contains("note the depth")),
+            "a term inside the window gives its line: {line:?}"
+        );
+
+        let mut subagents_only = with_agent_texts(
+            timed_messages_conversation(
+                &[("start the work", october(9, 9)), ("", october(10, 9))],
+                None,
+            ),
+            &["", "map the site"],
+            &[],
+        );
+        subagents_only.summary = Some("Quarry survey notes".to_owned());
+        let messages = subagents_only
+            .message_times
+            .ranges_within(&window_on_october_10());
+        let evidence = build_lexical_evidence(
+            &subagents_only,
+            None,
+            Some(&messages),
+            &ParsedQuery::parse("quarry"),
+        )
+        .expect("evidence under a window is built for its preview");
+        assert_eq!(
+            evidence.preview(&subagents_only),
+            "map the site",
+            "without the dialogue inside the window, the preview is a sub-agent's first text"
+        );
+    }
+
+    #[test]
     fn unquoted_body_match_produces_context_range() {
         let parsed = ParsedQuery::parse("deepgram");
         let conversation = conversation(
@@ -816,7 +1033,7 @@ mod tests {
             "unrelated preview followed by hidden deepgram evidence",
         );
 
-        let evidence = build_lexical_evidence(&conversation, None, &parsed).unwrap();
+        let evidence = build_lexical_evidence(&conversation, None, None, &parsed).unwrap();
 
         assert_eq!(evidence.context_ranges.len(), 1);
         let (start, end) = evidence.context_ranges[0];
@@ -831,7 +1048,7 @@ mod tests {
             "audio generation normalized preview and exact audio_generation evidence",
         );
 
-        let evidence = build_lexical_evidence(&conversation, None, &parsed).unwrap();
+        let evidence = build_lexical_evidence(&conversation, None, None, &parsed).unwrap();
 
         let (start, end) = evidence.context_ranges[0];
         assert_eq!(&conversation.full_text[start..end], "audio_generation");
@@ -845,7 +1062,7 @@ mod tests {
             "api key normalized preview and exact api_key evidence",
         );
 
-        let evidence = build_lexical_evidence(&conversation, None, &parsed).unwrap();
+        let evidence = build_lexical_evidence(&conversation, None, None, &parsed).unwrap();
 
         let snippets = evidence
             .context_ranges
@@ -861,7 +1078,7 @@ mod tests {
         let full_text = format!("hidden_unquoted {} exact_literal", "x ".repeat(120));
         let conversation = conversation("visible preview", &full_text);
 
-        let evidence = build_lexical_evidence(&conversation, None, &parsed).unwrap();
+        let evidence = build_lexical_evidence(&conversation, None, None, &parsed).unwrap();
         let snippets = evidence
             .context_ranges
             .iter()
