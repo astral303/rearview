@@ -118,8 +118,22 @@ impl ThreadKey {
 #[derive(Clone, Debug, Default, Eq, PartialEq, serde::Deserialize, serde::Serialize)]
 pub(crate) struct NumberingCheckpoint {
     pub(crate) count: usize,
-    pub(crate) has_user_message: bool,
+    pub(crate) opening: Opening,
     pub(crate) threads: Vec<(ThreadKey, i64)>,
+}
+
+/// The numbering's position relative to the session's first numbered user
+/// message. `agent read` leaves out a Claude Code `Warmup` message before
+/// the first numbered user message, and the replies to it; the viewer shows
+/// them.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, serde::Deserialize, serde::Serialize)]
+pub(crate) enum Opening {
+    #[default]
+    BeforeFirstUserMessage,
+    /// After an unnumbered `Warmup` message: the replies to it stay
+    /// unnumbered until the first numbered user message.
+    AfterUnnumberedWarmup,
+    AfterFirstUserMessage,
 }
 
 /// A message's place in the numbering.
@@ -134,7 +148,7 @@ pub(crate) struct Numbered {
 #[derive(Default)]
 pub(crate) struct MessageNumbering {
     count: usize,
-    has_user_message: bool,
+    opening: Opening,
     /// Direct replies and progress replies use separate id namespaces.
     own_replies: ReplyOrdinals,
     subagent_replies: ReplyOrdinals,
@@ -146,7 +160,7 @@ impl MessageNumbering {
     pub(crate) fn checkpoint(&self) -> NumberingCheckpoint {
         NumberingCheckpoint {
             count: self.count,
-            has_user_message: self.has_user_message,
+            opening: self.opening,
             threads: self.threads.checkpoint(),
         }
     }
@@ -155,7 +169,7 @@ impl MessageNumbering {
     pub(crate) fn resumed(checkpoint: &NumberingCheckpoint) -> Self {
         Self {
             count: checkpoint.count,
-            has_user_message: checkpoint.has_user_message,
+            opening: checkpoint.opening,
             own_replies: ReplyOrdinals::default(),
             subagent_replies: ReplyOrdinals::default(),
             threads: ThreadNumbers::resumed(&checkpoint.threads),
@@ -210,17 +224,21 @@ impl MessageNumbering {
             UserContent::String(_) => first_text.is_some(),
             UserContent::Blocks(blocks) => has_visible_block(AgentMessageRole::User, blocks),
         };
-        if !has_visible_part
-            || (!self.has_user_message && first_text.is_some_and(|text| text.trim() == "Warmup"))
-        {
+        if !has_visible_part {
             return None;
         }
-        self.has_user_message = true;
+        if self.opening != Opening::AfterFirstUserMessage
+            && first_text.is_some_and(|text| text.trim() == "Warmup")
+        {
+            self.opening = Opening::AfterUnnumberedWarmup;
+            return None;
+        }
+        self.opening = Opening::AfterFirstUserMessage;
         Some(self.next())
     }
 
     fn reply(&mut self, message: &AssistantMessage, thread: i64) -> Option<Numbered> {
-        if !self.has_user_message
+        if self.opening == Opening::AfterUnnumberedWarmup
             || !has_visible_block(AgentMessageRole::Assistant, &message.content)
         {
             return None;
@@ -390,11 +408,17 @@ mod tests {
     /// Asserts that the row and `agent read` number `records` alike: `count`
     /// messages, and the reply at one ordinal.
     fn assert_numbered_alike(records: &[Value], count: usize) {
+        assert_numbered_alike_with_markers(records, count, &[REPLY]);
+    }
+
+    /// [`assert_numbered_alike`], with each message containing one of
+    /// `markers` at one ordinal.
+    fn assert_numbered_alike_with_markers(records: &[Value], count: usize, markers: &[&str]) {
         let entries = entries(records);
         let path = PathBuf::from("session.jsonl");
         let row = row(&path, entries.clone());
         let transcript = transcript(&path, entries);
-        assert_row_numbers_messages_as_transcript(&row, &transcript, count, &[REPLY]);
+        assert_row_numbers_messages_as_transcript(&row, &transcript, count, markers);
     }
 
     #[test]
@@ -455,6 +479,110 @@ mod tests {
     #[test]
     fn warmup_after_opening_tool_result_is_message() {
         assert_numbered_alike(&[tool_result(json!("")), user(json!("Warmup")), reply()], 3);
+    }
+
+    const API_ERROR: &str = "Login expired · Please run /login";
+
+    /// Claude Code's notice of a failed API call, written as a reply.
+    fn api_error_notice() -> Value {
+        let mut notice = assistant(json!([{"type": "text", "text": API_ERROR}]));
+        notice["message"]["model"] = json!("<synthetic>");
+        notice["isApiErrorMessage"] = json!(true);
+        notice
+    }
+
+    /// A background session's opening: a copy of the last call of the
+    /// session it came from, then that call's result.
+    fn copied_call_and_its_result() -> [Value; 2] {
+        [tool_call(), tool_result(json!("test result: ok"))]
+    }
+
+    #[test]
+    fn api_error_notice_before_first_prompt_is_message() {
+        let records = [api_error_notice(), prompt(), reply()];
+
+        assert_numbered_alike_with_markers(&records, 3, &[REPLY, API_ERROR]);
+        assert_eq!(message_texts(&records)[0], [API_ERROR]);
+    }
+
+    #[test]
+    fn copied_call_before_background_sessions_first_result_is_message() {
+        let [call, result] = copied_call_and_its_result();
+
+        assert_numbered_alike(&[call, result, prompt(), reply()], 4);
+    }
+
+    #[test]
+    fn warmup_and_its_reply_arent_messages() {
+        let ready = assistant(json!([{"type": "text", "text": "Ready to help."}]));
+
+        assert_numbered_alike(&[user(json!("Warmup")), ready, prompt(), reply()], 2);
+    }
+
+    #[test]
+    fn reply_before_warmup_is_message_and_warmups_reply_isnt() {
+        let ready = assistant(json!([{"type": "text", "text": "Ready to help."}]));
+        let records = [
+            api_error_notice(),
+            user(json!("Warmup")),
+            ready,
+            prompt(),
+            reply(),
+        ];
+
+        assert_numbered_alike_with_markers(&records, 3, &[REPLY, API_ERROR]);
+        assert_eq!(message_texts(&records)[0], [API_ERROR]);
+    }
+
+    /// Each of `records`' numbers, numbered from the start to `split`, then
+    /// from the checkpoint there after a round trip through its stored form.
+    fn numbers_resumed_at(records: &[Value], split: usize) -> Vec<Option<super::Numbered>> {
+        let entries = entries(records);
+        let mut numbering = super::MessageNumbering::default();
+        let mut numbers: Vec<_> = entries[..split]
+            .iter()
+            .map(|entry| numbering.number_in_thread(entry, 0))
+            .collect();
+        let stored = serde_json::to_vec(&numbering.checkpoint()).unwrap();
+        let mut resumed =
+            super::MessageNumbering::resumed(&serde_json::from_slice(&stored).unwrap());
+        numbers.extend(
+            entries[split..]
+                .iter()
+                .map(|entry| resumed.number_in_thread(entry, 0)),
+        );
+        numbers
+    }
+
+    #[test]
+    fn numbering_resumed_from_stored_checkpoint_at_every_split_numbers_as_whole() {
+        let ready = || assistant(json!([{"type": "text", "text": "Ready to help."}]));
+        let [call, result] = copied_call_and_its_result();
+        let sessions = [
+            vec![api_error_notice(), prompt(), reply()],
+            vec![call, result, prompt(), reply()],
+            vec![user(json!("Warmup")), ready(), ready(), prompt(), reply()],
+            vec![
+                api_error_notice(),
+                user(json!("Warmup")),
+                ready(),
+                prompt(),
+                reply(),
+            ],
+            vec![prompt(), reply(), user(json!("Warmup")), ready()],
+        ];
+
+        for records in &sessions {
+            let whole = numbers_resumed_at(records, records.len());
+            for split in 0..records.len() {
+                assert_eq!(
+                    numbers_resumed_at(records, split),
+                    whole,
+                    "the numbering resumed at {split} numbers each entry as a whole one does: \
+                     {records:?}"
+                );
+            }
+        }
     }
 
     #[test]

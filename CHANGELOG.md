@@ -531,6 +531,14 @@
   written.
 - Fix a tool search's result showing as JSON. Each tool it found now shows as
   `[Tool: Read]`, and search finds that line.
+- Fix `agent read`, `agent outline` and `agent within` leaving out a reply
+  before a session's first prompt, such as an API error notice or a
+  background session's opening call. They now print it, and later messages in
+  that session are numbered higher.
+  - `agent search` now prints a hit for a session matched only in such a
+    reply. Before, it counted the session in `matched=` without printing a
+    hit.
+  - The list's message count now includes the reply.
 
 #### Codex
 

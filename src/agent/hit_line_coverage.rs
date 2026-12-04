@@ -138,7 +138,7 @@ fn search_cache(
 
 /// The session list's line under `row` for `query`, with its origin, as the
 /// search worker finds it; `None` for a row without a line.
-fn list_line(row: &Conversation, query: &str) -> Option<(SearchOrigin, String)> {
+pub(super) fn list_line(row: &Conversation, query: &str) -> Option<(SearchOrigin, String)> {
     let rows = std::slice::from_ref(row);
     let searchable = crate::search::precompute_search_text(rows);
     let texts = SearchTextsInMemory::read(rows);
@@ -178,10 +178,30 @@ fn first_hit(records: &str) -> Option<(Option<&str>, &str)> {
     Some((origin, preview))
 }
 
+/// True when the first hit of `records` shows the session list's `line` of
+/// `origin`: its preview is that line from before its first term, after the
+/// call's first line for a line in a tool call or a tool result.
+pub(super) fn first_hit_shows_list_line(
+    records: &str,
+    (origin, line): &(SearchOrigin, String),
+) -> bool {
+    let normalised = line.split_whitespace().collect::<Vec<_>>().join(" ");
+    // A call's first line can contain the separator itself.
+    let shows_line = |preview: &str| {
+        normalised.contains(preview)
+            || (origin.is_tool_call() || origin.is_tool_result())
+                && preview
+                    .match_indices(CALL_SEPARATOR)
+                    .any(|(at, _)| normalised.contains(&preview[at + CALL_SEPARATOR.len()..]))
+    };
+    first_hit(records).is_some_and(|(hit_origin, preview)| {
+        hit_origin == Some(origin.name()) && shows_line(preview)
+    })
+}
+
 /// For every agent's every-record session and each lexical query drawn
 /// from its texts, the first `agent search` hit shows the session list's
-/// line and origin: its preview is that line from before its first term,
-/// after the call's first line for a line in a tool call or a tool result.
+/// line and origin.
 #[test]
 fn first_hit_shows_list_line_for_every_agent() {
     let base = tempfile::tempdir().unwrap();
@@ -200,24 +220,13 @@ fn first_hit_shows_list_line_for_every_agent() {
             .into_iter()
             .filter(|(_, mode)| *mode == SearchMode::Lexical)
         {
-            let Some((origin, line)) = list_line(&row, &query) else {
+            let Some(listed) = list_line(&row, &query) else {
                 continue;
             };
             compared += 1;
             let (records, _) = search_cache(base.path(), std::slice::from_ref(&row), &query, 1);
-            let normalised = line.split_whitespace().collect::<Vec<_>>().join(" ");
-            // A call's first line can contain the separator itself.
-            let shows_line = |preview: &str| {
-                normalised.contains(preview)
-                    || (origin.is_tool_call() || origin.is_tool_result())
-                        && preview.match_indices(CALL_SEPARATOR).any(|(at, _)| {
-                            normalised.contains(&preview[at + CALL_SEPARATOR.len()..])
-                        })
-            };
-            let agrees = first_hit(&records).is_some_and(|(hit_origin, preview)| {
-                hit_origin == Some(origin.name()) && shows_line(preview)
-            });
-            if !agrees {
+            if !first_hit_shows_list_line(&records, &listed) {
+                let (origin, line) = listed;
                 wrong.push(format!(
                     "{label} {query:?}: the list shows {} | {line}\nagent search:\n{records}",
                     origin.name()
