@@ -1906,8 +1906,10 @@ fn actions_menu_rows(runtime: &mut Runtime, terminal: &mut Terminal<TestBackend>
     shown_rows(terminal)
 }
 
-/// During the launch's own reads and writes, the actions menu greys Delete
-/// and Rename with the reason, and the rename key reports it.
+/// During the launch's own reads and writes, Delete and Rename wait for the
+/// load, and the rename key reports it. The test reads their availability
+/// because the gated write keeps every row out of the list, and the actions
+/// menu doesn't open without a row.
 #[test]
 fn rename_and_delete_are_unavailable_during_launch_with_reason() {
     let home = ClaudeHome::new();
@@ -1922,17 +1924,17 @@ fn rename_and_delete_are_unavailable_during_launch_with_reason() {
     let mut terminal = terminal();
     assert!(runtime.app().is_loading());
 
-    let rows = actions_menu_rows(&mut runtime, &mut terminal);
-
-    assert!(menu_row(&rows, "Delete…").contains("list loading"));
-    assert!(menu_row(&rows, "Rename…").contains("list loading"));
+    for action in [SessionAction::Delete, SessionAction::Rename] {
+        let availability = runtime.app().availability(UserAction::OnSession(action));
+        assert!(
+            matches!(availability, ActionAvailability::Waiting(wait) if wait.menu_reason() == "list loading"),
+            "{action:?} waits for the load: {availability:?}"
+        );
+    }
     tick_with(
         &mut runtime,
         &mut terminal,
-        vec![
-            key(KeyCode::Esc, KeyModifiers::NONE),
-            key(KeyCode::F(2), KeyModifiers::NONE),
-        ],
+        vec![key(KeyCode::F(2), KeyModifiers::NONE)],
     );
     assert!(ticks_show(
         &mut runtime,
@@ -1944,10 +1946,9 @@ fn rename_and_delete_are_unavailable_during_launch_with_reason() {
     tick_until(&mut runtime, &mut terminal, |app| !app.is_loading());
 }
 
-/// While the launch waits for another rearview's rebuild, the actions menu
-/// doesn't grey Rename and Delete with the launch's reason. The rebuild's
-/// lock keeps every row out of the list, so neither action has a session to
-/// act on.
+/// While the launch waits for another rearview's rebuild, Rename and Delete
+/// don't wait for the launch. The rebuild's lock keeps every row out of the
+/// list, so neither action has a session to act on.
 #[test]
 fn rename_and_delete_dont_wait_while_launch_waits_for_another_rearviews_rebuild() {
     let home = ClaudeHome::new();
@@ -1967,16 +1968,13 @@ fn rename_and_delete_dont_wait_while_launch_waits_for_another_rearviews_rebuild(
         "Another rearview is rebuilding"
     ));
 
-    let rows = actions_menu_rows(&mut runtime, &mut terminal);
-
-    assert!(
-        !menu_row(&rows, "Rename…").contains("list loading"),
-        "Rename doesn't wait for another rearview's rebuild"
-    );
-    assert!(
-        !menu_row(&rows, "Delete…").contains("list loading"),
-        "Delete doesn't wait for another rearview's rebuild"
-    );
+    for action in [SessionAction::Rename, SessionAction::Delete] {
+        let availability = runtime.app().availability(UserAction::OnSession(action));
+        assert!(
+            !matches!(availability, ActionAvailability::Waiting(_)),
+            "{action:?} doesn't wait for another rearview's rebuild: {availability:?}"
+        );
+    }
     drop(rebuild);
     tick_until(&mut runtime, &mut terminal, |app| !app.is_loading());
 }

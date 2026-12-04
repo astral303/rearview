@@ -14,9 +14,9 @@ use crate::search::query::{EXACT_HINT, QueryKind};
 use crate::search::{LexicalEvidence, ListLine, SearchOrigin};
 use crate::tui::actions_menu::{self, SessionAction};
 use crate::tui::app::{
-    ActionAvailability, App, AppMode, BarStatus, DialogMode, HeaderRow, LOADING_SESSION_LABEL,
-    ListSearchMode, RowCounts, RowLine, SemanticResultMetadata, UserAction, ViewSearchMode,
-    ViewState, list_lines_per_item,
+    ActionAvailability, App, AppMode, BarStatus, DialogMode, HELP_KEY, HeaderRow,
+    LOADING_SESSION_LABEL, ListSearchMode, RowCounts, RowLine, SemanticResultMetadata, UserAction,
+    ViewSearchMode, ViewState, list_lines_per_item,
 };
 use crate::tui::theme::{self, Theme};
 use crate::tui::viewer::{
@@ -24,9 +24,11 @@ use crate::tui::viewer::{
     short_date,
 };
 use chrono::{DateTime, Local, NaiveDate};
+use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ratatui::layout::Position;
 use ratatui::prelude::*;
 use ratatui::widgets::{Block, BorderType, Borders, Clear, List, ListItem, Paragraph};
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::ops::Range;
 use std::path::Path;
@@ -228,10 +230,9 @@ const ACTIONS_KEY: &str = "^X";
 /// The status bar's name for `Ctrl+R`; the refresh key has no setting.
 const REFRESH_KEY: &str = "^R";
 
-/// The key and label styles of `action`'s hint: lit when a press runs or
-/// requests it, dimmed when a press does nothing.
-fn hint_styles(app: &App, action: UserAction) -> (Style, Style) {
-    if app.availability(action).accepts_press() {
+/// The key and label styles of a lit or a dimmed hint.
+fn hint_styles(is_lit: bool) -> (Style, Style) {
+    if is_lit {
         (
             Style::default().fg(rgb(th().accent)),
             Style::default().fg(rgb(th().text_muted)),
@@ -244,10 +245,37 @@ fn hint_styles(app: &App, action: UserAction) -> (Style, Style) {
     }
 }
 
-fn render_list_status_bar(frame: &mut Frame, app: &App, area: Rect) {
-    let key_style = Style::default().fg(rgb(th().accent));
-    let label_style = Style::default().fg(rgb(th().text_muted));
+fn ctrl(character: char) -> KeyEvent {
+    KeyEvent::new(KeyCode::Char(character), KeyModifiers::CONTROL)
+}
 
+/// The spans of the hint for `key`: `key_text`, the bar's name for the key,
+/// then `label`, lit as [`App::is_hint_lit`] answers for `key` and `action`.
+fn hint_spans(
+    app: &App,
+    key: impl Into<KeyEvent>,
+    action: Option<UserAction>,
+    key_text: &'static str,
+    label: impl Into<Cow<'static, str>>,
+) -> [Span<'static>; 2] {
+    let (key_style, label_style) = hint_styles(app.is_hint_lit(key.into(), action));
+    [
+        Span::styled(key_text, key_style),
+        Span::styled(label, label_style),
+    ]
+}
+
+/// The style of a toggle hint's value: bold accent while the toggle is on
+/// and the hint is lit, otherwise the hint's `label_style`.
+fn toggle_value_style(is_on: bool, is_lit: bool, label_style: Style) -> Style {
+    if is_on && is_lit {
+        Style::default().fg(rgb(th().accent)).bold()
+    } else {
+        label_style
+    }
+}
+
+fn render_list_status_bar(frame: &mut Frame, app: &App, area: Rect) {
     match app.bar_status() {
         Some(BarStatus::Activity(status)) => {
             render_activity_status(frame, &status, area);
@@ -260,70 +288,84 @@ fn render_list_status_bar(frame: &mut Frame, app: &App, area: Rect) {
         None => {}
     }
 
-    let (open_key, open_label) = hint_styles(app, UserAction::Open);
-    let (action_key, action_label) = hint_styles(app, UserAction::ActionsMenu);
-    let (refresh_key, refresh_label) = hint_styles(app, UserAction::RefreshList);
-
-    let mut spans = vec![
-        Span::raw("  "),
-        Span::styled("Enter", open_key),
-        Span::styled(" open  ", open_label),
-        Span::styled(ACTIONS_KEY, action_key),
-        Span::styled(" actions  ", action_label),
-    ];
+    let mut spans = vec![Span::raw("  ")];
+    spans.extend(hint_spans(
+        app,
+        KeyCode::Enter,
+        Some(UserAction::Open),
+        "Enter",
+        " open  ",
+    ));
+    spans.extend(hint_spans(
+        app,
+        ctrl('x'),
+        Some(UserAction::ActionsMenu),
+        ACTIONS_KEY,
+        " actions  ",
+    ));
 
     // Scope toggle (only when project context exists)
     if app.has_project_context() {
+        let is_lit = app.is_hint_lit(KeyCode::Tab.into(), None);
+        let (key_style, label_style) = hint_styles(is_lit);
         let scope_label = if app.workspace_filter() { "Prj" } else { "All" };
-        let scope_val_style = if app.workspace_filter() {
-            Style::default().fg(rgb(th().accent)).bold()
-        } else {
-            label_style
-        };
         spans.extend([
             Span::styled("Tab", key_style),
             Span::styled("\u{b7}", label_style),
-            Span::styled(scope_label, scope_val_style),
+            Span::styled(
+                scope_label,
+                toggle_value_style(app.workspace_filter(), is_lit, label_style),
+            ),
             Span::raw("  "),
         ]);
     }
 
     if app.semantic_toggle_available() {
-        let mode_style = if app.list_search_mode() == ListSearchMode::Semantic {
-            Style::default().fg(rgb(th().accent)).bold()
-        } else {
-            label_style
-        };
+        let is_lit = app.is_hint_lit(ctrl('t'), None);
+        let (key_style, label_style) = hint_styles(is_lit);
+        let is_semantic = app.list_search_mode() == ListSearchMode::Semantic;
         spans.extend([
             Span::styled("Ctrl+T", key_style),
             Span::styled(" semantic·", label_style),
-            Span::styled(app.list_search_mode().label(), mode_style),
+            Span::styled(
+                app.list_search_mode().label(),
+                toggle_value_style(is_semantic, is_lit, label_style),
+            ),
             Span::raw("  "),
         ]);
     }
 
+    let esc_label = if app.query().is_empty() {
+        " quit  "
+    } else {
+        " clear  "
+    };
     let rest = [
-        Span::styled("?", key_style),
-        Span::styled("help  ", label_style),
-        Span::styled("Esc", key_style),
-        Span::styled(" quit  ", label_style),
-        Span::styled(REFRESH_KEY, refresh_key),
-        Span::styled(" refresh", refresh_label),
-    ];
-    let toggle = [
-        Span::styled("Shift+Tab", key_style),
-        Span::styled(
-            format!(" {}  ", QueryKind::of(app.query()).other().label()),
-            label_style,
+        hint_spans(app, HELP_KEY, None, "?", "help  "),
+        hint_spans(app, KeyCode::Esc, None, "Esc", esc_label),
+        hint_spans(
+            app,
+            ctrl('r'),
+            Some(UserAction::RefreshList),
+            REFRESH_KEY,
+            " refresh",
         ),
     ];
+    let toggle = hint_spans(
+        app,
+        KeyCode::BackTab,
+        None,
+        "Shift+Tab",
+        format!(" {}  ", QueryKind::of(app.query()).other().label()),
+    );
     let width_of = |spans: &[Span]| spans.iter().map(Span::width).sum::<usize>();
     if app.list_search_mode() == ListSearchMode::Lexical
-        && width_of(&spans) + width_of(&toggle) + width_of(&rest) <= area.width as usize
+        && width_of(&spans) + width_of(&toggle) + width_of(rest.as_flattened())
+            <= area.width as usize
     {
         spans.extend(toggle);
     }
-    spans.extend(rest);
+    spans.extend(rest.into_iter().flatten());
 
     let status_line = Line::from(spans);
     let status = Paragraph::new(status_line).style(Style::default().bg(rgb(th().status_bar_bg)));
@@ -1154,7 +1196,6 @@ fn render_view_status_bar(frame: &mut Frame, app: &App, state: &ViewState, area:
         scroll_pos_style
     };
 
-    let key_style = Style::default().fg(rgb(th().accent));
     let label_style = Style::default().fg(rgb(th().text_muted));
 
     // Fixed-width status labels to prevent jumping when toggling
@@ -1162,12 +1203,27 @@ fn render_view_status_bar(frame: &mut Frame, app: &App, state: &ViewState, area:
     let thinking_status = if state.show_thinking { "on " } else { "off" };
     let timing_status = if state.show_timing { "on " } else { "off" };
     let mode_cell = [
-        Span::styled("t", key_style),
-        Span::styled(format!("ools·{} ", tools_status), label_style),
-        Span::styled("T", key_style),
-        Span::styled(format!("hink·{} ", thinking_status), label_style),
-        Span::styled("i", key_style),
-        Span::styled(format!("nfo·{}", timing_status), label_style),
+        hint_spans(
+            app,
+            KeyCode::Char('t'),
+            None,
+            "t",
+            format!("ools·{} ", tools_status),
+        ),
+        hint_spans(
+            app,
+            KeyCode::Char('T'),
+            None,
+            "T",
+            format!("hink·{} ", thinking_status),
+        ),
+        hint_spans(
+            app,
+            KeyCode::Char('i'),
+            None,
+            "i",
+            format!("nfo·{}", timing_status),
+        ),
     ];
 
     let mut spans = vec![
@@ -1181,13 +1237,13 @@ fn render_view_status_bar(frame: &mut Frame, app: &App, state: &ViewState, area:
         // The status takes the modes' columns, so `│` and the keys keep
         // theirs.
         Some(status) => {
-            let width = mode_cell.iter().map(Span::width).sum();
+            let width = mode_cell.as_flattened().iter().map(Span::width).sum();
             spans.push(Span::styled(
                 format!("{status:<width$}"),
                 Style::default().fg(rgb(th().text_secondary)),
             ));
         }
-        None => spans.extend(mode_cell),
+        None => spans.extend(mode_cell.into_iter().flatten()),
     }
     spans.extend([
         Span::raw("  "),
@@ -1198,26 +1254,33 @@ fn render_view_status_bar(frame: &mut Frame, app: &App, state: &ViewState, area:
     if state.search_mode != ViewSearchMode::Off {
         let used: usize = spans.iter().map(Span::width).sum();
         let room = (area.width as usize).saturating_sub(used);
-        spans.extend(view_search_spans(app, state, key_style, label_style, room));
+        spans.extend(view_search_spans(app, state, room));
     } else {
-        let (actions_key, actions_label) = hint_styles(app, UserAction::ActionsMenu);
-        let (refresh_key, refresh_label) = hint_styles(app, UserAction::RefreshSession);
-        spans.extend([
-            Span::styled("?", key_style),
-            Span::styled("help  ", label_style),
-            Span::styled("/", key_style),
-            Span::styled("search  ", label_style),
-            Span::styled("e", key_style),
-            Span::styled("xport  ", label_style),
-            Span::styled("y", key_style),
-            Span::styled("ank  ", label_style),
-            Span::styled(ACTIONS_KEY, actions_key),
-            Span::styled(" actions  ", actions_label),
-            Span::styled("q", key_style),
-            Span::styled("uit  ", label_style),
-            Span::styled(REFRESH_KEY, refresh_key),
-            Span::styled(" refresh", refresh_label),
-        ]);
+        spans.extend(
+            [
+                hint_spans(app, HELP_KEY, None, "?", "help  "),
+                hint_spans(app, KeyCode::Char('/'), None, "/", "search  "),
+                hint_spans(app, KeyCode::Char('e'), None, "e", "xport  "),
+                hint_spans(app, KeyCode::Char('y'), None, "y", "ank  "),
+                hint_spans(
+                    app,
+                    ctrl('x'),
+                    Some(UserAction::ActionsMenu),
+                    ACTIONS_KEY,
+                    " actions  ",
+                ),
+                hint_spans(app, KeyCode::Char('q'), None, "q", "uit  "),
+                hint_spans(
+                    app,
+                    ctrl('r'),
+                    Some(UserAction::RefreshSession),
+                    REFRESH_KEY,
+                    " refresh",
+                ),
+            ]
+            .into_iter()
+            .flatten(),
+        );
     }
 
     let status_line = Line::from(spans);
@@ -1236,13 +1299,7 @@ const MIN_BAR_QUERY_WIDTH: usize = 8;
 /// is dropped first, then the query is truncated, then dropped with its
 /// label below [`MIN_BAR_QUERY_WIDTH`] columns, then `n` and `N` are
 /// dropped. The count and `Esc` stay.
-fn view_search_spans(
-    app: &App,
-    state: &ViewState,
-    key_style: Style,
-    label_style: Style,
-    width: usize,
-) -> Vec<Span<'static>> {
+fn view_search_spans(app: &App, state: &ViewState, width: usize) -> Vec<Span<'static>> {
     let kind = QueryKind::of(&state.search_query);
     let secondary = Style::default().fg(rgb(th().text_secondary));
     let stops = &state.search_stops;
@@ -1252,28 +1309,41 @@ fn view_search_spans(
             format!("{stop_number}/{}", stops.stops.len())
         })
     });
-    let label = [
-        Span::styled("/", key_style),
-        Span::styled(format!(" {}: ", kind.label()), label_style),
-    ];
+    let label = hint_spans(
+        app,
+        KeyCode::Char('/'),
+        None,
+        "/",
+        format!(" {}: ", kind.label()),
+    );
     let count_spans: Vec<Span<'static>> = count
         .iter()
         .map(|count| Span::styled(format!("{count}  "), secondary))
         .collect();
     let next_and_prev = [
-        Span::styled("n", key_style),
-        Span::styled("ext  ", label_style),
-        Span::styled("N", key_style),
-        Span::styled("prev  ", label_style),
+        hint_spans(
+            app,
+            KeyCode::Char('n'),
+            Some(UserAction::StepBetweenStops),
+            "n",
+            "ext  ",
+        ),
+        hint_spans(
+            app,
+            KeyCode::Char('N'),
+            Some(UserAction::StepBetweenStops),
+            "N",
+            "prev  ",
+        ),
     ];
-    let toggle = [
-        Span::styled("Shift+Tab", key_style),
-        Span::styled(format!(" {}  ", kind.other().label()), label_style),
-    ];
-    let esc = [
-        Span::styled("Esc", key_style),
-        Span::styled(" clear", label_style),
-    ];
+    let toggle = hint_spans(
+        app,
+        KeyCode::BackTab,
+        None,
+        "Shift+Tab",
+        format!(" {}  ", kind.other().label()),
+    );
+    let esc = hint_spans(app, KeyCode::Esc, None, "Esc", " clear");
     let width_of = |spans: &[Span]| spans.iter().map(Span::width).sum::<usize>();
     let query_gap = 2;
 
@@ -1285,7 +1355,7 @@ fn view_search_spans(
             width_of(&label) + UnicodeWidthStr::width(query.as_str()) + query_gap
         }) + width_of(&count_spans)
             + if shows_next_and_prev {
-                width_of(&next_and_prev)
+                width_of(next_and_prev.as_flattened())
             } else {
                 0
             }
@@ -1313,7 +1383,7 @@ fn view_search_spans(
     }
     spans.extend(count_spans);
     if shows_next_and_prev {
-        spans.extend(next_and_prev);
+        spans.extend(next_and_prev.into_iter().flatten());
     }
     if shows_toggle {
         spans.extend(toggle);
@@ -1571,11 +1641,11 @@ fn render_search_bar(frame: &mut Frame, app: &App, area: Rect) {
     }
     spans.push(Span::styled(rendered_status, status_style));
     if cue_fits {
-        spans.extend([
-            Span::styled(" · ", Style::default().fg(rgb(th().text_muted))),
-            Span::styled("^L", Style::default().fg(rgb(th().accent))),
-            Span::styled(" filters", Style::default().fg(rgb(th().text_muted))),
-        ]);
+        spans.push(Span::styled(
+            " · ",
+            Style::default().fg(rgb(th().text_muted)),
+        ));
+        spans.extend(hint_spans(app, ctrl('l'), None, "^L", " filters"));
     }
     spans.push(Span::raw(" "));
     let search_line = Line::from(spans);
@@ -2753,12 +2823,14 @@ mod tests {
     use crate::tui::actions_menu::MenuAvailability;
     use crate::tui::app::claude_home::{ClaudeHome, viewer_over};
     use crate::tui::app::{
-        ANOTHER_REBUILD_LABEL, ANOTHER_REFRESH_LABEL, CountHighlight, DirectFile, ListScope,
-        SemanticProgress, SemanticResultKind, SemanticResultMetadata, TuiSearchOptions,
+        ANOTHER_REBUILD_LABEL, ANOTHER_REFRESH_LABEL, Action, CountHighlight, DirectFile,
+        ListScope, SemanticProgress, SemanticResultKind, SemanticResultMetadata, TuiSearchOptions,
+        ViewStops,
     };
     use crate::tui::semantic_worker::{SemanticSearchMessage, SemanticSearchResponse};
     use crate::tui::viewer::ToolDisplayMode;
     use chrono::TimeZone;
+    use crossterm::event::{KeyCode, KeyModifiers};
     use ratatui::Terminal;
     use ratatui::backend::{Backend, TestBackend};
     use std::collections::HashMap;
@@ -3609,7 +3681,7 @@ mod tests {
     fn actions_menu_marks_each_key_letter_and_selected_row() {
         let mut app = semantic_searching_app("query", SemanticProgress::Complete);
         app.set_dialog_mode_for_test(DialogMode::ActionsMenu {
-            session: None,
+            session: test_conversation().path,
             selected: Some(SessionAction::Delete),
             availability: MenuAvailability::read(|_| ActionAvailability::Available),
         });
@@ -3651,7 +3723,7 @@ mod tests {
     fn actions_menu_shows_loading_fork_in_grey_in_place_of_fork() {
         let mut app = semantic_searching_app("query", SemanticProgress::Complete);
         app.set_dialog_mode_for_test(DialogMode::ActionsMenu {
-            session: None,
+            session: test_conversation().path,
             selected: Some(SessionAction::Resume),
             availability: MenuAvailability::read(|action| match action {
                 SessionAction::Fork => ActionAvailability::Loading,
@@ -3670,6 +3742,26 @@ mod tests {
         let disabled = rgb(th().dim_label);
         assert_eq!(cell_fg(&terminal, x, y), disabled);
         assert_eq!(cell_fg(&terminal, x + 1, y), disabled);
+    }
+
+    #[test]
+    fn actions_menu_shows_list_loading_beside_rename_and_delete_while_list_loads() {
+        let mut app = loading_list_with_one_row();
+        app.handle_key(KeyCode::Char('x'), KeyModifiers::CONTROL, 10);
+        let DialogMode::ActionsMenu { selected, .. } = app.dialog_mode() else {
+            panic!("`Ctrl+X` opens the actions menu on the listed row");
+        };
+        let mut terminal = Terminal::new(TestBackend::new(80, 20)).unwrap();
+
+        terminal
+            .draw(|frame| render_actions_menu(frame, &app, *selected))
+            .unwrap();
+
+        for action in ["Rename…", "Delete…"] {
+            let (_, y) = cell_of(&terminal, action);
+            let row = row_text(&terminal, y);
+            assert!(row.contains("list loading"), "{action}: {row:?}");
+        }
     }
 
     #[test]
@@ -4234,9 +4326,9 @@ mod tests {
         list_bar_key_fg(app, REFRESH_KEY)
     }
 
-    #[test]
-    fn open_key_is_dimmed_and_actions_key_lit_while_list_loads() {
-        let loading = App::new_loading_with_options(
+    /// A list that is still loading, with one row listed.
+    fn loading_list_with_one_row() -> App {
+        let mut loading = App::new_loading_with_options(
             ToolDisplayMode::Truncated,
             false,
             KeyBindings::default(),
@@ -4244,6 +4336,13 @@ mod tests {
             TuiSearchOptions::default(),
             test_environment(Vec::new(), None),
         );
+        loading.append_conversations(vec![test_conversation()]);
+        loading
+    }
+
+    #[test]
+    fn open_key_is_dimmed_and_actions_key_lit_while_list_loads() {
+        let loading = loading_list_with_one_row();
         let loaded = lexical_list_app();
 
         assert_eq!(
@@ -4256,6 +4355,24 @@ mod tests {
             [rgb(th().accent); 2],
             "lit once it has loaded"
         );
+    }
+
+    #[test]
+    fn open_and_actions_keys_are_dimmed_without_selected_row() {
+        let empty = lexical_app_on(Vec::new(), Arc::new(TestClock::default()));
+        let mut unmatched = lexical_list_app();
+        for character in "zzz".chars() {
+            unmatched.handle_key(KeyCode::Char(character), KeyModifiers::NONE, 10);
+        }
+        unmatched.settle_search_for_test();
+
+        for (name, app) in [("empty list", empty), ("search without results", unmatched)] {
+            assert_eq!(
+                ["Enter", ACTIONS_KEY].map(|key| list_bar_key_fg(&app, key)),
+                [rgb(th().dim_key); 2],
+                "a press of either key does nothing: {name}"
+            );
+        }
     }
 
     #[test]
@@ -4685,6 +4802,593 @@ mod tests {
             .find("^R refresh")
             .unwrap_or_else(|| panic!("{line:?}"));
         assert!(quit < refresh, "{line:?}");
+    }
+
+    /// True when a press did what a hint's label names. The press turned
+    /// `before` into `after` and returned `returned`.
+    type LabelledAction = fn(before: &App, after: &App, returned: Option<Action>) -> bool;
+
+    /// A hint on a bar, and the press that checks its colour.
+    #[derive(Clone, Copy)]
+    struct BarHint {
+        /// The hint's text on the bar, starting at its key.
+        text: &'static str,
+        code: KeyCode,
+        modifiers: KeyModifiers,
+        does_labelled_action: LabelledAction,
+    }
+
+    fn query_kind(app: &App) -> QueryKind {
+        match app.app_mode() {
+            AppMode::List => QueryKind::of(app.query()),
+            AppMode::View(state) => QueryKind::of(&state.search_query),
+        }
+    }
+
+    fn switches_query_kind(before: &App, after: &App, _: Option<Action>) -> bool {
+        query_kind(before) != query_kind(after)
+    }
+
+    fn toggles_help(before: &App, after: &App, _: Option<Action>) -> bool {
+        let is_help = |app: &App| matches!(app.dialog_mode(), DialogMode::Help { .. });
+        is_help(before) != is_help(after)
+    }
+
+    fn opens_actions_menu(before: &App, after: &App, _: Option<Action>) -> bool {
+        !before.is_actions_menu_open() && after.is_actions_menu_open()
+    }
+
+    fn quits(_: &App, _: &App, returned: Option<Action>) -> bool {
+        matches!(returned, Some(Action::Quit))
+    }
+
+    /// True when the search's current stop is now the one `step` gave
+    /// before the press.
+    fn moves_to_stop(before: &App, after: &App, step: fn(&ViewStops) -> Option<usize>) -> bool {
+        let index = step(&view_state(before).search_stops);
+        index.is_some() && view_state(after).search_stops.current_index() == index
+    }
+
+    /// The hints on the bar of [`lexical_list_app`].
+    const LIST_HINTS: [BarHint; 6] = [
+        BarHint {
+            text: "Enter",
+            code: KeyCode::Enter,
+            modifiers: KeyModifiers::NONE,
+            does_labelled_action: |before, after, _| !before.is_opening() && after.is_opening(),
+        },
+        BarHint {
+            text: ACTIONS_KEY,
+            code: KeyCode::Char('x'),
+            modifiers: KeyModifiers::CONTROL,
+            does_labelled_action: opens_actions_menu,
+        },
+        BarHint {
+            text: "Shift+Tab",
+            code: KeyCode::BackTab,
+            modifiers: KeyModifiers::SHIFT,
+            does_labelled_action: switches_query_kind,
+        },
+        HELP_HINT,
+        BarHint {
+            text: "Esc quit",
+            code: KeyCode::Esc,
+            modifiers: KeyModifiers::NONE,
+            does_labelled_action: quits,
+        },
+        BarHint {
+            text: REFRESH_KEY,
+            code: KeyCode::Char('r'),
+            modifiers: KeyModifiers::CONTROL,
+            does_labelled_action: |_, _, returned| matches!(returned, Some(Action::Refresh)),
+        },
+    ];
+
+    const HELP_HINT: BarHint = BarHint {
+        text: "?help",
+        code: HELP_KEY,
+        modifiers: KeyModifiers::NONE,
+        does_labelled_action: toggles_help,
+    };
+
+    /// The hints on the bar of [`viewer_app`] while its search is closed.
+    const VIEWER_HINTS: [BarHint; 10] = [
+        BarHint {
+            text: "tools·",
+            code: KeyCode::Char('t'),
+            modifiers: KeyModifiers::NONE,
+            does_labelled_action: |before, after, _| {
+                view_state(before).tool_display != view_state(after).tool_display
+            },
+        },
+        BarHint {
+            text: "Think·",
+            code: KeyCode::Char('T'),
+            modifiers: KeyModifiers::SHIFT,
+            does_labelled_action: |before, after, _| {
+                view_state(before).show_thinking != view_state(after).show_thinking
+            },
+        },
+        BarHint {
+            text: "info·",
+            code: KeyCode::Char('i'),
+            modifiers: KeyModifiers::NONE,
+            does_labelled_action: |before, after, _| {
+                view_state(before).show_timing != view_state(after).show_timing
+            },
+        },
+        HELP_HINT,
+        BarHint {
+            text: "/search",
+            code: KeyCode::Char('/'),
+            modifiers: KeyModifiers::NONE,
+            does_labelled_action: opens_search_line,
+        },
+        BarHint {
+            text: "export",
+            code: KeyCode::Char('e'),
+            modifiers: KeyModifiers::NONE,
+            does_labelled_action: |before, after, _| {
+                let is_export_menu =
+                    |app: &App| matches!(app.dialog_mode(), DialogMode::ExportMenu { .. });
+                !is_export_menu(before) && is_export_menu(after)
+            },
+        },
+        BarHint {
+            text: "yank",
+            code: KeyCode::Char('y'),
+            modifiers: KeyModifiers::NONE,
+            does_labelled_action: |before, after, _| {
+                let is_yank_menu =
+                    |app: &App| matches!(app.dialog_mode(), DialogMode::YankMenu { .. });
+                !is_yank_menu(before) && is_yank_menu(after)
+            },
+        },
+        BarHint {
+            text: ACTIONS_KEY,
+            code: KeyCode::Char('x'),
+            modifiers: KeyModifiers::CONTROL,
+            does_labelled_action: opens_actions_menu,
+        },
+        BarHint {
+            text: "quit",
+            code: KeyCode::Char('q'),
+            modifiers: KeyModifiers::NONE,
+            does_labelled_action: quits,
+        },
+        BarHint {
+            text: REFRESH_KEY,
+            code: KeyCode::Char('r'),
+            modifiers: KeyModifiers::CONTROL,
+            does_labelled_action: |before, after, _| {
+                !before.is_open_session_updating() && after.is_open_session_updating()
+            },
+        },
+    ];
+
+    /// The mode hints on the viewer's bar: tools, thinking and info.
+    const VIEWER_MODE_HINTS: [BarHint; 3] = [VIEWER_HINTS[0], VIEWER_HINTS[1], VIEWER_HINTS[2]];
+
+    fn opens_search_line(before: &App, after: &App, _: Option<Action>) -> bool {
+        view_state(before).search_mode != ViewSearchMode::Typing
+            && view_state(after).search_mode == ViewSearchMode::Typing
+    }
+
+    /// The hints after the query on the viewer's bar once its search has
+    /// stops: `n`, `N`, the key to the other kind of query, and `Esc`.
+    const VIEWER_SEARCH_KEY_HINTS: [BarHint; 4] = [
+        BarHint {
+            text: "next",
+            code: KeyCode::Char('n'),
+            modifiers: KeyModifiers::NONE,
+            does_labelled_action: |before, after, _| {
+                moves_to_stop(before, after, ViewStops::next_index)
+            },
+        },
+        BarHint {
+            text: "Nprev",
+            code: KeyCode::Char('N'),
+            modifiers: KeyModifiers::SHIFT,
+            does_labelled_action: |before, after, _| {
+                moves_to_stop(before, after, ViewStops::previous_index)
+            },
+        },
+        BarHint {
+            text: "Shift+Tab",
+            code: KeyCode::BackTab,
+            modifiers: KeyModifiers::SHIFT,
+            does_labelled_action: switches_query_kind,
+        },
+        BarHint {
+            text: "Esc",
+            code: KeyCode::Esc,
+            modifiers: KeyModifiers::NONE,
+            does_labelled_action: |before, after, _| {
+                view_state(before).search_mode != ViewSearchMode::Off
+                    && view_state(after).search_mode == ViewSearchMode::Off
+            },
+        },
+    ];
+
+    /// The hint of the viewer's search query: `/` and its kind.
+    const VIEWER_SEARCH_QUERY_HINT: BarHint = BarHint {
+        text: "/ words:",
+        code: KeyCode::Char('/'),
+        modifiers: KeyModifiers::NONE,
+        does_labelled_action: opens_search_line,
+    };
+
+    /// The texts of `hints` lit on `key_fg`'s bar over the app `make`
+    /// builds; `make` builds it again for each press. Fails unless each hint
+    /// is lit exactly when a press of its key does what its label names.
+    fn checked_lit_hints(
+        hints: &[BarHint],
+        make: impl Fn() -> App,
+        key_fg: fn(&App, &str) -> Color,
+    ) -> Vec<&'static str> {
+        hints
+            .iter()
+            .filter_map(|hint| {
+                let before = make();
+                let mut after = make();
+                let is_lit = key_fg(&after, hint.text) == rgb(th().accent);
+                let returned = after.handle_key(hint.code, hint.modifiers, 10);
+                assert_eq!(
+                    is_lit,
+                    (hint.does_labelled_action)(&before, &after, returned),
+                    "{} is lit exactly when a press of its key does what its label names",
+                    hint.text
+                );
+                is_lit.then_some(hint.text)
+            })
+            .collect()
+    }
+
+    /// The app `make` builds, with `dialog` open over it.
+    fn under(dialog: DialogMode, make: impl Fn() -> App) -> impl Fn() -> App {
+        move || {
+            let mut app = make();
+            app.set_dialog_mode_for_test(dialog.clone());
+            app
+        }
+    }
+
+    /// The viewer on [`session_view`]'s session, its search for `query` open
+    /// on the stops it found.
+    fn searching_session_view(dir: &tempfile::TempDir, query: &str) -> App {
+        let mut app = session_view(
+            dir,
+            &this_year("09-26T12:00:00Z"),
+            &this_year("09-28T12:00:00Z"),
+        );
+        app.handle_key(KeyCode::Char('/'), KeyModifiers::NONE, 10);
+        for character in query.chars() {
+            app.handle_key(KeyCode::Char(character), KeyModifiers::NONE, 10);
+        }
+        app.handle_key(KeyCode::Enter, KeyModifiers::NONE, 10);
+        crate::tui::app::test_waits::finish_view_search(&mut app);
+        app
+    }
+
+    /// [`searching_session_view`] for `line`, which its session holds more
+    /// than once.
+    fn searching_line(dir: &tempfile::TempDir) -> App {
+        let app = searching_session_view(dir, "line");
+        assert!(
+            view_state(&app).search_stops.stops.len() > 1,
+            "`n` and `N` move between two stops or more"
+        );
+        app
+    }
+
+    #[test]
+    fn viewer_next_and_prev_hints_are_lit_while_search_has_stops() {
+        let dir = tempfile::tempdir().unwrap();
+        let next_and_prev = &VIEWER_SEARCH_KEY_HINTS[..2];
+        let without_match = || {
+            let app = searching_session_view(&dir, "zzzz");
+            assert!(view_state(&app).search_stops.stops.is_empty(), "0/0");
+            app
+        };
+
+        let with_stops =
+            checked_lit_hints(next_and_prev, || searching_line(&dir), viewer_bar_key_fg);
+        let at_no_stop = checked_lit_hints(next_and_prev, without_match, viewer_bar_key_fg);
+
+        assert_eq!(with_stops, ["next", "Nprev"]);
+        assert_eq!(at_no_stop, Vec::<&str>::new());
+    }
+
+    /// The texts of `hints` drawn in the dimmed key colour on `app`'s bar.
+    fn dimmed_hints(
+        app: &App,
+        hints: &[BarHint],
+        key_fg: fn(&App, &str) -> Color,
+    ) -> Vec<&'static str> {
+        hints
+            .iter()
+            .map(|hint| hint.text)
+            .filter(|text| key_fg(app, text) == rgb(th().dim_key))
+            .collect()
+    }
+
+    #[test]
+    fn list_hints_under_help_are_lit_for_help_key_alone() {
+        let help = under(DialogMode::Help { scroll: 0 }, lexical_list_app);
+
+        let lit = checked_lit_hints(&LIST_HINTS, help, list_bar_key_fg);
+
+        assert_eq!(lit, ["?help"]);
+    }
+
+    #[test]
+    fn viewer_hints_under_help_are_lit_for_help_key_alone() {
+        let dir = tempfile::tempdir().unwrap();
+        let help = under(DialogMode::Help { scroll: 0 }, || viewer_app(&dir));
+
+        let lit = checked_lit_hints(&VIEWER_HINTS, help, viewer_bar_key_fg);
+
+        assert_eq!(lit, ["?help"]);
+    }
+
+    #[test]
+    fn viewer_search_hints_under_help_are_dimmed() {
+        let dir = tempfile::tempdir().unwrap();
+        let help = under(DialogMode::Help { scroll: 0 }, || searching_line(&dir));
+
+        let query_lit = checked_lit_hints(&[VIEWER_SEARCH_QUERY_HINT], &help, viewer_bar_key_fg);
+        let keys_lit = checked_lit_hints(&VIEWER_SEARCH_KEY_HINTS, &help, viewer_bar_key_fg);
+
+        assert_eq!([query_lit, keys_lit], [Vec::<&str>::new(), Vec::new()]);
+    }
+
+    #[test]
+    fn list_esc_hint_names_clear_while_query_has_text() {
+        let esc_clear = BarHint {
+            text: "Esc clear",
+            code: KeyCode::Esc,
+            modifiers: KeyModifiers::NONE,
+            does_labelled_action: |before, after, _| {
+                !before.query().is_empty() && after.query().is_empty()
+            },
+        };
+        let [_, _, _, _, esc_quit, _] = LIST_HINTS;
+        let with_query = || {
+            let mut app = lexical_list_app();
+            app.handle_key(KeyCode::Char('a'), KeyModifiers::NONE, 10);
+            app
+        };
+
+        let without_text = checked_lit_hints(&[esc_quit], lexical_list_app, list_bar_key_fg);
+        let with_text = checked_lit_hints(&[esc_clear], with_query, list_bar_key_fg);
+        let with_text_under_help = checked_lit_hints(
+            &[esc_clear],
+            under(DialogMode::Help { scroll: 0 }, with_query),
+            list_bar_key_fg,
+        );
+
+        assert_eq!(without_text, ["Esc quit"]);
+        assert_eq!(with_text, ["Esc clear"]);
+        assert_eq!(with_text_under_help, Vec::<&str>::new());
+    }
+
+    #[test]
+    fn list_hints_under_popups_any_key_closes_are_dimmed() {
+        for popup in [DialogMode::ActiveFilters, DialogMode::SemanticDebug] {
+            let lit = checked_lit_hints(
+                &LIST_HINTS,
+                under(popup.clone(), lexical_list_app),
+                list_bar_key_fg,
+            );
+
+            assert_eq!(lit, Vec::<&str>::new(), "{popup:?}");
+        }
+    }
+
+    #[test]
+    fn viewer_search_line_dims_hints_for_keys_typed_into_query() {
+        let dir = tempfile::tempdir().unwrap();
+        let typing = || {
+            let mut app = searching_line(&dir);
+            app.handle_key(KeyCode::Char('/'), KeyModifiers::NONE, 10);
+            app
+        };
+
+        let modes_lit = checked_lit_hints(&VIEWER_MODE_HINTS, typing, viewer_bar_key_fg);
+        let keys_lit = checked_lit_hints(&VIEWER_SEARCH_KEY_HINTS, typing, viewer_bar_key_fg);
+
+        assert_eq!(modes_lit, Vec::<&str>::new());
+        assert_eq!(keys_lit, ["Shift+Tab", "Esc"]);
+    }
+
+    /// A list that is still loading, filtered to its workspace and in
+    /// semantic mode: the scope and the semantic toggles on its bar are on.
+    fn list_with_toggles_on() -> App {
+        let mut app = App::new_loading_with_options(
+            ToolDisplayMode::Truncated,
+            false,
+            KeyBindings::default(),
+            ListScope {
+                workspace_filter: true,
+                workspace: Some(crate::history::workspace::tests::workspace_at_home(
+                    Path::new("/tmp/project"),
+                )),
+                exclude_projects: Vec::new(),
+            },
+            TuiSearchOptions {
+                default_mode: ListSearchMode::Semantic,
+            },
+            test_environment(Vec::new(), None),
+        );
+        app.append_conversations(vec![test_conversation()]);
+        app
+    }
+
+    const TOGGLE_HINTS: [BarHint; 2] = [
+        BarHint {
+            text: "Tab·",
+            code: KeyCode::Tab,
+            modifiers: KeyModifiers::NONE,
+            does_labelled_action: |before, after, _| {
+                before.workspace_filter() != after.workspace_filter()
+            },
+        },
+        BarHint {
+            text: "Ctrl+T",
+            code: KeyCode::Char('t'),
+            modifiers: KeyModifiers::CONTROL,
+            does_labelled_action: |before, after, _| {
+                before.list_search_mode() != after.list_search_mode()
+            },
+        },
+    ];
+
+    /// The colour of the value after `toggle`'s text on the list's bar.
+    fn toggle_value_fg(app: &App, toggle: &str) -> Color {
+        let mut terminal = Terminal::new(TestBackend::new(120, 2)).unwrap();
+        terminal
+            .draw(|frame| render_list_status_bar(frame, app, frame.area()))
+            .unwrap();
+        let (x, y) = cell_of(&terminal, toggle);
+        cell_fg(&terminal, x + toggle.chars().count() as u16, y)
+    }
+
+    #[test]
+    fn scope_and_semantic_toggles_are_dimmed_with_their_values_under_dialogs() {
+        let session = test_conversation().path;
+        let [actions_menu, name_box] = dialogs_with_key_hints(&session);
+        let toggles = ["Tab·", "semantic·"];
+        assert_eq!(
+            checked_lit_hints(&TOGGLE_HINTS, list_with_toggles_on, list_bar_key_fg),
+            ["Tab·", "Ctrl+T"]
+        );
+        assert_eq!(
+            toggles.map(|toggle| toggle_value_fg(&list_with_toggles_on(), toggle)),
+            [rgb(th().accent); 2],
+            "a toggle that is on shows its value in the accent colour"
+        );
+
+        for dialog in [
+            DialogMode::Help { scroll: 0 },
+            actions_menu,
+            name_box,
+            DialogMode::ActiveFilters,
+            DialogMode::SemanticDebug,
+        ] {
+            let under_dialog = under(dialog.clone(), list_with_toggles_on);
+
+            let lit = checked_lit_hints(&TOGGLE_HINTS, &under_dialog, list_bar_key_fg);
+
+            assert_eq!(lit, Vec::<&str>::new(), "{dialog:?}");
+            assert_eq!(
+                toggles.map(|toggle| toggle_value_fg(&under_dialog(), toggle)),
+                [rgb(th().dim_label); 2],
+                "{dialog:?}"
+            );
+        }
+    }
+
+    const FILTERS_HINT: BarHint = BarHint {
+        text: "^L",
+        code: KeyCode::Char('l'),
+        modifiers: KeyModifiers::CONTROL,
+        does_labelled_action: |before, after, _| {
+            let is_filters = |app: &App| app.dialog_mode() == &DialogMode::ActiveFilters;
+            !is_filters(before) && is_filters(after)
+        },
+    };
+
+    /// The colour of `key` in the list's search bar.
+    fn search_bar_key_fg(app: &App, key: &str) -> Color {
+        let mut terminal = Terminal::new(TestBackend::new(90, 4)).unwrap();
+        terminal
+            .draw(|frame| render_search_bar(frame, app, frame.area()))
+            .unwrap();
+        let (x, y) = cell_of(&terminal, key);
+        cell_fg(&terminal, x, y)
+    }
+
+    #[test]
+    fn filters_cue_is_dimmed_under_dialogs() {
+        let filtered = || app_with_active_filters(&[("since", "2026-08-17 13:45")]);
+        let session = test_conversation().path;
+        let [actions_menu, name_box] = dialogs_with_key_hints(&session);
+        assert_eq!(
+            checked_lit_hints(&[FILTERS_HINT], filtered, search_bar_key_fg),
+            ["^L"]
+        );
+
+        for dialog in [
+            DialogMode::Help { scroll: 0 },
+            actions_menu,
+            name_box,
+            DialogMode::ActiveFilters,
+            DialogMode::SemanticDebug,
+        ] {
+            let lit = checked_lit_hints(
+                &[FILTERS_HINT],
+                under(dialog.clone(), filtered),
+                search_bar_key_fg,
+            );
+
+            assert_eq!(lit, Vec::<&str>::new(), "{dialog:?}");
+        }
+    }
+
+    /// The dialogs showing their own key hints, opened on `session`.
+    fn dialogs_with_key_hints(session: &Path) -> [DialogMode; 2] {
+        [
+            DialogMode::ActionsMenu {
+                session: session.to_owned(),
+                selected: Some(SessionAction::Resume),
+                availability: MenuAvailability::read(|_| ActionAvailability::Available),
+            },
+            DialogMode::Rename {
+                session: session.to_owned(),
+                input: String::new(),
+                cursor: 0,
+            },
+        ]
+    }
+
+    #[test]
+    fn list_hints_are_dimmed_under_dialogs_showing_their_own_key_hints() {
+        let mut app = lexical_list_app();
+        let session = test_conversation().path;
+        let [actions_menu, name_box] = dialogs_with_key_hints(&session);
+
+        for dialog in [actions_menu, name_box] {
+            app.set_dialog_mode_for_test(dialog.clone());
+
+            assert_eq!(
+                dimmed_hints(&app, &LIST_HINTS, list_bar_key_fg),
+                LIST_HINTS.map(|hint| hint.text),
+                "{dialog:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn viewer_hints_are_dimmed_under_dialogs_showing_their_own_key_hints() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = viewer_app(&dir);
+        let session = view_state(&app).conversation_path.clone();
+        let [actions_menu, name_box] = dialogs_with_key_hints(&session);
+
+        for dialog in [
+            actions_menu,
+            name_box,
+            DialogMode::ExportMenu { selected: 0 },
+            DialogMode::YankMenu { selected: 0 },
+        ] {
+            app.set_dialog_mode_for_test(dialog.clone());
+
+            assert_eq!(
+                dimmed_hints(&app, &VIEWER_HINTS, viewer_bar_key_fg),
+                VIEWER_HINTS.map(|hint| hint.text),
+                "{dialog:?}"
+            );
+        }
     }
 
     /// The column, counted in characters, where `needle` starts in `row`.

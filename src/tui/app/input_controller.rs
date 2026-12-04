@@ -12,6 +12,14 @@ fn is_ctrl_combination(modifiers: KeyModifiers) -> bool {
     modifiers.contains(KeyModifiers::CONTROL) && !is_altgr
 }
 
+/// The key that opens and closes help, in the list and the viewer.
+pub(crate) const HELP_KEY: KeyCode = KeyCode::Char('?');
+
+/// True for a character key without Ctrl.
+pub(super) fn is_typed_character(code: KeyCode, modifiers: KeyModifiers) -> bool {
+    matches!(code, KeyCode::Char(_)) && !is_ctrl_combination(modifiers)
+}
+
 /// True for the key that switches a query between words and exact text:
 /// `Shift+Tab`, or `Ctrl+/` in each form crossterm reports it. crossterm
 /// reports `Ctrl+/` from a Windows console, and `Ctrl+7` where a terminal
@@ -347,16 +355,18 @@ impl App {
                 None
             }
             KeyCode::Char('n') if !modifiers.contains(KeyModifiers::CONTROL) => {
-                if let AppMode::View(ref state) = self.app_mode
-                    && state.search_mode == ViewSearchMode::Active
+                if self
+                    .availability(UserAction::StepBetweenStops)
+                    .accepts_press()
                 {
                     self.next_search_stop(viewport_height);
                 }
                 None
             }
             KeyCode::Char('N') => {
-                if let AppMode::View(ref state) = self.app_mode
-                    && state.search_mode == ViewSearchMode::Active
+                if self
+                    .availability(UserAction::StepBetweenStops)
+                    .accepts_press()
                 {
                     self.prev_search_stop(viewport_height);
                 }
@@ -412,7 +422,7 @@ impl App {
                 }
                 None
             }
-            KeyCode::Char('?') => {
+            HELP_KEY => {
                 self.dialog_mode = DialogMode::Help { scroll: 0 };
                 None
             }
@@ -454,8 +464,7 @@ impl App {
                 self.delete_view_search_word_backwards();
                 None
             }
-            KeyCode::Char(_) if is_ctrl_combination(modifiers) => None,
-            KeyCode::Char(c) => {
+            KeyCode::Char(c) if is_typed_character(code, modifiers) => {
                 self.push_view_search_char(c);
                 None
             }
@@ -572,7 +581,7 @@ impl App {
                 }
                 None
             }
-            KeyCode::Char('?') => {
+            HELP_KEY => {
                 self.dialog_mode = DialogMode::Help { scroll: 0 };
                 None
             }
@@ -591,7 +600,7 @@ impl App {
 
     fn handle_list_query_edit_key(&mut self, code: KeyCode, modifiers: KeyModifiers) -> bool {
         let changed = match code {
-            KeyCode::Char('?') => return false,
+            HELP_KEY => return false,
             KeyCode::Char('a') if modifiers.contains(KeyModifiers::CONTROL) => {
                 self.cursor_home();
                 false
@@ -621,8 +630,7 @@ impl App {
             KeyCode::Char('w') if modifiers.contains(KeyModifiers::CONTROL) => {
                 self.delete_word_backwards()
             }
-            KeyCode::Char(_) if is_ctrl_combination(modifiers) => return false,
-            KeyCode::Char(c) => {
+            KeyCode::Char(c) if is_typed_character(code, modifiers) => {
                 self.insert_query_char(c);
                 true
             }

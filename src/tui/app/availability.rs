@@ -1,10 +1,14 @@
-//! One answer for each action the user takes while background work runs:
-//! its key, its menu row and its hint all ask [`App::availability`].
+//! One answer for each action the user takes, from the session the keys act
+//! on and the background work: its key, its menu row and its hint all ask
+//! [`App::availability`]. [`App::is_hint_lit`] answers for each hint on the
+//! bar.
 
+use super::input_controller::is_typed_character;
 use super::list_state::SESSION_BEING_DELETED;
-use super::{App, AppMode, DialogMode};
+use super::{App, AppMode, DialogMode, HELP_KEY, ViewSearchMode};
 use crate::history::{OtherRearview, Source};
 use crate::tui::actions_menu::SessionAction;
+use crossterm::event::KeyEvent;
 use std::path::Path;
 
 /// An action the user takes with a key, a click or a menu row.
@@ -20,6 +24,9 @@ pub enum UserAction {
     RefreshList,
     /// Refresh the open session (`Ctrl+R` in the viewer).
     RefreshSession,
+    /// Move to the next or the previous stop of the viewer's search (`n`,
+    /// `N`).
+    StepBetweenStops,
     /// A session action, on the session the open menu acts on, or else the
     /// session the keys act on.
     OnSession(SessionAction),
@@ -78,9 +85,12 @@ impl App {
     pub fn availability(&self, action: UserAction) -> ActionAvailability {
         match action {
             UserAction::Open => self.open_availability(),
-            UserAction::Select | UserAction::ActionsMenu => ActionAvailability::Available,
+            UserAction::Select | UserAction::ActionsMenu => {
+                available_if(self.has_session_to_act_on())
+            }
             UserAction::RefreshList => self.list_refresh_availability(),
             UserAction::RefreshSession => self.session_refresh_availability(),
+            UserAction::StepBetweenStops => available_if(self.has_search_stops()),
             UserAction::OnSession(action) => match &self.dialog_mode {
                 DialogMode::ActionsMenu { availability, .. } => availability.of(action),
                 _ => self.session_action_availability(self.session_to_act_on().as_deref(), action),
@@ -91,14 +101,24 @@ impl App {
     /// Open waits for the list's load until the launch has sent `Listed`:
     /// the listed rows are the cache's copies and the viewer reads them from
     /// the cache. While another rearview rebuilds the cache, open waits.
+    /// Otherwise it needs a selected row.
     fn open_availability(&self) -> ActionAvailability {
         let opens_listed_rows =
             self.is_launch_listed && self.cache_wait != Some(OtherRearview::Rebuilding);
         if self.is_loading() && !opens_listed_rows {
             ActionAvailability::Waiting(Wait::ListLoading)
         } else {
-            ActionAvailability::Available
+            available_if(self.has_session_to_act_on())
         }
+    }
+
+    /// True when the viewer's search is open with one stop or more.
+    fn has_search_stops(&self) -> bool {
+        matches!(
+            &self.app_mode,
+            AppMode::View(state)
+                if state.search_mode == ViewSearchMode::Active && !state.search_stops.stops.is_empty()
+        )
     }
 
     /// A list refresh runs at once unless the list loads or a refresh runs
@@ -136,6 +156,38 @@ impl App {
         } else {
             ActionAvailability::Available
         }
+    }
+
+    /// True when a press of `key`, the key of a hint on the bar, does what
+    /// the hint's label names. An open dialog reads every key before the
+    /// screen under it:
+    /// - under help, the help key alone is lit; it closes help;
+    /// - under any other dialog, every hint is dimmed.
+    ///
+    /// Without a dialog, the search line reads a typed character as part of
+    /// the query, and the hint of `action` is lit while a press is accepted.
+    pub fn is_hint_lit(&self, key: KeyEvent, action: Option<UserAction>) -> bool {
+        match &self.dialog_mode {
+            DialogMode::None => {
+                !self.is_typing_view_search(key)
+                    && action.is_none_or(|action| self.availability(action).accepts_press())
+            }
+            DialogMode::Help { .. } => key.code == HELP_KEY,
+            DialogMode::ConfirmDelete { .. }
+            | DialogMode::ExportMenu { .. }
+            | DialogMode::YankMenu { .. }
+            | DialogMode::SemanticDebug
+            | DialogMode::ActiveFilters
+            | DialogMode::Rename { .. }
+            | DialogMode::ActionsMenu { .. } => false,
+        }
+    }
+
+    /// True when the viewer's search line reads `key` as a character of its
+    /// query.
+    fn is_typing_view_search(&self, key: KeyEvent) -> bool {
+        matches!(&self.app_mode, AppMode::View(state) if state.search_mode == ViewSearchMode::Typing)
+            && is_typed_character(key.code, key.modifiers)
     }
 
     /// True when `action` is available on the session the open menu acts on,
@@ -204,11 +256,7 @@ impl App {
             SessionAction::Delete => provider.delete().is_capable(),
             SessionAction::Rename => provider.rename().is_capable(),
         };
-        if is_capable {
-            ActionAvailability::Available
-        } else {
-            ActionAvailability::Unavailable
-        }
+        available_if(is_capable)
     }
 
     /// This rearview's work on the list that rename and delete of `session`
@@ -234,6 +282,14 @@ impl App {
     /// The agent of the listed session at `session`.
     pub(super) fn listed_source(&self, session: &Path) -> Option<Source> {
         self.listed_row(session).map(|row| row.source)
+    }
+}
+
+fn available_if(is_available: bool) -> ActionAvailability {
+    if is_available {
+        ActionAvailability::Available
+    } else {
+        ActionAvailability::Unavailable
     }
 }
 

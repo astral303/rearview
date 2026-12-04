@@ -1,6 +1,6 @@
 use super::session_store::{ReadCause, SessionCopy};
 use super::view_state::DeferredCopy;
-use super::{Action, App, AppMode, DialogMode};
+use super::{Action, App, AppMode, DialogMode, HELP_KEY};
 use crate::error::Result;
 use crate::history::DisplayEntries;
 use crate::history::provider::{RenamedTitle, TitleAndSummary};
@@ -97,7 +97,7 @@ impl App {
         };
 
         match code {
-            KeyCode::Char('?') | KeyCode::Char('q') | KeyCode::Esc => {
+            HELP_KEY | KeyCode::Char('q') | KeyCode::Esc => {
                 self.dialog_mode = DialogMode::None;
                 None
             }

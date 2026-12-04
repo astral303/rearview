@@ -848,6 +848,19 @@ fn enter_while_list_loads_shows_open_is_unavailable_and_doesnt_open() {
 }
 
 #[test]
+fn enter_without_row_while_list_loads_shows_open_is_unavailable() {
+    let mut app = app_loading();
+    assert_eq!(app.get_selected_path(), None);
+
+    press(&mut app, KeyCode::Enter);
+
+    assert_eq!(
+        status_text(&app),
+        Some("Open is unavailable while the list loads")
+    );
+}
+
+#[test]
 fn row_click_while_list_loads_shows_open_is_unavailable_as_enter_does() {
     let mut pressed = app_loading_with_row(PathBuf::from("plain.jsonl"));
     let mut clicked = app_loading_with_row(PathBuf::from("plain.jsonl"));
@@ -945,6 +958,11 @@ fn ctrl_x_while_list_loads_opens_actions_menu_with_resume_available() {
         app.availability(UserAction::OnSession(SessionAction::Rename)),
         ActionAvailability::Waiting(Wait::ListLoading),
         "Rename waits for the load"
+    );
+    assert_eq!(
+        app.availability(UserAction::OnSession(SessionAction::Delete)),
+        ActionAvailability::Waiting(Wait::ListLoading),
+        "Delete waits for the load"
     );
 }
 
@@ -1489,6 +1507,49 @@ fn enter_with_no_row_selected_doesnt_request_open() {
     press(&mut app, KeyCode::Enter);
 
     assert!(!app.is_opening());
+}
+
+/// Two loaded lists without a selected row: an empty list, and a list with a
+/// query matching none of its rows.
+fn lists_without_selected_row() -> [(&'static str, App); 2] {
+    let empty = app_listing(vec![], ToolDisplayMode::Hidden);
+    let mut unmatched = app_listing(
+        vec![test_conversation(PathBuf::from("plain.jsonl"), None)],
+        ToolDisplayMode::Hidden,
+    );
+    type_query(&mut unmatched, "zzz");
+    unmatched.settle_search_for_test();
+    let lists = [("empty list", empty), ("search without results", unmatched)];
+    for (name, app) in &lists {
+        assert_eq!(app.get_selected_path(), None, "{name}");
+    }
+    lists
+}
+
+#[test]
+fn open_select_and_actions_menu_are_unavailable_without_selected_row() {
+    for (name, app) in lists_without_selected_row() {
+        assert_eq!(
+            [
+                UserAction::Open,
+                UserAction::Select,
+                UserAction::ActionsMenu
+            ]
+            .map(|action| app.availability(action)),
+            [ActionAvailability::Unavailable; 3],
+            "each needs a session to act on: {name}"
+        );
+    }
+}
+
+#[test]
+fn ctrl_x_without_selected_row_doesnt_open_actions_menu() {
+    for (name, mut app) in lists_without_selected_row() {
+        press_with(&mut app, KeyCode::Char('x'), KeyModifiers::CONTROL);
+
+        assert!(!app.is_actions_menu_open(), "{name}");
+        assert_eq!(status_text(&app), None, "the press stays silent: {name}");
+    }
 }
 
 #[test]

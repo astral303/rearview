@@ -240,6 +240,14 @@
 - Fix the list's semantic search continuing to use CPU after the user
   cleared the query, switched to lexical mode or left the list. On Windows it
   could keep embedding while a resumed session's agent ran.
+- Fix the bar's key hints staying lit when a press doesn't do what the hint
+  names: without a selected session, under help, a menu or a popup, at the
+  viewer's `0/0`, and for letter keys while the user types a viewer search.
+  Those hints are now dimmed.
+  - Without a selected session, the actions menu (`Ctrl+X`) no longer opens
+    with every action greyed out.
+  - With text in the list's query, the bar now shows `Esc clear` in place of
+    `Esc quit`.
 - Fix confirming a delete (`y`) deleting a session the user didn't choose. The
   actions menu (`Ctrl+X`), the delete prompt and the name box now act on the
   session they were opened for, and close when it is removed from the list.
