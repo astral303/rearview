@@ -37,7 +37,6 @@ pub(super) use hashes::read_sequenced as read_sequenced_hashes;
 pub(crate) use hashes::{EntryHashes, SequencedHashes};
 #[cfg(test)]
 pub(super) use parts::PART_ROW_BUILDS;
-pub(super) use parts::SearchOnlyKind;
 pub(super) use parts::answered_call_first_line;
 pub(super) use rows::{RowsStart, SessionRows};
 #[cfg(test)]

@@ -318,11 +318,6 @@ pub(crate) struct ThreadFold {
     /// The fold of the transcript's entries before the stable cursor, as a
     /// sub-agent transcript's contribution folds them.
     pub(crate) fold: FoldCheckpoint,
-    /// True when the transcript's entries from the stable cursor on add to
-    /// its metadata parts.
-    pub(crate) has_parts_after_stable: bool,
-    /// The title the transcript's leading entries name.
-    pub(crate) title: Option<String>,
     /// The tokens of every entry the transcript holds.
     pub(crate) total_tokens: u64,
     pub(crate) is_missing_earlier_turns: bool,

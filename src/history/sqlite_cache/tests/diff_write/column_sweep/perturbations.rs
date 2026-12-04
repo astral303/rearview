@@ -4,7 +4,6 @@
 
 use super::*;
 use crate::history::fingerprint::CachedFingerprint;
-use crate::history::parser::SubagentMetadataPart;
 use crate::history::sqlite_cache::catalogue::{CatalogueRow, SessionFile, SessionStatus};
 use crate::history::{MalformedLine, MalformedLineDetail, ParseError};
 use crate::log_entry::{TokenUsage, Tool, UserMessage};
@@ -72,8 +71,7 @@ pub(super) const NOT_PERTURBED: &[(&str, &[&str], &str)] = &[
         "parts",
         &["digest"],
         "a hash of the part's columns besides `entry`, `part`, `entry_sequence`, \
-         `message_ordinal`, `search_position`, `search_origin` and `file_position`, and of its \
-         result items",
+         `message_ordinal`, `search_position` and `search_origin`, and of its result items",
     ),
     (
         "result_items",
@@ -181,8 +179,6 @@ impl std::fmt::Display for Claim {
 
 const NO_DIGEST: Claim = Claim::BindOnly("the row doesn't have a digest");
 const CHANGES_TEXT: Claim = Claim::BindOnly("the change also changes `text`");
-const OUTSIDE_EVERY_ENTRY: Claim =
-    Claim::BindOnly("a part outside every entry doesn't have a digest");
 
 /// A change to a session's parse. It returns false, leaving the parse as it
 /// was, when the parse doesn't hold the parsed field it changes.
@@ -303,9 +299,6 @@ const TEXT_WITH_CODES: &str = "\u{1b}[31mperturbed text\u{1b}[0m";
 const TEXT_CODES: &[u8] = b"\x00\x05\x1b[31m\x0e\x04\x1b[0m";
 /// 2100-01-01T00:00:00Z, in milliseconds.
 const LATE_MS: i64 = 4_102_444_800_000;
-/// The session file a sub-agent metadata part is added on: Claude's second
-/// sub-agent transcript.
-const METADATA_FILE: usize = 2;
 /// The thinking block's text in the search field perturbation. The change
 /// sets the text block's text to it.
 const SHARED_TEXT: &str = "perturbed shared text";
@@ -633,7 +626,7 @@ fn message_perturbations() -> Vec<Perturbation> {
 }
 
 fn part_perturbations() -> Vec<Perturbation> {
-    use ExpectedValue::{Blob, Changed, Integer, Text};
+    use ExpectedValue::{Blob, Changed, Text};
     vec![
         // An empty text and an empty thinking block differ in their kind
         // alone: search reads neither.
@@ -809,33 +802,6 @@ fn part_perturbations() -> Vec<Perturbation> {
             "text_codes",
             Blob(TEXT_CODES),
             CHANGES_TEXT,
-        ),
-        Perturbation::new(|record| {
-            add_subagent_metadata(record, METADATA_FILE, "perturbed metadata text")
-        })
-        .reaching(
-            "parts",
-            "kind",
-            Text("subagent-metadata"),
-            OUTSIDE_EVERY_ENTRY,
-        )
-        .reaching(
-            "parts",
-            "search_field",
-            Integer(SearchField::Supplement.code()),
-            OUTSIDE_EVERY_ENTRY,
-        )
-        .reaching(
-            "parts",
-            "file_position",
-            Integer(METADATA_FILE as i64),
-            OUTSIDE_EVERY_ENTRY,
-        )
-        .reaching(
-            "parts",
-            "text",
-            Text("perturbed metadata text"),
-            OUTSIDE_EVERY_ENTRY,
         ),
         // A string item and an object item holding only a text differ in
         // their kind alone.
@@ -1074,7 +1040,6 @@ fn catalogue_perturbations() -> Vec<Perturbation> {
             record.catalogue.status = SessionStatus::Unreadable;
             record.entries = None;
             record.unlisted_reason = Some("perturbed unlisted reason".to_owned());
-            record.subagent_metadata.clear();
             record.checkpoint = None;
             true
         })
@@ -1229,23 +1194,6 @@ fn set_progress_identity(record: &mut SessionRecord, key: &str, value: &str) -> 
         }
         _ => false,
     })
-}
-
-/// Adds a sub-agent metadata part holding `text` on the session file at
-/// `position`, a sub-agent transcript.
-fn add_subagent_metadata(record: &mut SessionRecord, position: usize, text: &str) -> bool {
-    let on_subagent = record
-        .catalogue
-        .files
-        .get(position)
-        .is_some_and(|file| file.kind == "subagent");
-    if on_subagent {
-        record.subagent_metadata.push(SubagentMetadataPart {
-            file_position: position,
-            text: text.to_owned(),
-        });
-    }
-    on_subagent
 }
 
 /// Applies `change` to the first entry of `record` it applies to; false

@@ -870,37 +870,23 @@ impl<'a> Columns<'a> {
 }
 
 /// The kind of a part only search reads: a display read leaves it out.
-/// Writers store such a part through [`Self::columns`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(in crate::history::sqlite_cache) enum SearchOnlyKind {
+enum SearchOnlyKind {
     /// A search text stored beside its entry.
     Derived,
     /// The search text of a result with items in `result_items`.
     ResultText,
-    /// A sub-agent transcript's text outside its spliced turns, outside
-    /// every entry. `agent search` reads it.
-    SubagentMetadata,
 }
 
 impl SearchOnlyKind {
-    const ALL: [Self; 3] = [Self::Derived, Self::ResultText, Self::SubagentMetadata];
+    const ALL: [Self; 2] = [Self::Derived, Self::ResultText];
 
     /// The part's `kind` column.
-    pub(in crate::history::sqlite_cache) const fn name(self) -> &'static str {
+    const fn name(self) -> &'static str {
         match self {
             Self::Derived => "derived",
             Self::ResultText => "result-text",
-            Self::SubagentMetadata => "subagent-metadata",
         }
-    }
-
-    /// The `kind` and `text` columns of a part of this kind holding `text`:
-    /// the text without its terminal codes, as search reads it.
-    pub(in crate::history::sqlite_cache) fn columns(
-        self,
-        text: &str,
-    ) -> (&'static str, Cow<'_, str>) {
-        (self.name(), split_terminal_codes(text).text)
     }
 }
 

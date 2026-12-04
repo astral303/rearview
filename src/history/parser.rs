@@ -6,7 +6,7 @@ use super::format::splice::{
     Spliced, SubagentThread, SubagentTurn, splice_turns, subagent_turns, walk_spliced,
 };
 use super::format::{RecordLine, SessionFormat, SessionProjection};
-use super::message_texts::{MessageTextBuilder, MessageTextStarts, push_separated};
+use super::message_texts::{MessageTextBuilder, MessageTextStarts};
 use super::provider::{ReadError, SessionStub, TranscriptRead};
 use super::resumed::{SessionCheckpoint, ThreadFold, checkpoint_place, leading_digest, walk_steps};
 use super::row_fold::{FoldCheckpoint, FoldedRow, RowFold, Unlisted};
@@ -78,7 +78,7 @@ impl UnlistedSession {
     pub(crate) fn of_another_agent(listed: ListedSession) -> Self {
         Self {
             reason: UnlistedReason::ForeignTranscript,
-            entries: Some(listed.transcripts.into_entries_and_subagent_metadata().0),
+            entries: Some(listed.transcripts.into_entries()),
         }
     }
 
@@ -201,22 +201,18 @@ impl SessionTranscripts {
     }
 
     /// The entries the viewer reads, each sub-agent turn spliced into the
-    /// session's own, and the sub-agents' metadata parts.
-    pub(crate) fn into_entries_and_subagent_metadata(
-        self,
-    ) -> (TranscriptEntries, Vec<SubagentMetadataPart>) {
-        let entries = TranscriptEntries {
+    /// session's own.
+    pub(crate) fn into_entries(self) -> TranscriptEntries {
+        TranscriptEntries {
             entries: splice_turns(self.own.entries, self.subagents.turns),
             malformed_lines: self.own.malformed_lines,
-        };
-        (entries, self.subagents.subagent_metadata)
+        }
     }
 }
 
 /// A sub-agent transcript read whole, as input to a resumed read.
 pub(crate) struct SubagentShare {
     pub(crate) fold: ThreadFold,
-    pub(crate) subagent_metadata: Vec<String>,
     pub(crate) thread: SubagentThread,
     pub(crate) read: TranscriptRead,
 }
@@ -225,12 +221,9 @@ pub(crate) struct SubagentShare {
 /// a resumed read.
 pub(crate) fn subagent_share(path: &Path, mut projection: SessionProjection) -> SubagentShare {
     let (_, fold) = SubagentContribution::of_projection(&projection);
-    let subagent_metadata =
-        SubagentContribution::metadata_texts(projection.entries.iter().map(|(_, entry)| entry));
     let read = std::mem::replace(&mut projection.transcript_read, TranscriptRead::full_read());
     SubagentShare {
         fold,
-        subagent_metadata,
         thread: SubagentThread::of_projection(path, projection),
         read,
     }
@@ -251,7 +244,7 @@ pub(crate) fn resumed_thread_fold(
             .unwrap_or(entries.len())
     });
     let mut builder = ConversationBuilder {
-        keeps_only_text_outside_turns: true,
+        is_subagent_transcript: true,
         fold: RowFold::resumed(&fold.fold),
         checkpoint_at: stable_index,
         ..ConversationBuilder::default()
@@ -266,18 +259,9 @@ pub(crate) fn resumed_thread_fold(
             .find_map(|(_, entry)| entry.timestamp())
             .map_or_else(|| fold.last_timestamp.clone(), str::to_owned),
         fold: checkpoint.unwrap_or_default(),
-        has_parts_after_stable: stable_index.is_some_and(|index| {
-            !SubagentContribution::metadata_texts(entries[index..].iter().map(|(_, entry)| entry))
-                .is_empty()
-        }),
         total_tokens: builder.fold.total_tokens(),
         ..fold.clone()
     }
-}
-
-/// True when `entries` add to their sub-agent transcript's metadata parts.
-pub(crate) fn adds_subagent_metadata(entries: &[(RecordLine, LogEntry)]) -> bool {
-    !SubagentContribution::metadata_texts(entries.iter().map(|(_, entry)| entry)).is_empty()
 }
 
 /// The session row's fold resumed from `checkpoint`, its leading entries
@@ -338,14 +322,6 @@ fn spliced_mark(
         agent_search_parts: Vec::new(),
         thinking_and_tool_call_parts: Vec::new(),
     })
-}
-
-/// One metadata part of a sub-agent transcript: text outside its spliced
-/// turns.
-pub(crate) struct SubagentMetadataPart {
-    /// The transcript's position among the row's sub-agents, from 1.
-    pub(crate) file_position: usize,
-    pub(crate) text: String,
 }
 
 /// Process a single conversation file, letting the registry decide which format
@@ -729,7 +705,6 @@ pub(crate) struct SubagentReads {
 pub(crate) struct SubagentTranscripts {
     /// Every sub-agent turn, in the view's splice order.
     turns: Vec<SubagentTurn>,
-    subagent_metadata: Vec<SubagentMetadataPart>,
     sources: BTreeSet<PathBuf>,
     earlier_transcripts: Vec<FileStamp>,
     /// The state each sub-agent transcript's read leaves for the next read,
@@ -740,18 +715,8 @@ pub(crate) struct SubagentTranscripts {
 }
 
 impl SubagentTranscripts {
-    /// Add `read`, the sub-agent transcript at `path`, at `file_position`
-    /// among the row's sub-agents, counted from 1.
-    pub(crate) fn add(&mut self, file_position: usize, path: &Path, read: SubagentRecordParts) {
-        self.subagent_metadata
-            .extend(
-                read.metadata_texts
-                    .into_iter()
-                    .map(|text| SubagentMetadataPart {
-                        file_position,
-                        text,
-                    }),
-            );
+    /// Add `read`, the record parts of the sub-agent transcript at `path`.
+    pub(crate) fn add(&mut self, path: &Path, read: SubagentRecordParts) {
         self.sources.extend(read.sources);
         self.earlier_transcripts.extend(read.earlier_transcripts);
         self.reads.insert(path.to_path_buf(), read.transcript_read);
@@ -762,7 +727,6 @@ impl SubagentTranscripts {
 /// One sub-agent transcript's part of its session's record, beside its
 /// turns.
 pub(crate) struct SubagentRecordParts {
-    metadata_texts: Vec<String>,
     /// The transcripts the records came from, beside the sub-agent's own.
     sources: BTreeSet<PathBuf>,
     earlier_transcripts: Vec<FileStamp>,
@@ -780,9 +744,6 @@ impl SubagentRecordParts {
         earlier_transcripts: Vec<FileStamp>,
     ) -> Self {
         Self {
-            metadata_texts: SubagentContribution::metadata_texts(
-                entries.iter().map(|(_, entry)| entry),
-            ),
             sources: entries
                 .iter()
                 .filter_map(|(record, _)| record.transcript.as_deref().map(Path::to_path_buf))
@@ -858,11 +819,11 @@ impl SubagentReads {
             }))
         });
         let mut reads = Self::default();
-        for (index, (subagent, transcript)) in stub.subagents.iter().zip(transcripts).enumerate() {
+        for (subagent, transcript) in stub.subagents.iter().zip(transcripts) {
             match transcript {
                 Ok(Some((contribution, record, turns))) => {
                     reads.contributions.push(contribution);
-                    reads.transcripts.add(index + 1, subagent, record);
+                    reads.transcripts.add(subagent, record);
                     reads.transcripts.turns.extend(turns);
                 }
                 Ok(None) => {}
@@ -906,11 +867,11 @@ impl SubagentReads {
         let mut records = SubagentTranscripts::default();
         let mut threads = Vec::new();
         let mut unreadable = Vec::new();
-        for (index, (subagent, transcript)) in stub.subagents.iter().zip(transcripts).enumerate() {
+        for (subagent, transcript) in stub.subagents.iter().zip(transcripts) {
             match transcript {
                 Ok(Some((contribution, record, thread))) => {
                     contributions.push(contribution);
-                    records.add(index + 1, subagent, record);
+                    records.add(subagent, record);
                     threads.push(thread);
                 }
                 Ok(None) => {}
@@ -965,45 +926,20 @@ impl SubagentReads {
     }
 }
 
-/// One sub-agent transcript's tokens, read errors and text outside its
-/// turns, for its parent session's row. Every transcript contributes, with or
-/// without user text; the preview requirement decides only whether a session
-/// is listed. Each turn's text comes from its [`SubagentMark`].
+/// One sub-agent transcript's tokens and read errors, for its parent
+/// session's row. Every transcript contributes, with or without user text;
+/// the preview requirement decides only whether a session is listed. Each
+/// turn's text comes from its [`SubagentMark`]. The transcript's title,
+/// summary and metadata rows don't contribute any search text, because the
+/// parent's view doesn't show them.
 #[derive(Default)]
 pub(crate) struct SubagentContribution {
-    /// The transcript's title, summary, metadata rows and nested sub-agents'
-    /// messages: text the view does not show among the parent's messages.
-    pub(crate) text_outside_turns: String,
     pub(crate) total_tokens: u64,
     pub(crate) has_transient_read_error: bool,
     pub(crate) is_missing_earlier_turns: bool,
 }
 
 impl SubagentContribution {
-    /// Raw text pieces omitted by the dialogue splice: titles, searchable
-    /// metadata and nested progress, each a separate piece, as the session
-    /// cache stores them. Lexical search matches them as stored; the content
-    /// read normalises their whitespace.
-    pub(crate) fn metadata_texts<'a>(
-        entries: impl IntoIterator<Item = &'a LogEntry>,
-    ) -> Vec<String> {
-        let mut builder = ConversationBuilder {
-            keeps_only_text_outside_turns: true,
-            ..Default::default()
-        };
-        builder.push_spliced(entries, &[]);
-        let leading = [builder.fold.custom_title(), builder.fold.summary()]
-            .into_iter()
-            .flatten()
-            .cloned()
-            .collect::<Vec<_>>();
-        leading
-            .into_iter()
-            .chain(builder.full_text.into_parts())
-            .chain(builder.agent_search_text.into_parts())
-            .collect()
-    }
-
     /// Build the contribution from a transcript's `entries`, in file order.
     fn of_entries<'a>(entries: impl IntoIterator<Item = &'a LogEntry>) -> Self {
         Self::of_entries_with_checkpoint(entries, None).0
@@ -1016,7 +952,7 @@ impl SubagentContribution {
         checkpoint_at: Option<usize>,
     ) -> (Self, Option<FoldCheckpoint>) {
         let mut builder = ConversationBuilder {
-            keeps_only_text_outside_turns: true,
+            is_subagent_transcript: true,
             checkpoint_at,
             ..ConversationBuilder::default()
         };
@@ -1050,10 +986,6 @@ impl SubagentContribution {
                 .unwrap_or(&header.timestamp)
                 .to_owned(),
             fold: checkpoint.unwrap_or_default(),
-            has_parts_after_stable: stable_index.is_some_and(|index| {
-                !Self::metadata_texts(entries[index..].iter().map(|(_, entry)| entry)).is_empty()
-            }),
-            title: projection.title.clone(),
             total_tokens: contribution.total_tokens,
             is_missing_earlier_turns: projection.earlier_turns.is_missing(),
             has_transient_read_error: projection.earlier_turns.is_transient_error(),
@@ -1066,13 +998,9 @@ impl SubagentContribution {
         (contribution, fold)
     }
 
-    /// Add the text to the end of `session`'s `agent_search_text`, outside
-    /// the dialogue and outside every message, and add the
-    /// tokens and read errors. Do not add a message: the session's numbering
-    /// already counts each spliced turn. The caller rebuilds the semantic
-    /// routing text once, after the last contribution.
+    /// Add the tokens and read errors to `session`. Do not add a message:
+    /// the session's numbering already counts each spliced turn.
     fn add_to(self, session: &mut Conversation) {
-        push_separated(&mut session.agent_search_text, &self.text_outside_turns);
         session.total_tokens += self.total_tokens;
         session.has_transient_read_error |= self.has_transient_read_error;
         session.is_missing_earlier_turns |= self.is_missing_earlier_turns;
@@ -1232,9 +1160,10 @@ pub(crate) fn session_time(
 /// only to parse that JSON back.
 #[derive(Default)]
 struct ConversationBuilder {
-    /// Set for a sub-agent transcript: the parent session reads each turn's
-    /// text from the turn's [`SubagentMark`].
-    keeps_only_text_outside_turns: bool,
+    /// Skip the transcript's dialogue, thinking and tool-call texts: the
+    /// parent session reads each turn's text from the turn's
+    /// [`SubagentMark`], and doesn't search the transcript's metadata rows.
+    is_subagent_transcript: bool,
     /// The row's facts besides its texts.
     fold: RowFold,
     full_text: MessageTextBuilder,
@@ -1678,7 +1607,7 @@ impl ConversationBuilder {
                     self.fold.add_user_message(&preview_text);
                 }
 
-                self.push_turn_search_parts(ordinal, SourcedText::texts(search_parts));
+                self.push_full_text_parts(ordinal, SourcedText::texts(search_parts));
                 let Some(numbered) = numbered else {
                     return;
                 };
@@ -1705,7 +1634,7 @@ impl ConversationBuilder {
                 }
 
                 let preview_text = extract_text_from_assistant(message);
-                self.push_turn_search_parts(ordinal, search_texts_of_blocks(&message.content));
+                self.push_full_text_parts(ordinal, search_texts_of_blocks(&message.content));
                 self.push_turn_thinking_and_tool_calls(ordinal, &message.content);
 
                 let Some(numbered) = numbered else {
@@ -1754,9 +1683,7 @@ impl ConversationBuilder {
                     self.fold.set_model(text);
                 }
                 if *searchable {
-                    let text = labeled_metadata_text(label, text);
-                    self.fold.note_search_text(std::slice::from_ref(&text));
-                    self.full_text.push(ordinal, text);
+                    self.push_full_text_parts(ordinal, vec![labeled_metadata_text(label, text)]);
                 }
                 if let Some(numbered) = numbered
                     && let Some(turn) = entry_semantic_turn(entry)
@@ -1793,9 +1720,10 @@ impl ConversationBuilder {
     }
 
     /// Skipped for a sub-agent transcript: the parent writes each turn's
-    /// parts from its [`SubagentMark`].
-    fn push_turn_search_parts(&mut self, ordinal: Option<usize>, parts: Vec<String>) {
-        if !self.keeps_only_text_outside_turns {
+    /// parts from its [`SubagentMark`], and doesn't search the transcript's
+    /// metadata rows.
+    fn push_full_text_parts(&mut self, ordinal: Option<usize>, parts: Vec<String>) {
+        if !self.is_subagent_transcript {
             self.fold.note_search_text(&parts);
             self.full_text.push_parts(ordinal, parts);
         }
@@ -1808,7 +1736,7 @@ impl ConversationBuilder {
         ordinal: Option<usize>,
         blocks: &[ContentBlock],
     ) {
-        if !self.keeps_only_text_outside_turns {
+        if !self.is_subagent_transcript {
             self.thinking_and_tool_call_text
                 .push_parts(ordinal, thinking_and_tool_call_parts(blocks));
         }
@@ -1917,21 +1845,8 @@ impl ConversationBuilder {
     /// The accumulated sub-agent transcript as a [`SubagentContribution`],
     /// with or without a preview.
     fn subagent_contribution(self) -> SubagentContribution {
-        let total_tokens = self.fold.total_tokens();
-        let mut text_outside_turns = self.full_text.into_text(
-            title_and_summary(
-                &self.fold.custom_title().cloned(),
-                &self.fold.summary().cloned(),
-            ),
-            normalize_full_text,
-        );
-        push_separated(
-            &mut text_outside_turns,
-            &self.agent_search_text.into_text([], normalize_whitespace),
-        );
         SubagentContribution {
-            text_outside_turns,
-            total_tokens,
+            total_tokens: self.fold.total_tokens(),
             ..SubagentContribution::default()
         }
     }
@@ -1967,16 +1882,6 @@ pub(crate) fn folded_row(
         debug::debug(debug_level, &message);
         unlisted
     })
-}
-
-/// The text a sub-agent transcript's `text_outside_turns` opens with.
-fn title_and_summary<'a>(
-    custom_title: &'a Option<String>,
-    summary: &'a Option<String>,
-) -> impl Iterator<Item = &'a str> {
-    [custom_title.as_deref(), summary.as_deref()]
-        .into_iter()
-        .flatten()
 }
 
 /// The row for a transcript's `entries` in file order, for a format with no

@@ -468,18 +468,14 @@ fn subagent_reads(
     let mut threads = Vec::new();
     let mut records = SubagentTranscripts::default();
     let mut unreadable = Vec::new();
-    for (index, (subagent, read)) in subagents.iter().zip(reads).enumerate() {
+    for (subagent, read) in subagents.iter().zip(reads) {
         match read {
             Ok(Some(SubagentRead {
                 mut projection,
                 malformed_lines,
             })) => {
                 warn_malformed_lines(subagent, malformed_lines, debug_level);
-                records.add(
-                    index + 1,
-                    subagent,
-                    SubagentRecordParts::of_read(&mut projection),
-                );
+                records.add(subagent, SubagentRecordParts::of_read(&mut projection));
                 threads.push(SubagentThread::of_projection(subagent, projection));
             }
             Ok(None) => {}

@@ -2164,7 +2164,7 @@ impl ParseRecord {
             (RawRead::Parsed(conversation), Some(transcripts))
                 if !conversation.has_transient_read_error =>
             {
-                Self::Unbuilt(transcripts.into_entries_and_subagent_metadata().0)
+                Self::Unbuilt(transcripts.into_entries())
             }
             _ => Self::NotRecorded,
         }

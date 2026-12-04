@@ -3,7 +3,6 @@ use crate::history::Conversation;
 use crate::history::format::codex::test_support::{
     EditedThreadWithSubagents, write_edited_thread_with_subagents,
 };
-use crate::history::parser::SubagentContribution;
 use std::collections::BTreeSet;
 
 /// The parts of a record compared with fresh reads.
@@ -11,7 +10,6 @@ use std::collections::BTreeSet;
 struct RecordContent {
     entries: String,
     malformed_lines: Vec<(usize, Option<String>)>,
-    subagent_metadata: Vec<(usize, String)>,
     files: BTreeSet<(&'static str, PathBuf)>,
 }
 
@@ -34,11 +32,6 @@ impl RecordContent {
         Self {
             entries: format!("{:?}", entries.entries),
             malformed_lines: malformed_lines(entries),
-            subagent_metadata: record
-                .subagent_metadata
-                .iter()
-                .map(|part| (part.file_position, part.text.clone()))
-                .collect(),
             files: record
                 .catalogue
                 .files
@@ -60,13 +53,12 @@ impl RecordContent {
             &row.subagents,
         )
         .unwrap();
-        let mut subagent_metadata = Vec::new();
         let mut transcripts: BTreeSet<PathBuf> = entries
             .entries
             .iter()
             .filter_map(|(record, _)| record.transcript.as_deref().map(Path::to_path_buf))
             .collect();
-        for (index, subagent) in row.subagents.iter().enumerate() {
+        for subagent in &row.subagents {
             let Some(projection) = format
                 .parse_transcript(crate::history::FOR_FIXTURES, subagent)
                 .unwrap()
@@ -78,13 +70,6 @@ impl RecordContent {
                     .entries
                     .iter()
                     .filter_map(|(record, _)| record.transcript.as_deref().map(Path::to_path_buf)),
-            );
-            subagent_metadata.extend(
-                SubagentContribution::metadata_texts(
-                    projection.entries.iter().map(|(_, entry)| entry),
-                )
-                .into_iter()
-                .map(|text| (index + 1, text)),
             );
         }
         let mut files: BTreeSet<_> = std::iter::once(("locator", row.path.clone()))
@@ -104,7 +89,6 @@ impl RecordContent {
         Self {
             entries: format!("{:?}", entries.entries),
             malformed_lines: malformed_lines(&entries),
-            subagent_metadata,
             files,
         }
     }

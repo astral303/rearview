@@ -355,27 +355,13 @@ fn subagent_spliced_mid_session(record: &mut SessionRecord) -> Option<(PathBuf, 
     })
 }
 
-/// `record` without the sub-agent transcript at `path`: its entries, its
-/// file and its metadata parts.
+/// `record` without the sub-agent transcript at `path`: its entries and its
+/// file.
 fn without_subagent(record: &mut SessionRecord, path: &Path) {
     entries_of(record)
         .entries
         .retain(|(line, _)| line.transcript.as_deref() != Some(path));
-    let position = record
-        .catalogue
-        .files
-        .iter()
-        .position(|file| file.path == path)
-        .unwrap();
-    record.catalogue.files.remove(position);
-    record
-        .subagent_metadata
-        .retain(|part| part.file_position != position);
-    for part in &mut record.subagent_metadata {
-        if part.file_position > position {
-            part.file_position -= 1;
-        }
-    }
+    record.catalogue.files.retain(|file| file.path != path);
 }
 
 /// Removes up to `count` of the last entries of the session's own

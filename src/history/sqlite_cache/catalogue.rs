@@ -6,7 +6,7 @@ use super::entries::path_text;
 use super::positional::{PositionalRow, PositionalTable, SESSION_FILES, TRANSCRIPT_READS};
 use super::roots::{FilePlace, Places, SessionRoots, StoredPath, WrittenPlaces};
 use crate::history::fingerprint::{CachedFingerprint, FileStamp};
-use crate::history::parser::{SessionTranscripts, SubagentMetadataPart};
+use crate::history::parser::SessionTranscripts;
 use crate::history::path::CanonicalDirectories;
 use crate::history::provider::transcript_reads::still_holds_read;
 use crate::history::provider::{
@@ -51,7 +51,6 @@ pub(crate) struct SessionRecord {
     /// listed, as [`crate::agent::diagnostic::AgentWarning::to_recorded`]
     /// writes it; `None` for a listed one.
     pub(super) unlisted_reason: Option<String>,
-    pub(super) subagent_metadata: Vec<SubagentMetadataPart>,
     /// The checkpoint a resumed read of the session starts from; `None` for
     /// a session whose next change is read whole.
     pub(super) checkpoint: Option<CheckpointRecord>,
@@ -208,14 +207,12 @@ impl SessionRecord {
         let mut catalogue = match described {
             Ok(Some(catalogue)) => catalogue,
             Ok(None) => {
-                return ListedRecord::WithoutFingerprint(
-                    transcripts.into_entries_and_subagent_metadata().0,
-                );
+                return ListedRecord::WithoutFingerprint(transcripts.into_entries());
             }
             Err(error) => {
                 return ListedRecord::Failed {
                     error,
-                    entries: transcripts.into_entries_and_subagent_metadata().0,
+                    entries: transcripts.into_entries(),
                 };
             }
         };
@@ -229,22 +226,18 @@ impl SessionRecord {
                 ledger: std::mem::take(&mut transcripts.ledger),
                 linker: place.linker,
             });
-        let (entries, subagent_metadata) = transcripts.into_entries_and_subagent_metadata();
-        let (entries, subagent_metadata) = match added {
-            Ok(()) => (RecordEntries::Written(entries), subagent_metadata),
-            Err(error) => (
-                RecordEntries::Unwritten {
-                    reason: error.to_string(),
-                    entries,
-                },
-                Vec::new(),
-            ),
+        let entries = transcripts.into_entries();
+        let entries = match added {
+            Ok(()) => RecordEntries::Written(entries),
+            Err(error) => RecordEntries::Unwritten {
+                reason: error.to_string(),
+                entries,
+            },
         };
         ListedRecord::Built(Box::new(Self {
             catalogue,
             entries: Some(entries),
             unlisted_reason: None,
-            subagent_metadata,
             checkpoint,
             update: None,
         }))
@@ -287,7 +280,6 @@ impl SessionRecord {
         conversation: &Conversation,
         reads: HashMap<PathBuf, (TranscriptRead, Vec<u8>)>,
         entries: TranscriptEntries,
-        subagent_metadata: Vec<SubagentMetadataPart>,
         checkpoint: Option<(SessionCheckpoint, Vec<u8>)>,
         update: super::window::WindowUpdate,
     ) -> crate::error::Result<Option<Self>> {
@@ -315,7 +307,6 @@ impl SessionRecord {
             catalogue,
             entries: Some(RecordEntries::Written(entries)),
             unlisted_reason: None,
-            subagent_metadata,
             checkpoint,
             update: Some(Box::new(update)),
         }))
@@ -340,7 +331,6 @@ impl SessionRecord {
             catalogue,
             entries: None,
             unlisted_reason: Some(reason),
-            subagent_metadata: Vec::new(),
             checkpoint: None,
             update: None,
         }))
@@ -480,11 +470,6 @@ pub(super) fn file_key_of(values: &[Value]) -> crate::error::Result<(String, Sto
     ))
 }
 
-/// The place of a stored `session_files` row's file.
-pub(super) fn file_place_of(values: &[Value]) -> crate::error::Result<StoredPath> {
-    stored_path_of(&SESSION_FILES, values)
-}
-
 /// The key a stored `transcript_reads` row matches a new one by: its file's
 /// place.
 pub(super) fn read_key_of(values: &[Value]) -> crate::error::Result<StoredPath> {
@@ -578,30 +563,6 @@ impl CatalogueRow {
             .collect()
     }
 
-    /// The sub-agent metadata parts of `parts`, each keyed by its
-    /// transcript's file in `keys`.
-    pub(super) fn subagent_metadata_rows(
-        keys: &CatalogueKeys,
-        parts: &[SubagentMetadataPart],
-    ) -> Vec<PositionalRow<Option<StoredPath>>> {
-        parts
-            .iter()
-            .map(|part| {
-                let (kind, text) =
-                    super::entries::SearchOnlyKind::SubagentMetadata.columns(&part.text);
-                PositionalRow {
-                    key: keys.files.get(part.file_position).cloned(),
-                    values: vec![
-                        kind.to_owned().into(),
-                        super::SearchField::Supplement.code().into(),
-                        crate::search::SearchOrigin::Said.code().into(),
-                        (part.file_position as i64).into(),
-                        text.into_owned().into(),
-                    ],
-                }
-            })
-            .collect()
-    }
     /// The row's identity and files, the stub's files with `stamps`, before
     /// anything the read found. `None` when the stub does not have a
     /// fingerprint. Fails for a file outside every root of `place`.

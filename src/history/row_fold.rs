@@ -466,7 +466,7 @@ impl RowFold {
         }
     }
 
-    pub(crate) fn custom_title(&self) -> Option<&String> {
+    fn custom_title(&self) -> Option<&String> {
         match &self.facts.entry_title {
             Some(title) => title.as_ref(),
             None => self.facts.leading_title.as_ref(),
@@ -474,7 +474,7 @@ impl RowFold {
     }
 
     /// The summary as the entries set it in order, the leading ones first.
-    pub(crate) fn summary(&self) -> Option<&String> {
+    fn summary(&self) -> Option<&String> {
         if self.facts.is_summary_ai_title {
             return self.facts.summary.as_ref();
         }

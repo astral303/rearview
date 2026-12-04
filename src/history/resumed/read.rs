@@ -14,8 +14,8 @@ use crate::error::Result;
 use crate::history::format::RecordLine;
 use crate::history::format::splice::{Spliced, SubagentThread, subagent_turns, walk_spliced};
 use crate::history::parser::{
-    SubagentMetadataPart, SubagentShare, adds_subagent_metadata, fold_tail, folded_row,
-    parse_errors_of_lines, resumed_thread_fold, session_time, subagent_share, take_leading_titles,
+    SubagentShare, fold_tail, folded_row, parse_errors_of_lines, resumed_thread_fold, session_time,
+    subagent_share, take_leading_titles,
 };
 use crate::history::path::CanonicalDirectories;
 use crate::history::provider::transcript_reads::resume as resume_read;
@@ -270,7 +270,7 @@ pub(crate) fn read_resumed(
                     }
                     FileChange::Resumable => {
                         on_transcript_read();
-                        resumed_change(reader, permit, path, &file.read, &fold, cache, &resume)?
+                        resumed_change(reader, permit, path, &file.read, cache, &resume)?
                     }
                 };
                 Thread {
@@ -329,21 +329,18 @@ fn bytes_read(
         + window_bytes
 }
 
-/// The change of the sub-agent transcript at `path`, whose share at its
-/// stable cursor is `fold`: the whole transcript when its title changed,
-/// its new entries add metadata parts, or the window continues a reply
-/// stored before it; else the changed `window`.
+/// The change of the sub-agent transcript at `path`: the whole transcript
+/// when the window continues a reply stored before it; else the changed
+/// `window`.
 fn resumed_change(
     reader: &dyn crate::history::provider::TranscriptReader,
     permit: ParsePermit<'_>,
     path: &Path,
     stored: &TranscriptRead,
-    fold: &ThreadFold,
     cache: &SqliteCache,
     resume: &StoredResume,
 ) -> Result<Change> {
     if let Resumption::Window(window) = resume_read(reader, permit, path, stored)? {
-        let title = leading_title(&reader.leading_entries(path, &window.read)?);
         // Read whole a window that continues a stored reply: the share's
         // fold holds one token total for the replies before the window.
         let mut reply_ids: Vec<&str> = window
@@ -353,11 +350,7 @@ fn resumed_change(
             .collect();
         reply_ids.sort_unstable();
         reply_ids.dedup();
-        if title == fold.title
-            && !fold.has_parts_after_stable
-            && !adds_subagent_metadata(&window.entries)
-            && !cache.continues_subagent_reply(resume, path, &reply_ids, window.start_line)?
-        {
+        if !cache.continues_subagent_reply(resume, path, &reply_ids, window.start_line)? {
             return Ok(Change::Window(window));
         }
     }
@@ -372,17 +365,6 @@ fn whole_change(
     Ok(match reader.read_whole(permit, path)? {
         Some(projection) => Change::Whole(Box::new(subagent_share(path, projection))),
         None => Change::Unchanged,
-    })
-}
-
-/// The title the custom title among `entries` names.
-fn leading_title(entries: &[(RecordLine, LogEntry)]) -> Option<String> {
-    entries.iter().rev().find_map(|(_, entry)| match entry {
-        LogEntry::CustomTitle { custom_title } => {
-            let trimmed = custom_title.trim();
-            (!trimmed.is_empty()).then(|| trimmed.to_owned())
-        }
-        _ => None,
     })
 }
 
@@ -776,8 +758,7 @@ fn finish(
     let mut thread_tokens = 0;
     let mut has_transient_read_error = false;
     let mut is_missing_earlier_turns = false;
-    let mut subagent_metadata = Vec::new();
-    for (index, thread) in threads.iter().enumerate() {
+    for thread in &threads {
         let (read, fold) = match &thread.change {
             Change::Unchanged => (
                 thread
@@ -792,19 +773,6 @@ fn finish(
             ),
             Change::Whole(share) => (share.read.clone(), share.fold.clone()),
         };
-        let parts: Vec<String> = match &thread.change {
-            Change::Whole(share) => share.subagent_metadata.clone(),
-            _ => resume
-                .subagent_metadata
-                .iter()
-                .filter(|(path, _)| path == thread.path)
-                .map(|(_, text)| text.clone())
-                .collect(),
-        };
-        subagent_metadata.extend(parts.into_iter().map(|text| SubagentMetadataPart {
-            file_position: index + 1,
-            text,
-        }));
         thread_tokens += fold.total_tokens;
         has_transient_read_error |= fold.has_transient_read_error;
         is_missing_earlier_turns |= fold.is_missing_earlier_turns;
@@ -927,7 +895,6 @@ fn finish(
             entries: placed.tail,
             malformed_lines,
         },
-        subagent_metadata,
         next_checkpoint,
         update,
     )?;

@@ -34,9 +34,6 @@ pub(crate) struct StoredResume {
     pub(crate) checkpoint: SessionCheckpoint,
     pub(crate) ledger: Vec<u8>,
     pub(crate) malformed_lines: Vec<MalformedLine>,
-    /// Each stored sub-agent metadata part: the path of its transcript and
-    /// its text.
-    pub(crate) subagent_metadata: Vec<(PathBuf, String)>,
     /// The number of stored rows of the session's leading entries, at
     /// sequence 0 on.
     pub(crate) leading_rows: usize,
@@ -147,7 +144,6 @@ impl SqliteCache {
                 checkpoint,
                 ledger,
                 malformed_lines: entries::read_malformed_lines(connection, session)?,
-                subagent_metadata: stored_subagent_metadata(connection, &places, session)?,
                 leading_rows: connection.query_row(
                     "SELECT COUNT(*) FROM entries WHERE session = ?1 AND record_line = 0 \
                      AND child IS NULL AND record_transcript IS NULL AND sequence < ?2",
@@ -383,28 +379,6 @@ fn stored_files(connection: &Connection, places: &Places, session: i64) -> Resul
         });
     }
     Ok(files)
-}
-
-fn stored_subagent_metadata(
-    connection: &Connection,
-    places: &Places,
-    session: i64,
-) -> Result<Vec<(PathBuf, String)>> {
-    let mut statement = connection.prepare_cached(
-        "SELECT f.root, f.path, p.text FROM parts p \
-         JOIN session_files f ON f.session = p.session AND f.position = p.file_position \
-         WHERE p.session = ?1 AND p.entry IS NULL ORDER BY p.part",
-    )?;
-    let mut rows = statement.query([session])?;
-    let mut parts = Vec::new();
-    while let Some(row) = rows.next()? {
-        let path = places.path(StoredPath {
-            root: row.get(0)?,
-            path: row.get(1)?,
-        })?;
-        parts.push((path, row.get(2)?));
-    }
-    Ok(parts)
 }
 
 /// The changes a resumed read made to a stored session.

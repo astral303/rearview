@@ -5,7 +5,7 @@ use super::entries;
 use super::search_texts::visit_texts_within;
 use crate::agent::refs::MessageRange;
 use crate::error::Result;
-use crate::history::parser::{normalize_full_text, normalize_whitespace};
+use crate::history::parser::normalize_full_text;
 use std::collections::HashMap;
 use std::ops::ControlFlow;
 
@@ -14,7 +14,6 @@ pub(crate) enum SearchField {
     Full,
     Agent,
     Thinking,
-    Supplement,
     Semantic,
 }
 
@@ -45,10 +44,7 @@ fn visit_search_texts_as_parsed(
     let mut texts = Vec::new();
     let unwindowed = crate::time_filter::TimeFilter::default();
     visit_texts_within(connection, session, &unwindowed, |text| {
-        let normalised = match text.field {
-            SearchField::Supplement => normalize_whitespace(text.text),
-            _ => normalize_full_text(text.text),
-        };
+        let normalised = normalize_full_text(text.text);
         if !normalised.is_empty() {
             let part = SearchPart {
                 ordinal: text.ordinal,

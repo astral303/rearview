@@ -278,8 +278,8 @@ fn call_gaps(session: &AgentSession) -> Vec<String> {
 type TextsWithOrigins = Vec<(String, &'static str)>;
 
 /// The texts of `row`'s session the viewer's search covers, and the texts
-/// the session list reads from the cache outside the sub-agent metadata,
-/// each with its origin, line breaks as spaces, sorted.
+/// the session list reads from the cache, each with its origin, line breaks
+/// as spaces, sorted.
 fn viewer_and_list_search_texts(row: &Conversation) -> (TextsWithOrigins, TextsWithOrigins) {
     let conversation = current_copy(parse_conversation_file_interactively(
         &InteractiveCache::at(test_cache_base()),
@@ -300,7 +300,7 @@ fn viewer_and_list_search_texts(row: &Conversation) -> (TextsWithOrigins, TextsW
     )
     .expect("the cache contains the copy");
     let mut list: Vec<_> = cached
-        .texts_outside_subagent_metadata()
+        .texts_and_origins()
         .into_iter()
         .map(|(text, origin)| (text.to_owned(), origin.name()))
         .collect();

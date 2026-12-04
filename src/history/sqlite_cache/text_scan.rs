@@ -31,18 +31,16 @@ pub(crate) struct ScannedRow {
     pub(crate) origin: SearchOrigin,
 }
 
-/// A text's place in its session's order: its layout group, then its
-/// entry's place in the session, then its position among the entry's search
-/// texts, or its part's place among the parts outside every entry.
+/// A text's place in its session's order: its entry's place in the session,
+/// then its position among the entry's search texts.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) struct ReadOrder {
-    pub(super) group: LayoutGroup,
     pub(super) sequence: i64,
     pub(super) position: i64,
 }
 
 impl ReadOrder {
-    /// The sequence of the text's entry; 0 for a part outside every entry.
+    /// The sequence of the text's entry.
     pub(crate) fn entry_sequence(self) -> i64 {
         self.sequence
     }
@@ -59,16 +57,6 @@ pub(crate) trait TextVisitor: Send {
     /// inside the window scanned. Called at most once per copy and task,
     /// before the copy's first [`Self::keep`] in the task.
     fn holds_text(&mut self, _copy: usize) {}
-}
-
-/// The groups of `parts` holding search text, in the order a session's
-/// joined search text lays them out.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-pub(super) enum LayoutGroup {
-    /// An entry's parts.
-    Entry,
-    /// Parts of kind `subagent-metadata`, outside every entry.
-    SubagentMetadata,
 }
 
 /// The columns a scan reads of each part holding search text.
@@ -96,9 +84,6 @@ pub(super) fn parts_of_messages() -> String {
     )
 }
 
-/// Every session's sub-agent metadata parts, outside every entry.
-const SUBAGENT_METADATA_SCAN: &str =
-    "SELECT session, part, search_origin, text FROM parts WHERE entry IS NULL";
 /// The least and the greatest part id of the session `?1`, each in its own
 /// subquery, as [`KeySplit::bounds_query`] reads a table's.
 const SESSION_PART_BOUNDS: &str = "SELECT (SELECT MIN(id) FROM parts WHERE session = ?1), \
@@ -159,7 +144,7 @@ const RANGES_PER_THREAD_PER_WAVE: usize = 4;
 /// receives each wave's reads and the copies due in it
 /// ([`scan_copies_in_waves`]). Every wave but the last reads at least
 /// [`RANGES_PER_THREAD_PER_WAVE`] ranges per thread: a small cache is one
-/// wave. The sub-agent metadata is read in the first wave.
+/// wave.
 pub(crate) fn scan_search_texts_in_waves<V: TextVisitor, A>(
     copies: &[&CachedSession],
     waves: usize,
@@ -213,7 +198,7 @@ impl<V: TextVisitor, F: Fn() -> V + Sync> CopiesScan for TextScan<'_, F> {
                 .sessions
                 .get(session)
                 .map(|&(position, _)| position),
-            ScanTask::Parts(_) | ScanTask::SubagentMetadata => None,
+            ScanTask::Parts(_) => None,
         }
     }
 
@@ -229,8 +214,7 @@ impl<V: TextVisitor, F: Fn() -> V + Sync> CopiesScan for TextScan<'_, F> {
     }
 
     /// A session's last task contains its greatest part id, or names the
-    /// session; a session without parts is done once the sub-agent metadata
-    /// is read.
+    /// session; a session without parts has the first task as its last.
     fn last_tasks(
         &self,
         connection: &Connection,
@@ -240,11 +224,13 @@ impl<V: TextVisitor, F: Fn() -> V + Sync> CopiesScan for TextScan<'_, F> {
         let mut last_tasks = HashMap::new();
         for &session in self.scan.sessions.keys() {
             let greatest: Option<i64> = greatest_part.query_row([session], |row| row.get(0))?;
-            let last = tasks.iter().rposition(|task| match task {
-                ScanTask::Parts(rows) => greatest.is_some_and(|id| rows.contains(&id)),
-                ScanTask::Messages { session: read, .. } => *read == session,
-                ScanTask::SubagentMetadata => greatest.is_none(),
-            });
+            let last = match greatest {
+                None => Some(0),
+                Some(id) => tasks.iter().rposition(|task| match task {
+                    ScanTask::Parts(rows) => rows.contains(&id),
+                    ScanTask::Messages { session: read, .. } => *read == session,
+                }),
+            };
             if let Some(last) = last {
                 last_tasks.insert(session, last);
             }
@@ -300,16 +286,6 @@ impl SessionFilter {
         self.ids
             .as_ref()
             .map_or_else(String::new, |ids| format!(" AND session IN ({ids})"))
-    }
-
-    /// The condition appended to the sub-agent metadata scan's `WHERE`
-    /// clause. `+` keeps SQLite from reading every part of the scanned
-    /// sessions through `parts_by_session` to find the few outside every
-    /// entry.
-    fn session_filter_without_index(&self) -> String {
-        self.ids
-            .as_ref()
-            .map_or_else(String::new, |ids| format!(" AND +session IN ({ids})"))
     }
 }
 
@@ -457,15 +433,13 @@ enum ScanTask {
         session: i64,
         ordinals: RangeInclusive<i64>,
     },
-    /// The scanned sessions' sub-agent metadata parts, outside every entry.
-    SubagentMetadata,
 }
 
 impl Scan {
     /// The scan's tasks, read on `connection`. With a window, the parts of
-    /// each run of messages inside it. Without one, the sub-agent metadata,
-    /// then the parts in row ranges from the scanned sessions' least to
-    /// their greatest part id, in id order.
+    /// each run of messages inside it. Without one, the parts in row ranges
+    /// from the scanned sessions' least to their greatest part id, in id
+    /// order.
     fn tasks(&self, connection: &Connection) -> Result<Vec<ScanTask>> {
         if let Some(window) = &self.window {
             return Ok(window.runs().collect());
@@ -479,9 +453,7 @@ impl Scan {
                 self.ranges_per_thread,
             )?
         };
-        Ok(std::iter::once(ScanTask::SubagentMetadata)
-            .chain(split.ranges().map(ScanTask::Parts))
-            .collect())
+        Ok(split.ranges().map(ScanTask::Parts).collect())
     }
 }
 
@@ -547,7 +519,6 @@ impl StoredPlace {
     /// The text's place in its session's order.
     pub(super) fn order(self) -> ReadOrder {
         ReadOrder {
-            group: LayoutGroup::Entry,
             sequence: self.sequence,
             position: self.position,
         }
@@ -575,7 +546,6 @@ impl TaskScan<'_> {
                 &[session, *ordinals.start(), *ordinals.end()],
                 visitor,
             ),
-            ScanTask::SubagentMetadata => self.scan_subagent_metadata(visitor),
         }
     }
 
@@ -597,41 +567,6 @@ impl TaskScan<'_> {
             }
             let place = StoredPlace::at(row, (1, 2, 3))?;
             if let Some(scanned) = self.entry_row(session, place, row.get(4)?, row.get(5)?) {
-                self.record_first_text(visitor, session, &scanned, text);
-                if examined {
-                    visitor.keep(&scanned, text);
-                }
-            }
-        }
-        Ok(())
-    }
-
-    /// Scans the scanned sessions' sub-agent metadata parts, outside every
-    /// entry.
-    fn scan_subagent_metadata(&mut self, visitor: &mut impl TextVisitor) -> Result<()> {
-        let mut statement = self.connection.prepare_cached(&format!(
-            "{SUBAGENT_METADATA_SCAN}{}",
-            self.scan.only.session_filter_without_index()
-        ))?;
-        let mut rows = statement.query([])?;
-        while let Some(row) = rows.next()? {
-            let (session, text) = (row.get(0)?, text_at(row, 3)?);
-            let examined = visitor.examine(text);
-            if !examined && !self.is_first_text(session, text) {
-                continue;
-            }
-            if let Some(copy) = self.copy_of(session) {
-                let scanned = ScannedRow {
-                    copy,
-                    ordinal: None,
-                    order: ReadOrder {
-                        group: LayoutGroup::SubagentMetadata,
-                        sequence: 0,
-                        position: row.get(1)?,
-                    },
-                    field: SearchField::Supplement,
-                    origin: row.get(2)?,
-                };
                 self.record_first_text(visitor, session, &scanned, text);
                 if examined {
                     visitor.keep(&scanned, text);
@@ -739,23 +674,14 @@ mod tests {
         }
     }
 
-    /// [`super::super::tests::every_record_copies`]. The first session gets a
-    /// sub-agent metadata part, and each entry without a message a searched
-    /// part, written directly: the fixtures don't hold either.
+    /// [`super::super::tests::every_record_copies`]. Each entry without a
+    /// message gets a searched part, written directly: the fixtures don't
+    /// hold one.
     fn every_record_copies_with_texts_outside_messages(
         base: &std::path::Path,
     ) -> Vec<CachedSession> {
         let copies = super::super::tests::every_record_copies(base);
         let cache = admitted_cache(base);
-        cache
-            .connection
-            .execute(
-                "INSERT INTO parts (session, part, kind, search_field, search_origin, \
-                 file_position, text) \
-                 SELECT MIN(id), 0, 'subagent-metadata', 4, 1, 1, 'child metadata' FROM sessions",
-                [],
-            )
-            .unwrap();
         cache
             .connection
             .execute(
@@ -815,7 +741,7 @@ mod tests {
     }
 
     #[test]
-    fn every_layout_group_and_kind_of_part_holding_search_text_contributes_texts() {
+    fn every_kind_of_part_holding_search_text_contributes_texts() {
         let base = tempfile::tempdir().unwrap();
         let copies = every_record_copies_with_texts_outside_messages(base.path());
         let references = copies.iter().collect::<Vec<_>>();
@@ -825,19 +751,8 @@ mod tests {
             &TimeFilter::default(),
             ScanScope::AllWorkspaces,
         );
-        let groups = kept
-            .iter()
-            .map(|(_, (order, ..))| order.group)
-            .collect::<BTreeSet<_>>();
-        assert_eq!(
-            groups,
-            BTreeSet::from([LayoutGroup::Entry, LayoutGroup::SubagentMetadata]),
-            "entries' parts and sub-agent metadata parts each hold a text"
-        );
         assert!(
-            kept.iter().any(
-                |(_, (order, ordinal, ..))| order.group == LayoutGroup::Entry && ordinal.is_none()
-            ),
+            kept.iter().any(|(_, (_, ordinal, ..))| ordinal.is_none()),
             "a part outside every message holds a text"
         );
         let cache = SqliteCache::open_waiting(&copies[0].base).unwrap().unwrap();
@@ -852,11 +767,10 @@ mod tests {
             .collect::<rusqlite::Result<BTreeSet<_>>>()
             .unwrap();
         assert!(
-            ["text", "result-text", "derived", "subagent-metadata"]
+            ["text", "result-text", "derived"]
                 .iter()
                 .all(|kind| kinds.contains(*kind)),
-            "block parts, result texts, derived parts and sub-agent metadata parts each hold a \
-             text: {kinds:?}"
+            "block parts, result texts and derived parts each hold a text: {kinds:?}"
         );
     }
 
@@ -1094,8 +1008,7 @@ mod tests {
                 "INSERT INTO parts (id, session, entry, part, kind, search_field, search_origin, \
                  entry_sequence, search_position, text) \
                  SELECT 1 << 40, session, entry, 1 << 20, 'text', ?1, 1, 0, 0, ?2 FROM parts \
-                 WHERE session = (SELECT id FROM sessions WHERE generation = ?3) \
-                 AND entry IS NOT NULL LIMIT 1",
+                 WHERE session = (SELECT id FROM sessions WHERE generation = ?3) LIMIT 1",
                 rusqlite::params![search_field, text, last.generation],
             )
             .unwrap();
@@ -1204,9 +1117,7 @@ mod tests {
     /// - a scan of every listed session reads row ranges by id;
     /// - a scan of some sessions reads their rows in each range through
     ///   `parts_by_session`;
-    /// - each session's row bounds come from `parts_by_session`;
-    /// - the sub-agent metadata scan reads parts by entry, with or without
-    ///   a session filter.
+    /// - each session's row bounds come from `parts_by_session`.
     #[test]
     fn each_scan_statement_reads_through_its_index_without_scanning_parts() {
         let connection = Connection::open_in_memory().unwrap();
@@ -1245,17 +1156,6 @@ mod tests {
             (
                 SESSION_GREATEST_PART.to_owned(),
                 "SEARCH parts USING COVERING INDEX parts_by_session (session=?)",
-            ),
-            (
-                SUBAGENT_METADATA_SCAN.to_owned(),
-                "SEARCH parts USING INDEX sqlite_autoindex_parts_1 (entry=?)",
-            ),
-            (
-                format!(
-                    "{SUBAGENT_METADATA_SCAN}{}",
-                    some.session_filter_without_index()
-                ),
-                "SEARCH parts USING INDEX sqlite_autoindex_parts_1 (entry=?)",
             ),
         ] {
             let plan = plan_of(&connection, &query);
@@ -1391,14 +1291,10 @@ mod tests {
             "the ranges run from the scanned sessions' least to their greatest part id: \
              {tasks:?}"
         );
-        assert!(
-            tasks.contains(&ScanTask::SubagentMetadata),
-            "the scan reads the sub-agent metadata: {tasks:?}"
-        );
     }
 
     #[test]
-    fn sessions_last_task_contains_its_greatest_part_or_reads_metadata_without_parts() {
+    fn sessions_last_task_contains_its_greatest_part_or_is_the_first_without_parts() {
         let base = tempfile::tempdir().unwrap();
         let copies = every_record_copies_with_texts_outside_messages(base.path());
         admitted_cache(base.path())
@@ -1434,7 +1330,6 @@ mod tests {
                 ids.sort_unstable();
                 let middle = ids[ids.len() / 2];
                 let tasks = [
-                    ScanTask::SubagentMetadata,
                     ScanTask::Parts(ids[0]..=middle),
                     ScanTask::Parts(middle + 1..=ids[ids.len() - 1]),
                 ];
@@ -1442,9 +1337,9 @@ mod tests {
                     .iter()
                     .map(|(&session, greatest)| {
                         let task = match greatest {
-                            None => 0,
-                            Some(id) if *id <= middle => 1,
-                            Some(_) => 2,
+                            None => None,
+                            Some(id) if *id <= middle => Some(0),
+                            Some(_) => Some(1),
                         };
                         (session, task)
                     })
@@ -1463,14 +1358,20 @@ mod tests {
             .unwrap();
         let (found, expected) = last_tasks;
         assert!(
-            (0..=2).all(|task| expected.values().any(|expected| *expected == task)),
+            [None, Some(0), Some(1)]
+                .iter()
+                .all(|task| expected.values().any(|expected| expected == task)),
             "a session is without parts, and the others' greatest parts fall in both ranges: \
              {expected:?}"
         );
+        let expected = expected
+            .into_iter()
+            .map(|(session, task)| (session, task.unwrap_or(0)))
+            .collect::<HashMap<_, _>>();
         assert_eq!(
             found, expected,
-            "each session's last task is the range containing its greatest part, or the sub-agent \
-             metadata read for a session without parts"
+            "each session's last task is the range containing its greatest part, or the first \
+             task for a session without parts"
         );
     }
 }
