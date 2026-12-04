@@ -24,6 +24,9 @@ pub enum UserAction {
     RefreshList,
     /// Refresh the open session (`Ctrl+R` in the viewer).
     RefreshSession,
+    /// Move to the next or the previous stop of the viewer's search (`n`,
+    /// `N`).
+    StepBetweenStops,
     /// A session action, on the session the open menu acts on, or else the
     /// session the keys act on.
     OnSession(SessionAction),
@@ -87,6 +90,7 @@ impl App {
             }
             UserAction::RefreshList => self.list_refresh_availability(),
             UserAction::RefreshSession => self.session_refresh_availability(),
+            UserAction::StepBetweenStops => available_if(self.has_search_stops()),
             UserAction::OnSession(action) => match &self.dialog_mode {
                 DialogMode::ActionsMenu { availability, .. } => availability.of(action),
                 _ => self.session_action_availability(self.session_to_act_on().as_deref(), action),
@@ -106,6 +110,15 @@ impl App {
         } else {
             available_if(self.has_session_to_act_on())
         }
+    }
+
+    /// True when the viewer's search is open with one stop or more.
+    fn has_search_stops(&self) -> bool {
+        matches!(
+            &self.app_mode,
+            AppMode::View(state)
+                if state.search_mode == ViewSearchMode::Active && !state.search_stops.stops.is_empty()
+        )
     }
 
     /// A list refresh runs at once unless the list loads or a refresh runs

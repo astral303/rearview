@@ -355,16 +355,18 @@ impl App {
                 None
             }
             KeyCode::Char('n') if !modifiers.contains(KeyModifiers::CONTROL) => {
-                if let AppMode::View(ref state) = self.app_mode
-                    && state.search_mode == ViewSearchMode::Active
+                if self
+                    .availability(UserAction::StepBetweenStops)
+                    .accepts_press()
                 {
                     self.next_search_stop(viewport_height);
                 }
                 None
             }
             KeyCode::Char('N') => {
-                if let AppMode::View(ref state) = self.app_mode
-                    && state.search_mode == ViewSearchMode::Active
+                if self
+                    .availability(UserAction::StepBetweenStops)
+                    .accepts_press()
                 {
                     self.prev_search_stop(viewport_height);
                 }

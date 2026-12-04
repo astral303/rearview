@@ -1321,8 +1321,20 @@ fn view_search_spans(app: &App, state: &ViewState, width: usize) -> Vec<Span<'st
         .map(|count| Span::styled(format!("{count}  "), secondary))
         .collect();
     let next_and_prev = [
-        hint_spans(app, KeyCode::Char('n'), None, "n", "ext  "),
-        hint_spans(app, KeyCode::Char('N'), None, "N", "prev  "),
+        hint_spans(
+            app,
+            KeyCode::Char('n'),
+            Some(UserAction::StepBetweenStops),
+            "n",
+            "ext  ",
+        ),
+        hint_spans(
+            app,
+            KeyCode::Char('N'),
+            Some(UserAction::StepBetweenStops),
+            "N",
+            "prev  ",
+        ),
     ];
     let toggle = hint_spans(
         app,
@@ -5041,24 +5053,50 @@ mod tests {
         }
     }
 
-    /// The viewer on [`session_view`]'s session, on the stops of its search
-    /// for `line`.
-    fn searching_line(dir: &tempfile::TempDir) -> App {
+    /// The viewer on [`session_view`]'s session, its search for `query` open
+    /// on the stops it found.
+    fn searching_session_view(dir: &tempfile::TempDir, query: &str) -> App {
         let mut app = session_view(
             dir,
             &this_year("09-26T12:00:00Z"),
             &this_year("09-28T12:00:00Z"),
         );
-        for character in "/line".chars() {
+        app.handle_key(KeyCode::Char('/'), KeyModifiers::NONE, 10);
+        for character in query.chars() {
             app.handle_key(KeyCode::Char(character), KeyModifiers::NONE, 10);
         }
         app.handle_key(KeyCode::Enter, KeyModifiers::NONE, 10);
         crate::tui::app::test_waits::finish_view_search(&mut app);
+        app
+    }
+
+    /// [`searching_session_view`] for `line`, which its session holds more
+    /// than once.
+    fn searching_line(dir: &tempfile::TempDir) -> App {
+        let app = searching_session_view(dir, "line");
         assert!(
             view_state(&app).search_stops.stops.len() > 1,
             "`n` and `N` move between two stops or more"
         );
         app
+    }
+
+    #[test]
+    fn viewer_next_and_prev_hints_are_lit_while_search_has_stops() {
+        let dir = tempfile::tempdir().unwrap();
+        let next_and_prev = &VIEWER_SEARCH_KEY_HINTS[..2];
+        let without_match = || {
+            let app = searching_session_view(&dir, "zzzz");
+            assert!(view_state(&app).search_stops.stops.is_empty(), "0/0");
+            app
+        };
+
+        let with_stops =
+            checked_lit_hints(next_and_prev, || searching_line(&dir), viewer_bar_key_fg);
+        let at_no_stop = checked_lit_hints(next_and_prev, without_match, viewer_bar_key_fg);
+
+        assert_eq!(with_stops, ["next", "Nprev"]);
+        assert_eq!(at_no_stop, Vec::<&str>::new());
     }
 
     /// The texts of `hints` drawn in the dimmed key colour on `app`'s bar.
