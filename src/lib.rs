@@ -475,6 +475,13 @@ fn run_with(
     let local_workspace = |environment: &history::Environment| {
         args.local.then(|| environment.workspace()).transpose()
     };
+    let agent_filter = history::AgentFilter::new(args.agent);
+    // The semantic modes rank among the sessions they are given.
+    let load_agents_conversations = |environment: &history::Environment| {
+        let mut conversations = load_all_conversations(environment)?;
+        conversations.retain(|conversation| agent_filter.keeps(conversation.source));
+        Ok::<_, AppError>(conversations)
+    };
 
     // Handle --debug-search flag: debug search result scoring
     if let Some(ref query) = args.debug_search {
@@ -497,9 +504,11 @@ fn run_with(
         let now = clock.wall().with_timezone(&chrono::Local);
         let debug_search = perf.time("search", || {
             search::try_debug_search(&conversations, &searchable, &texts, query, now, |index| {
-                workspace
-                    .as_ref()
-                    .is_none_or(|workspace| workspace.contains(&conversations[index]))
+                let conversation = &conversations[index];
+                agent_filter.keeps(conversation.source)
+                    && workspace
+                        .as_ref()
+                        .is_none_or(|workspace| workspace.contains(conversation))
             })
         })?;
         let results = debug_search.results;
@@ -578,7 +587,7 @@ fn run_with(
 
     if let Some(ref query) = args.debug_semantic_search {
         let environment = user_environment()?;
-        let mut conversations = load_all_conversations(&environment)?;
+        let mut conversations = load_agents_conversations(&environment)?;
         history::listing::retain_listed(&mut conversations, &time_filter);
         conversations.sort_by_key(|conversation| std::cmp::Reverse(conversation.timestamp));
         return semantic_cli::debug_search(
@@ -640,7 +649,7 @@ fn run_with(
     // Handle --semantic-search flag
     if let Some(ref query) = args.semantic_search {
         let environment = user_environment()?;
-        let mut conversations = load_all_conversations(&environment)?;
+        let mut conversations = load_agents_conversations(&environment)?;
         history::listing::retain_listed(&mut conversations, &time_filter);
         conversations.sort_by_key(|conversation| std::cmp::Reverse(conversation.timestamp));
         return semantic_cli::run(
@@ -726,6 +735,7 @@ fn run_with(
         workspace_filter: use_local,
         workspace: environment.workspace().ok(),
         excluded_projects: exclude_projects.into_iter().collect(),
+        agent: agent_filter,
     };
     let load_meter = Arc::new(history::load_meter::LoadMeter::default());
 
@@ -752,7 +762,7 @@ fn run_with(
         tui::TuiSearchOptions {
             default_mode: tui_search_mode(search_mode),
         },
-        history::active_filters(&[&time_filter]),
+        launch_filters(&time_filter, &agent_filter),
         environment.clone(),
     )
     .map_err(describe_empty)?;
@@ -940,6 +950,41 @@ fn resume_with_agent(
         agent: source.display_label(),
         detail,
     })
+}
+
+/// The filters the list launches with, in the order the list of active
+/// filters (`Ctrl+L`) shows them.
+fn launch_filters(
+    time: &time_filter::TimeFilter,
+    agent: &history::AgentFilter,
+) -> Vec<history::FilterTerm> {
+    history::active_filters(&[time, agent])
+}
+
+#[cfg(test)]
+mod launch_filters_tests {
+    use super::*;
+    use crate::clock::TestClock;
+
+    #[test]
+    fn launch_lists_agent_after_time_window() {
+        let since = "2d".parse().unwrap();
+        let time =
+            time_filter::TimeFilter::resolve(Some(&since), None, None, &TestClock::default())
+                .unwrap();
+        let grok = history::AgentFilter::new(Some(history::Source::Grok));
+
+        let labels = launch_filters(&time, &grok)
+            .into_iter()
+            .map(|term| term.label)
+            .collect::<Vec<_>>();
+
+        assert_eq!(
+            labels,
+            ["since", "agent"],
+            "the window first, then the agent"
+        );
+    }
 }
 
 /// One line on `out` for each of `conversations` whose search texts `texts`

@@ -256,11 +256,12 @@ fn key_paths_outside_window(
         .collect()
 }
 
-/// The window, scope and exclusions `agent search` and `agent sessions`
-/// apply, from the command's flags and `[agent]`.
+/// The window, scope, agent and exclusions `agent search` and `agent
+/// sessions` apply, from the command's flags and `[agent]`.
 struct SelectionRules {
     window: TimeFilter,
     scope: agent::search::AgentSearchScope,
+    agent: history::AgentFilter,
     excludes_current_session: bool,
     excluded_projects: history::ExcludedProjects,
 }
@@ -270,6 +271,7 @@ impl SelectionRules {
         Self {
             window,
             scope: configured_scope(args, config),
+            agent: history::AgentFilter::new(args.agent),
             excludes_current_session: !args.include_current_session
                 && config.exclude_current_session != Some(false),
             excluded_projects: config.exclude_projects.iter().cloned().collect(),
@@ -277,8 +279,9 @@ impl SelectionRules {
     }
 
     /// True when the selection leaves `row` out of every listing and search:
-    /// one of `current_session_ids`, in an excluded project, or outside a
-    /// local scope's `workspace`.
+    /// one of `current_session_ids`, in an excluded project, of an agent
+    /// other than the one `--agent` names, or outside a local scope's
+    /// `workspace`.
     fn leaves_out(
         &self,
         row: &history::Conversation,
@@ -289,6 +292,7 @@ impl SelectionRules {
             && workspace.is_some_and(|workspace| !workspace.contains(row));
         is_current_session(&row.session_id, current_session_ids)
             || self.excluded_projects.excludes(row)
+            || !self.agent.keeps(row.source)
             || is_outside_scope
     }
 }
@@ -354,12 +358,14 @@ impl LoadedSessions {
 /// about the sessions they could not cover.
 struct SessionSelection {
     /// The rows with a message inside the window, newest first, without the
-    /// current session and excluded projects. Rows outside the scope stay.
+    /// current session and excluded projects. Rows outside the scope and
+    /// rows of an agent other than the one `--agent` names stay.
     conversations: Vec<history::Conversation>,
-    /// The indices into `conversations` inside the scope.
+    /// The indices into `conversations` inside the scope and of the agent
+    /// `--agent` names.
     scoped: Vec<usize>,
     /// Each row's key, and each key without a row, inside the window and the
-    /// scope and not excluded.
+    /// scope, of the agent `--agent` names and not excluded.
     keys: Vec<agent::refs::AgentConversationKey>,
     warnings: Vec<AgentWarning>,
     /// The paths of the stale sessions: the load read them from the cache as
@@ -379,8 +385,8 @@ impl SessionSelection {
     ///
     /// The stale sessions are collected before the window applies: a session
     /// whose copy ends before the window starts doesn't have a row in it, and
-    /// the record reports it. The scope, the excluded projects and the current session
-    /// leave it out.
+    /// the record reports it. The scope, `--agent`, the excluded projects and
+    /// the current session leave it out.
     fn from_loaded(
         loaded: LoadedSessions,
         rules: &SelectionRules,
@@ -430,7 +436,10 @@ impl SessionSelection {
             &conversations,
             rules.scope,
             workspace.as_ref(),
-        )?;
+        )?
+        .into_iter()
+        .filter(|&index| rules.agent.keeps(conversations[index].source))
+        .collect();
         let (mut keys, mut warnings) = perf.time(Stage::Discovery, || {
             loaded_agent_keys(
                 &discovered,
@@ -441,6 +450,11 @@ impl SessionSelection {
             )
         });
         let excluded_key_paths = excluded_key_paths(&keys, &excluded_row_paths, &row_paths);
+        let is_selected_key = |key: &agent::refs::AgentConversationKey| {
+            !excluded_key_paths.contains(&key.path)
+                && !is_current_session(&key.session_id, &current_session_ids)
+                && rules.agent.keeps(key.source)
+        };
         let stale_copies: HashMap<&Path, history::provider::StaleCopy> = discovered
             .iter()
             .flat_map(|(_, sessions)| sessions)
@@ -456,10 +470,7 @@ impl SessionSelection {
                 std::borrow::Cow::Borrowed(keys.as_slice())
             };
             stale_coverage.add_stale_keys(
-                keys.iter().filter(|key| {
-                    !excluded_key_paths.contains(&key.path)
-                        && !is_current_session(&key.session_id, &current_session_ids)
-                }),
+                keys.iter().filter(|key| is_selected_key(key)),
                 &every_key,
                 &stale_copies,
                 &rules.window,
@@ -469,11 +480,7 @@ impl SessionSelection {
         // a key without a row is reported as a skipped transcript.
         let key_paths_outside_window =
             key_paths_outside_window(&keys, &rows_outside_window, &row_paths, &rules.window);
-        keys.retain(|key| {
-            !excluded_key_paths.contains(&key.path)
-                && !key_paths_outside_window.contains(&key.path)
-                && !is_current_session(&key.session_id, &current_session_ids)
-        });
+        keys.retain(|key| is_selected_key(key) && !key_paths_outside_window.contains(&key.path));
         warnings.extend(
             ignored
                 .iter()
@@ -5339,6 +5346,7 @@ mod tests {
                 before: Some(utc(40)),
             },
             scope: agent::search::AgentSearchScope::Local,
+            agent: history::AgentFilter::default(),
             excludes_current_session: false,
             excluded_projects: history::ExcludedProjects::default(),
         };
@@ -5481,6 +5489,7 @@ mod tests {
         let rules = SelectionRules {
             window: TimeFilter::default(),
             scope: agent::search::AgentSearchScope::Global,
+            agent: history::AgentFilter::default(),
             excludes_current_session: true,
             excluded_projects: history::ExcludedProjects::default(),
         };
@@ -5695,6 +5704,7 @@ mod tests {
         SelectionRules {
             window,
             scope: agent::search::AgentSearchScope::Global,
+            agent: history::AgentFilter::default(),
             excludes_current_session: false,
             excluded_projects: history::ExcludedProjects::default(),
         }
@@ -6349,6 +6359,20 @@ mod tests {
 
     impl EveryProvidersCachedSession {
         fn new() -> Self {
+            Self::written(|_, _| {})
+        }
+
+        /// Every provider's fixture session with a turn whose reply is
+        /// `reply` appended.
+        fn with_reply(reply: &str) -> Self {
+            Self::written(|fixture, locator| fixture.append_turn(locator, reply))
+        }
+
+        /// Every provider's fixture session, each changed by `change` with
+        /// its fixture and locator before the load caches it.
+        fn written(
+            change: impl Fn(&dyn history::provider::contract_tests::ProviderFixture, &Path),
+        ) -> Self {
             let fixtures = history::provider::contract_tests::registered_fixtures();
             let homes: Vec<tempfile::TempDir> = fixtures
                 .iter()
@@ -6357,7 +6381,11 @@ mod tests {
             let locators: Vec<PathBuf> = fixtures
                 .iter()
                 .zip(&homes)
-                .map(|(fixture, home)| fixture.write_session(home.path(), fixture.ids().session))
+                .map(|(fixture, home)| {
+                    let locator = fixture.write_session(home.path(), fixture.ids().session);
+                    change(*fixture, &locator);
+                    locator
+                })
                 .collect();
             let storages: Vec<&'static dyn history::provider::SessionStorage> = fixtures
                 .iter()
@@ -6421,6 +6449,18 @@ mod tests {
             );
             copy
         }
+
+        /// The output of the agent command `args` over these sessions and a
+        /// copy of their cache, in `working_directory`. Panics when the
+        /// command fails.
+        fn run_in(&self, working_directory: &Path, args: &[&str]) -> String {
+            let cache = self.cache.copy();
+            let environment = test_environment(self.storages.clone(), Some(cache.path()))
+                .with_working_directory(working_directory.to_path_buf());
+            AgentService::new(environment)
+                .execute(agent_command(args))
+                .unwrap_or_else(|error| panic!("{args:?} runs: {}", crate::error_report(error)))
+        }
     }
 
     /// Every provider's stale copy is named, with the end of its messages,
@@ -6438,13 +6478,7 @@ mod tests {
                 "--before".to_owned(),
                 window_bound(cached_until + 30),
             ];
-            let working_directory = row.cwd.clone().unwrap_or_else(|| {
-                history::provider::contract_tests::registered_fixtures()
-                    .into_iter()
-                    .find(|fixture| fixture.provider().source() == row.source)
-                    .unwrap()
-                    .session_working_dir()
-            });
+            let working_directory = working_directory_of(row);
             for scope in ["--all", "--local"] {
                 let args: Vec<&str> = ["sessions", scope]
                     .into_iter()
@@ -6480,6 +6514,225 @@ mod tests {
             }
         }
         assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    }
+
+    /// The directory `row`'s fixture session was recorded in.
+    fn working_directory_of(row: &history::Conversation) -> PathBuf {
+        row.cwd.clone().unwrap_or_else(|| {
+            history::provider::contract_tests::registered_fixtures()
+                .into_iter()
+                .find(|fixture| fixture.provider().source() == row.source)
+                .unwrap()
+                .session_working_dir()
+        })
+    }
+
+    /// A word of the reply [`EveryProvidersCachedSession::with_reply`]
+    /// appends. No fixture session contains it.
+    const APPENDED_REPLY: &str = "zygomorphic";
+
+    /// The `session` records of `agent sessions` output, or the
+    /// `conversation` records of `agent search` output. Panics on other
+    /// output, such as an `agent-error` record.
+    fn listed_sessions(output: &str) -> Vec<&str> {
+        assert!(
+            output.starts_with("protocol agent-sessions ")
+                || output.starts_with("protocol agent-search "),
+            "the command lists or searches sessions:\n{output}"
+        );
+        output
+            .lines()
+            .filter(|line| line.starts_with("session ") || line.starts_with("conversation rank="))
+            .collect()
+    }
+
+    #[test]
+    fn agent_flag_lists_and_searches_each_agents_session_alone() {
+        let sessions = EveryProvidersCachedSession::with_reply(APPENDED_REPLY);
+        let anywhere = tempfile::tempdir().unwrap();
+        let every_agent = sessions.run_in(anywhere.path(), &["search", APPENDED_REPLY, "--all"]);
+        assert!(
+            every_agent.contains(&format!("sessions matched={} ", sessions.rows.len())),
+            "the query matches every agent's session:\n{every_agent}"
+        );
+
+        let mut wrong = Vec::new();
+        for row in &sessions.rows {
+            let name = row.source.label();
+            let listed = sessions.run_in(anywhere.path(), &["sessions", "--all", "--agent", name]);
+            let reference = match listed_sessions(&listed).as_slice() {
+                [record] if record.contains(&format!(" agent={name} ")) => {
+                    agent::test_support::atom(record, "ref")
+                }
+                _ => None,
+            };
+            let Some(reference) = reference else {
+                wrong.push(format!(
+                    "sessions --agent {name} lists its session:\n{listed}"
+                ));
+                continue;
+            };
+            let searched = sessions.run_in(
+                anywhere.path(),
+                &["search", APPENDED_REPLY, "--all", "--agent", name],
+            );
+            let found: Vec<_> = listed_sessions(&searched)
+                .into_iter()
+                .filter_map(|record| agent::test_support::atom(record, "ref"))
+                .collect();
+            if found != [reference] || !searched.contains("sessions matched=1 offset=0 searched=1 ")
+            {
+                wrong.push(format!(
+                    "search --agent {name} finds and counts {reference} alone:\n{searched}"
+                ));
+            }
+        }
+        assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    }
+
+    #[test]
+    fn agent_flag_combines_with_local_scope_and_window() {
+        let sessions = EveryProvidersCachedSession::with_reply(APPENDED_REPLY);
+        let row = sessions
+            .rows
+            .iter()
+            .find(|row| row.source == history::Source::Grok)
+            .unwrap();
+        let elsewhere = tempfile::tempdir().unwrap();
+        let own_directory = working_directory_of(row);
+        let last = row.message_times.last_second().unwrap();
+        let (before_last, after_last) = (window_bound(last - 30), window_bound(last + 30));
+        let cases: [(&Path, &[&str], usize); 4] = [
+            (&own_directory, &["--local"], 1),
+            (elsewhere.path(), &["--local"], 0),
+            (
+                elsewhere.path(),
+                &["--all", "--after", &before_last, "--before", &after_last],
+                1,
+            ),
+            (elsewhere.path(), &["--all", "--after", &after_last], 0),
+        ];
+        let mut wrong = Vec::new();
+        for command in [&["sessions"][..], &["search", APPENDED_REPLY]] {
+            for (directory, flags, expected) in cases {
+                let args = [command, flags, &["--agent", "grok"]].concat();
+                let output = sessions.run_in(directory, &args);
+                if listed_sessions(&output).len() != expected {
+                    wrong.push(format!(
+                        "{args:?} in {} lists {expected} session:\n{output}",
+                        directory.display()
+                    ));
+                }
+            }
+        }
+        assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    }
+
+    #[test]
+    fn agent_flag_names_its_own_agents_stale_copy_alone() {
+        let sessions = EveryProvidersCachedSession::new();
+        let stale = sessions
+            .rows
+            .iter()
+            .find(|row| row.source == history::Source::Claude)
+            .unwrap();
+        let cache = sessions.cache_with_stale_copy_of(stale);
+        let cached_until = stale.message_times.last_second().unwrap();
+        let (after, before) = (
+            window_bound(cached_until - 30),
+            window_bound(cached_until + 30),
+        );
+        let stale_records_under = |agent: history::Source| {
+            let args = [
+                "sessions",
+                "--all",
+                "--after",
+                &after,
+                "--before",
+                &before,
+                "--agent",
+                agent.label(),
+            ];
+            let output = output_beside_another_refresh(
+                sessions.storages.clone(),
+                cache.path(),
+                &working_directory_of(stale),
+                &args,
+            );
+            assert!(
+                output.starts_with("protocol agent-sessions "),
+                "{args:?} lists sessions:\n{output}"
+            );
+            output
+                .lines()
+                .filter(|line| line.starts_with("protocol agent-warning stale-cache "))
+                .count()
+        };
+
+        assert_eq!(
+            stale_records_under(history::Source::Claude),
+            1,
+            "`--agent claude` names the stale Claude copy"
+        );
+        assert_eq!(
+            stale_records_under(history::Source::Codex),
+            0,
+            "`--agent codex` doesn't name the stale Claude copy"
+        );
+    }
+
+    #[test]
+    fn agent_flag_warns_of_its_own_agents_skipped_transcript_alone() {
+        let fixture_of = |source| {
+            history::provider::contract_tests::registered_fixtures()
+                .into_iter()
+                .find(|fixture| fixture.provider().source() == source)
+                .unwrap()
+        };
+        let (claude, codex) = (
+            fixture_of(history::Source::Claude),
+            fixture_of(history::Source::Codex),
+        );
+        let (claude_home, codex_home) =
+            (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let skipped = claude.write_session(claude_home.path(), claude.ids().session);
+        UnlistedTranscript::Lines {
+            kept_lines: 0,
+            records: &[
+                r#"{"type":"user","timestamp":"2026-07-26T06:31:00.000Z","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_1","content":"tool output"}]}}"#,
+            ],
+        }
+        .write_over(&skipped);
+        codex.write_session(codex_home.path(), codex.ids().session);
+        let storages = vec![
+            history::provider::contract_tests::kept_storage_under(claude, claude_home.path()),
+            history::provider::contract_tests::kept_storage_under(codex, codex_home.path()),
+        ];
+        let cache = crate::tui::claude_home::admitted_cache();
+        let output_under = |agent: history::Source| {
+            let args = ["sessions", "--all", "--agent", agent.label()];
+            AgentService::new(test_environment(storages.clone(), Some(cache.path())))
+                .execute(agent_command(&args))
+                .unwrap_or_else(|error| panic!("{args:?} runs: {}", crate::error_report(error)))
+        };
+        let is_skipped_warning =
+            |line: &str| line.starts_with("protocol agent-warning kind=skipped ");
+
+        let claude_output = output_under(history::Source::Claude);
+        let codex_output = output_under(history::Source::Codex);
+
+        assert_eq!(
+            claude_output
+                .lines()
+                .filter(|line| is_skipped_warning(line))
+                .count(),
+            1,
+            "`--agent claude` warns of the skipped Claude transcript:\n{claude_output}"
+        );
+        assert!(
+            !codex_output.lines().any(is_skipped_warning),
+            "`--agent codex` doesn't warn of the skipped Claude transcript:\n{codex_output}"
+        );
     }
 
     const NO_VISIBLE_MESSAGES: &str = "skipped transcript has no visible messages";

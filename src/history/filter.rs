@@ -1,5 +1,32 @@
 //! Filters that hide sessions from the list, named for the user.
 
+use super::Source;
+
+/// The agent whose sessions a list or an agent command shows (`--agent`);
+/// every agent's without one.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct AgentFilter(Option<Source>);
+
+impl AgentFilter {
+    pub fn new(agent: Option<Source>) -> Self {
+        Self(agent)
+    }
+
+    /// True when the filter shows `source`'s sessions.
+    pub fn keeps(self, source: Source) -> bool {
+        self.0.is_none_or(|agent| agent == source)
+    }
+}
+
+impl HistoryFilter for AgentFilter {
+    fn describe(&self) -> Vec<FilterTerm> {
+        self.0
+            .map(|agent| FilterTerm::new("agent", agent.label()))
+            .into_iter()
+            .collect()
+    }
+}
+
 /// One term of a filter, as the list reports it: what was bounded, and what it
 /// was bounded to.
 ///
@@ -66,5 +93,17 @@ mod tests {
             vec![FilterTerm::new("since", "2026-08-17 13:45")]
         );
         assert!(active_filters(&[&unbounded]).is_empty());
+    }
+
+    #[test]
+    fn agent_filter_names_its_agent_as_agent_field_prints_it() {
+        for provider in crate::history::provider::providers() {
+            let source = provider.source();
+            assert_eq!(
+                AgentFilter::new(Some(source)).describe(),
+                [FilterTerm::new("agent", source.label())]
+            );
+        }
+        assert!(AgentFilter::default().describe().is_empty());
     }
 }

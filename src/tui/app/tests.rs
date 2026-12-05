@@ -3,7 +3,7 @@ use super::*;
 use crate::clock::TestClock;
 use crate::history::environment::test_support::{environment_on, test_environment};
 use crate::history::workspace::tests::workspace_at_home;
-use crate::history::{Conversation, LoadProgress, Source};
+use crate::history::{AgentFilter, Conversation, LoadProgress, Source};
 use chrono::{Local, TimeZone};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -2703,6 +2703,107 @@ fn exclude_projects_filters_incremental_loading() {
     ]);
 
     assert_eq!(filtered_projects(&app), vec![Some("Visible")]);
+}
+
+/// The session ID and agent of each row `app` shows, top first.
+fn shown_rows(app: &App) -> Vec<(String, Source)> {
+    app.filtered()
+        .iter()
+        .map(|&index| {
+            let row = &app.conversations()[index];
+            (row.session_id.clone(), row.source)
+        })
+        .collect()
+}
+
+/// The rows of `rows` from `agent`, in the same order.
+fn rows_of_agent(rows: Vec<(String, Source)>, agent: Source) -> Vec<(String, Source)> {
+    rows.into_iter()
+        .filter(|(_, source)| *source == agent)
+        .collect()
+}
+
+/// A loaded list of Claude and Pi sessions, alternating, newest first, each
+/// containing `needle`, launched with `agent`.
+fn list_of_two_agents(agent: AgentFilter) -> App {
+    let mut app = App::new_loading_with_options(
+        ToolDisplayMode::Truncated,
+        false,
+        KeyBindings::default(),
+        ListFilters {
+            agent,
+            ..ListFilters::default()
+        },
+        TuiSearchOptions {
+            default_mode: ListSearchMode::Lexical,
+        },
+        test_environment(Vec::new(), None),
+    );
+    let sources = [Source::Claude, Source::Pi, Source::Claude, Source::Pi];
+    let rows = sources
+        .into_iter()
+        .zip(1u32..)
+        .map(|(source, digit)| {
+            let id = format!(
+                "{}-1111-4111-8111-111111111111",
+                digit.to_string().repeat(8)
+            );
+            let mut row = conversation(Some("project"), "-tmp-project", &id, "needle");
+            row.source = source;
+            row.timestamp = Local
+                .with_ymd_and_hms(2026, 5, 10 - digit, 12, 0, 0)
+                .unwrap();
+            row
+        })
+        .collect();
+    app.append_conversations(rows);
+    app.finish_loading();
+    app
+}
+
+/// The rows `app` shows for `query`, once its search completes.
+fn shown_rows_for_query(app: &mut App, query: &str) -> Vec<(String, Source)> {
+    app.query = query.to_string();
+    app.update_filter();
+    app.settle_search_for_test();
+    shown_rows(app)
+}
+
+#[test]
+fn agent_filter_shows_its_agents_rows_in_unfiltered_order_in_list_and_search() {
+    let mut every_agent = list_of_two_agents(AgentFilter::default());
+    let mut pi_only = list_of_two_agents(AgentFilter::new(Some(Source::Pi)));
+
+    let unfiltered_list = shown_rows(&every_agent);
+    assert_eq!(unfiltered_list.len(), 4);
+    assert_eq!(
+        shown_rows(&pi_only),
+        rows_of_agent(unfiltered_list, Source::Pi)
+    );
+
+    let unfiltered_search = shown_rows_for_query(&mut every_agent, "needle");
+    assert_eq!(unfiltered_search.len(), 4);
+    assert_eq!(
+        shown_rows_for_query(&mut pi_only, "needle"),
+        rows_of_agent(unfiltered_search, Source::Pi)
+    );
+}
+
+#[test]
+fn session_id_finds_session_agent_filter_hides() {
+    let mut pi_only = list_of_two_agents(AgentFilter::new(Some(Source::Pi)));
+    let claude_session = pi_only
+        .conversations()
+        .iter()
+        .find(|row| row.source == Source::Claude)
+        .map(|row| (row.session_id.clone(), row.source))
+        .unwrap();
+    assert!(!shown_rows(&pi_only).contains(&claude_session));
+
+    pi_only.query = claude_session.0.clone();
+    pi_only.update_filter();
+
+    assert_eq!(shown_rows(&pi_only), [claude_session]);
 }
 
 #[test]

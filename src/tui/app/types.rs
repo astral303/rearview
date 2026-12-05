@@ -1,6 +1,6 @@
 use crate::history::provider::walk::Canonicaliser;
 use crate::history::sqlite_cache::EntryHashes;
-use crate::history::{ExcludedProjects, LoadProgress, OtherRearview, Workspace};
+use crate::history::{AgentFilter, ExcludedProjects, LoadProgress, OtherRearview, Workspace};
 use crate::search::query::ParsedQuery;
 use crate::semantic::types::{SemanticExplanation, SemanticScoreBreakdown};
 use crate::tui::actions_menu::{MenuAvailability, SessionAction};
@@ -579,6 +579,8 @@ pub struct ListFilters {
     pub workspace: Option<Workspace>,
     /// Projects hidden from the list and its search results
     pub excluded_projects: ExcludedProjects,
+    /// The agent whose sessions alone the list shows (`--agent`)
+    pub agent: AgentFilter,
 }
 
 /// A file the user opened directly (`rearview <file>`).

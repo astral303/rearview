@@ -548,6 +548,7 @@ impl ListFilters {
     fn keeps(&self, conversation: &Conversation) -> bool {
         let workspace = self.workspace.as_ref().filter(|_| self.workspace_filter);
         !self.excluded_projects.excludes(conversation)
+            && self.agent.keeps(conversation.source)
             && workspace.is_none_or(|workspace| workspace.contains(conversation))
     }
 }

@@ -5,7 +5,7 @@ use crate::history::Source;
 use crate::history::provider::providers;
 use crate::search::mode::SearchMode;
 use crate::time_filter::{TimeFilter, TimeFilterError, TimePoint};
-use clap::builder::{PossibleValue, TypedValueParser};
+use clap::builder::{PossibleValue, PossibleValuesParser, TypedValueParser};
 use clap::error::ErrorKind;
 use clap::{
     Arg, ArgGroup, Args as ClapArgs, Command, CommandFactory, FromArgMatches, Parser, Subcommand,
@@ -355,6 +355,14 @@ pub struct AgentScopeArgs {
     /// Sessions from all workspaces, overriding a configured local scope
     #[arg(long, group = "agent_scope")]
     pub all: bool,
+    /// Only this agent's sessions, by the name agent= prints
+    #[arg(
+        long,
+        value_name = "NAME",
+        value_parser = agent_name_parser(),
+        ignore_case = true
+    )]
+    pub agent: Option<Source>,
     /// Include the session this command was launched from
     #[arg(long)]
     pub include_current_session: bool,
@@ -815,6 +823,16 @@ pub struct Args {
     #[arg(long, short = 'L')]
     pub local: bool,
 
+    /// Show only this agent's sessions
+    #[arg(
+        long,
+        value_name = "NAME",
+        value_parser = agent_name_parser(),
+        ignore_case = true,
+        conflicts_with_all = MODES_WITHOUT_SESSION_LIST
+    )]
+    pub agent: Option<Source>,
+
     #[command(flatten)]
     pub time: TimeRangeArgs,
 
@@ -1047,6 +1065,36 @@ impl TypedValueParser for SessionsDirAgentParser {
                 .map(|agent| PossibleValue::new(agent.0.label())),
         ))
     }
+}
+
+/// The one-shot modes that reject `--agent`: they act on a file, a
+/// directory, one session or the whole cache, not on the sessions the list
+/// shows. The list, `--debug-search` and the semantic searches accept it.
+const MODES_WITHOUT_SESSION_LIST: [&str; 8] = [
+    "show_dir",
+    "show_all_dirs",
+    "delete",
+    "generate_semantic_cache",
+    "clear_semantic_cache",
+    "report_dropped_records",
+    "render",
+    "input_file",
+];
+
+/// Parses an agent's name, as `Source::label` returns it, into its `Source`.
+/// Another value fails with the names it accepts. With `ignore_case`, the
+/// parser passes the name on as typed.
+fn agent_name_parser() -> impl TypedValueParser<Value = Source> {
+    let sources = providers()
+        .iter()
+        .map(|provider| provider.source())
+        .collect::<Vec<_>>();
+    PossibleValuesParser::new(sources.iter().map(|source| source.label())).map(move |name| {
+        *sources
+            .iter()
+            .find(|source| source.label().eq_ignore_ascii_case(&name))
+            .expect("the parser accepts an agent's name alone")
+    })
 }
 
 fn non_empty_string(value: &str) -> std::result::Result<String, String> {
@@ -1283,6 +1331,102 @@ mod tests {
                 assert!(sessions.scope.local);
             }
             other => panic!("unexpected command: {other:?}"),
+        }
+    }
+
+    /// The agent `--agent <name>` selects on `sessions` and `search`.
+    fn agent_flag_values(name: &str) -> [Option<Source>; 2] {
+        let sessions = Args::try_parse_from(["rearview", "agent", "sessions", "--agent", name]);
+        let search = Args::try_parse_from(["rearview", "agent", "search", "x", "--agent", name]);
+        [sessions, search].map(|args| match agent_command(args.unwrap()) {
+            AgentCommand::Sessions(sessions) => sessions.scope.agent,
+            AgentCommand::Search(search) => search.scope.agent,
+            other => panic!("unexpected command: {other:?}"),
+        })
+    }
+
+    #[test]
+    fn agent_sessions_and_search_accept_each_agent_by_the_name_its_field_prints() {
+        for provider in providers() {
+            let source = provider.source();
+            assert_eq!(
+                agent_flag_values(source.label()),
+                [Some(source); 2],
+                "`--agent {}` selects that agent in both commands",
+                source.label()
+            );
+            assert_eq!(
+                agent_flag_values(&source.label().to_uppercase()),
+                [Some(source); 2],
+                "the name selects its agent in any letter case"
+            );
+        }
+    }
+
+    #[test]
+    fn unknown_agent_name_fails_with_accepted_names_as_unknown_mode_fails() {
+        let error = |words: &[&str]| {
+            Args::try_parse_from([&["rearview", "agent"][..], words].concat())
+                .expect_err("the value is rejected")
+        };
+        let unknown_mode = error(&["search", "x", "--mode", "fuzzy"]);
+
+        for command in [&["sessions"][..], &["search", "x"]] {
+            let unknown_agent = error(&[command, &["--agent", "cursor"]].concat());
+            assert_eq!(unknown_agent.kind(), unknown_mode.kind());
+            let message = unknown_agent.to_string();
+            assert!(
+                message.starts_with("error: invalid value 'cursor' for '--agent <NAME>'"),
+                "the error names the value and the flag: {message}"
+            );
+            assert!(
+                message.contains("[possible values: claude, codex, opencode, kimi, grok, pi, omp]"),
+                "the error names every accepted name: {message}"
+            );
+        }
+    }
+
+    /// The list, its search and the semantic searches accept `--agent`. The
+    /// modes acting on a file, a directory, one session or the whole cache
+    /// reject it.
+    #[test]
+    fn main_command_accepts_agent_where_session_list_selects() {
+        for mode in [
+            &[][..],
+            &["--show-id"],
+            &["--show-path"],
+            &["--plain"],
+            &["--resume"],
+            &["--local"],
+            &["--debug-search", "x"],
+            &["--debug-semantic-search", "x"],
+            &["--semantic-search", "x"],
+        ] {
+            let args = Args::try_parse_from([&["rearview", "--agent", "grok"][..], mode].concat())
+                .unwrap_or_else(|error| panic!("{mode:?} accepts --agent: {error}"));
+            assert_eq!(
+                args.agent,
+                Some(Source::Grok),
+                "{mode:?} keeps the agent --agent names"
+            );
+        }
+        for mode in [
+            &["--show-dir", "claude"][..],
+            &["--show-all-dirs"],
+            &["--delete", "x"],
+            &["--generate-semantic-cache"],
+            &["--clear-semantic-cache"],
+            &["--report-dropped-records"],
+            &["--render", "session.jsonl"],
+            &["session.jsonl"],
+        ] {
+            let error = Args::try_parse_from([&["rearview", "--agent", "grok"][..], mode].concat())
+                .expect_err("a mode acting on a file, a directory, one session or the cache rejects --agent");
+            assert_eq!(
+                error.kind(),
+                ErrorKind::ArgumentConflict,
+                "{mode:?} rejects --agent as a conflicting flag"
+            );
         }
     }
 
@@ -2116,7 +2260,14 @@ mod tests {
             ),
             "{help}"
         );
-        assert!(!help.contains("[possible values"), "{help}");
+        let show_dir_line = help
+            .lines()
+            .find(|line| line.contains("--show-dir"))
+            .expect("the help lists --show-dir");
+        assert!(
+            !show_dir_line.contains("[possible values"),
+            "--show-dir names only its supported agents, without clap's list: {show_dir_line}"
+        );
     }
 
     #[test]

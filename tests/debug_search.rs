@@ -116,6 +116,65 @@ fn debug_search_prints_body_score_of_each_origin_with_count() {
     );
 }
 
+#[test]
+fn debug_search_with_agent_ranks_that_agents_sessions_alone_in_unfiltered_order() {
+    let config = tempfile::tempdir().expect("config");
+    let home = tempfile::tempdir().expect("home");
+    let pi_sessions = tempfile::tempdir().expect("Pi sessions");
+    let project = config.path().join("projects").join("-tmp-debug-search");
+    std::fs::create_dir_all(&project).expect("create project");
+    write_session(&project, "first", "needle question", "answer");
+    write_session(&project, "second", "question", "needle answer");
+    std::fs::copy(
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/pi/v3-branched.jsonl"),
+        pi_sessions.path().join("pi.jsonl"),
+    )
+    .expect("copy the Pi fixture");
+    let ranked_sessions = |agent: &[&str]| {
+        let output = common::isolated_rearview(config.path())
+            .env("CLAUDE_CONFIG_DIR", config.path())
+            .env("PI_CODING_AGENT_SESSION_DIR", pi_sessions.path())
+            .env("HOME", home.path())
+            .env("USERPROFILE", home.path())
+            .args(["--debug-search", "question"])
+            .args(agent)
+            .output()
+            .expect("run rearview");
+        let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
+        assert!(output.status.success(), "the search succeeds: {stderr}");
+        stderr
+            .lines()
+            .filter(|line| line.starts_with('#'))
+            .map(|line| {
+                line.split(" | ")
+                    .nth(2)
+                    .expect("a result names its session")
+                    .to_owned()
+            })
+            .collect::<Vec<_>>()
+    };
+
+    let unfiltered = ranked_sessions(&[]);
+    let claude = ranked_sessions(&["--agent", "claude"]);
+    let pi = ranked_sessions(&["--agent", "pi"]);
+
+    assert_eq!(
+        unfiltered.len(),
+        3,
+        "both agents' sessions match: {unfiltered:?}"
+    );
+    let unfiltered_without_pi = unfiltered
+        .iter()
+        .filter(|session| *session != "pi")
+        .cloned()
+        .collect::<Vec<_>>();
+    assert_eq!(
+        claude, unfiltered_without_pi,
+        "`--agent claude` ranks the Claude sessions alone, in the unfiltered order"
+    );
+    assert_eq!(pi, ["pi"], "`--agent pi` ranks the Pi session alone");
+}
+
 /// `record` with a whole number of milliseconds after `ms=` replaced by
 /// `<n>`. Any other value after `ms=` stays, so the comparison shows it.
 fn mask_milliseconds(record: &str) -> String {
