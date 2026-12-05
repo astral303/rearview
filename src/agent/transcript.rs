@@ -1643,9 +1643,7 @@ pub(crate) fn unlisted_warning(
     reason: UnlistedReason,
 ) -> AgentWarning {
     match reason {
-        UnlistedReason::NoVisibleMessages => {
-            AgentWarning::skipped(None, "transcript has no visible messages")
-        }
+        UnlistedReason::NoVisibleMessages => AgentWarning::no_visible_messages(),
         UnlistedReason::NoConversationMetadata => {
             AgentWarning::skipped(None, "transcript has no searchable conversation metadata")
         }

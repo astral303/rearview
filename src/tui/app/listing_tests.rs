@@ -314,19 +314,24 @@ fn printout(case: Case) -> Vec<bool> {
     vec![rows.iter().any(|row| row.session_id == SESSION_ID)]
 }
 
-/// `agent sessions` over a transcript without a message, last written
-/// `messages`: it is listed when the skipped-transcript warning names it.
+/// `agent sessions` over a transcript of a tool result alone, without
+/// conversation metadata, last written `messages`: it is listed when the
+/// skipped-transcript warning names it.
 fn agent_session_without_row(case: Case, messages: Messages) -> Vec<bool> {
     let transcript = case.home.transcript(SESSION_ID);
     std::fs::create_dir_all(transcript.parent().unwrap()).unwrap();
-    std::fs::write(
-        &transcript,
-        r#"{"type":"summary","summary":"a summary","leafUuid":"leaf"}"#.to_owned() + "\n",
-    )
-    .unwrap();
     let last_write = chrono::Utc
         .with_ymd_and_hms(2026, 10, 1, 12, messages.minute(), 0)
         .unwrap();
+    let tool_result = serde_json::json!({
+        "type": "user",
+        "timestamp": last_write.to_rfc3339(),
+        "message": {
+            "role": "user",
+            "content": [{"type": "tool_result", "tool_use_id": "toolu_1", "content": "tool output"}]
+        }
+    });
+    std::fs::write(&transcript, format!("{tool_result}\n")).unwrap();
     std::fs::File::options()
         .write(true)
         .open(&transcript)

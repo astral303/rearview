@@ -197,6 +197,10 @@ impl AgentWarningKind {
     }
 }
 
+/// The detail of the `skipped` warning for a transcript without visible
+/// messages.
+const NO_VISIBLE_MESSAGES: &str = "transcript has no visible messages";
+
 /// The sentence a stale-cache record ends with while another rearview
 /// refreshes the cache.
 const STALE_CACHE_SENTENCE: &str = "another rearview is refreshing these sessions; repeat the command after it finishes to include their newest messages";
@@ -272,6 +276,18 @@ impl AgentWarning {
 
     pub fn skipped(reference: Option<&str>, detail: impl Into<String>) -> Self {
         Self::new(AgentWarningKind::Skipped, reference, detail)
+    }
+
+    /// The `skipped` warning for a transcript without visible messages. It
+    /// doesn't name a session.
+    pub(crate) fn no_visible_messages() -> Self {
+        Self::skipped(None, NO_VISIBLE_MESSAGES)
+    }
+
+    /// True for [`Self::no_visible_messages`], also as the session cache
+    /// restores it.
+    pub(crate) fn is_no_visible_messages(&self) -> bool {
+        self.kind == AgentWarningKind::Skipped && self.detail == NO_VISIBLE_MESSAGES
     }
 
     pub fn ignored(detail: impl Into<String>) -> Self {
