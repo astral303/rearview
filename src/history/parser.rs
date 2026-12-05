@@ -3889,19 +3889,24 @@ mod tests {
         );
     }
 
+    /// A user message line whose content is `notification`. It escapes the
+    /// quotes and line breaks that `user_msg` writes as they are.
+    fn task_notification_msg(notification: &str) -> String {
+        serde_json::json!({
+            "type": "user",
+            "timestamp": "2024-01-01T00:00:02Z",
+            "message": {"role": "user", "content": notification}
+        })
+        .to_string()
+    }
+
     #[test]
     fn task_report_previews_as_its_summary_and_indexes_its_body() {
         use super::super::task_notification::test_support::*;
-        let notification = serde_json::json!({
-            "type": "user",
-            "timestamp": "2024-01-01T00:00:02Z",
-            "message": {"role": "user", "content": AGENT_REPORT}
-        })
-        .to_string();
         let content = [
             user_msg("Verify the claims", None),
             assistant_msg("Four passes are running."),
-            notification,
+            task_notification_msg(AGENT_REPORT),
         ]
         .join("\n");
 
@@ -3925,6 +3930,34 @@ mod tests {
             assert!(!last_turn.contains(wrapper_field), "{last_turn}");
         }
         assert_eq!(conv.message_count, 3);
+    }
+
+    #[test]
+    fn escaped_task_report_previews_and_indexes_unescaped_characters() {
+        use super::super::task_notification::test_support::*;
+        let content = [
+            user_msg("Trace the keymaps", None),
+            task_notification_msg(ESCAPED_AGENT_REPORT),
+        ]
+        .join("\n");
+
+        let conv = parse_jsonl(&content).unwrap().unwrap();
+
+        assert!(
+            conv.preview_last.starts_with(UNESCAPED_AGENT_SUMMARY),
+            "the preview opens with the unescaped summary: {}",
+            conv.preview_last
+        );
+        assert!(
+            conv.full_text.contains(UNESCAPED_AGENT_BODY),
+            "the search text contains the unescaped body: {}",
+            conv.full_text
+        );
+        let last_turn = conv.semantic_turns.last().unwrap();
+        assert!(
+            last_turn.contains(UNESCAPED_AGENT_BODY),
+            "the semantic turn contains the unescaped body: {last_turn}"
+        );
     }
 
     /// Sub-agent transcripts parse in batches of the pool's width. With more
