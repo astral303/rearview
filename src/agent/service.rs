@@ -3340,7 +3340,8 @@ impl ShowsSessions for CommandTargets {
 /// key in `stale_paths` doesn't get one: the stale-cache record reports it. A key
 /// without a row gets its warning from `unlisted_warnings`, by transcript
 /// path; a key missing there joins the command's stale sessions, with
-/// `operation`'s cause.
+/// `operation`'s cause. A transcript without visible messages doesn't get a
+/// warning: no command shows anything from it.
 fn warnings_for_skipped_transcripts(
     service: &AgentService,
     operation: &history::OperationScope,
@@ -3391,6 +3392,7 @@ fn warnings_for_skipped_transcripts(
             .reference
             .canonical();
         match unlisted_warnings.get(&key.path) {
+            Some(warning) if warning.is_no_visible_messages() => {}
             Some(warning) => warnings.push(AgentWarning {
                 reference: Some(reference),
                 ..warning.clone()
@@ -8766,6 +8768,8 @@ mod tests {
     /// empty or unreadable gets the warning the refresh owner printed for
     /// it, and an uncached session is named in the `stale-cache` record.
     /// Neither is parsed. The owner's warning is the one its load recorded.
+    /// A session without a visible message doesn't get a warning from
+    /// either.
     #[test]
     fn sessions_and_search_beside_another_refresh_print_owners_warnings_and_name_uncached_session()
     {
@@ -8779,34 +8783,36 @@ mod tests {
             )
             .into_bytes()
         };
-        let unlisted_sessions: [(&str, Vec<u8>, (&str, &str)); 4] = [
+        /// A warning's kind and its percent-encoded detail.
+        type ExpectedWarning = (&'static str, &'static str);
+        let unlisted_sessions: [(&str, Vec<u8>, Option<ExpectedWarning>); 4] = [
             (
                 "empty, zero bytes",
                 Vec::new(),
-                ("malformed-transcript", "not%20a%20Claude%20transcript"),
+                Some(("malformed-transcript", "not%20a%20Claude%20transcript")),
             ),
             (
                 "empty, without a visible message",
                 user_line(serde_json::json!("")),
-                ("skipped", "transcript%20has%20no%20visible%20messages"),
+                None,
             ),
             (
                 "empty, its tool output not listed",
                 user_line(serde_json::json!([
                     {"type": "tool_result", "tool_use_id": "toolu_1", "content": "tool output"}
                 ])),
-                (
+                Some((
                     "skipped",
                     "transcript%20has%20no%20searchable%20conversation%20metadata",
-                ),
+                )),
             ),
             (
                 "unreadable",
                 b"{\"type\":\"user\",\"text\":\"\xff\xfe\"}\n".to_vec(),
-                (
+                Some((
                     "io",
                     "failed%20to%20read%20transcript:%20stream%20did%20not%20contain%20valid%20UTF-8",
-                ),
+                )),
             ),
         ];
         let warnings_of = |output: &str| -> Vec<String> {
@@ -8820,7 +8826,7 @@ mod tests {
                 .collect()
         };
         let mut wrong = Vec::new();
-        for (label, transcript, (kind, detail)) in unlisted_sessions {
+        for (label, transcript, expected) in unlisted_sessions {
             let claude = history::provider::claude::tests::ConfigDir::new();
             let directory = tempfile::tempdir().unwrap();
             let listed = claude_session_in(&claude, directory.path(), CHANGED_SESSION, 30);
@@ -8842,15 +8848,21 @@ mod tests {
                     .execute(agent_command(&["sessions", "--all"]))
                     .unwrap();
             let owners_warnings = warnings_of(&owners);
-            let is_expected = |warning: &String| {
-                warning.starts_with(&format!("protocol agent-warning kind={kind} ref="))
-                    && warning.ends_with(&format!(" detail={detail}\n"))
+            let failure = match (expected, &owners_warnings[..]) {
+                (Some((kind, detail)), [warning])
+                    if warning.starts_with(&format!("protocol agent-warning kind={kind} ref="))
+                        && warning.ends_with(&format!(" detail={detail}\n")) =>
+                {
+                    None
+                }
+                (Some((kind, detail)), _) => Some(format!(
+                    "the owner prints one warning, kind={kind} detail={detail}"
+                )),
+                (None, []) => None,
+                (None, _) => Some("the owner doesn't print a warning".to_owned()),
             };
-            if owners_warnings.len() != 1 || !is_expected(&owners_warnings[0]) {
-                wrong.push(format!(
-                    "{label}: the owner prints exactly one {kind} warning with detail={detail}:\n\
-                     {owners}"
-                ));
+            if let Some(failure) = failure {
+                wrong.push(format!("{label}: {failure}:\n{owners}"));
                 continue;
             }
             let uncached = claude_session_in(
@@ -11089,7 +11101,10 @@ mode = "hybrid"
         let unlisted_warnings = [&unlisted_written_before, &unlisted_written_after]
             .into_iter()
             .map(|key| {
-                let warning = AgentWarning::skipped(None, "transcript has no visible messages");
+                let warning = AgentWarning::skipped(
+                    None,
+                    "transcript has no searchable conversation metadata",
+                );
                 (key.path.clone(), warning)
             })
             .collect();
@@ -11130,6 +11145,62 @@ mode = "hybrid"
                 .canonical();
         assert_eq!(keys, [row_inside, unlisted_written_after]);
         assert_eq!(reported, [unlisted_written_after_reference]);
+    }
+
+    /// Beside a Claude Code session, a transcript of an empty prompt, without
+    /// visible messages, and one of a tool result alone, without
+    /// conversation metadata.
+    #[test]
+    fn sessions_and_search_warn_of_skipped_transcript_except_one_without_visible_messages() {
+        let fixture = history::provider::contract_tests::registered_fixtures()
+            .into_iter()
+            .find(|fixture| fixture.provider().source() == history::Source::Claude)
+            .unwrap();
+        let home = tempfile::tempdir().unwrap();
+        let locator = fixture.write_session(home.path(), fixture.ids().session);
+        let write_beside = |session_id: &str, record: &str| {
+            let transcript = locator.with_file_name(format!("{session_id}.jsonl"));
+            std::fs::write(transcript, format!("{record}\n")).unwrap();
+        };
+        write_beside(
+            "0f000000-0000-4000-8000-0000000000e1",
+            r#"{"type":"user","timestamp":"2026-07-26T06:31:00.000Z","message":{"role":"user","content":""}}"#,
+        );
+        write_beside(
+            "0f000000-0000-4000-8000-0000000000e2",
+            r#"{"type":"user","timestamp":"2026-07-26T06:31:00.000Z","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_1","content":"tool output"}]}}"#,
+        );
+        let storage = history::provider::contract_tests::kept_storage_under(fixture, home.path());
+        let cache = crate::tui::claude_home::admitted_cache();
+        let mut wrong = Vec::new();
+
+        for args in [&["sessions", "--all"][..], &["search", "question", "--all"]] {
+            let output = AgentService::new(test_environment(vec![storage], Some(cache.path())))
+                .execute(agent_command(args))
+                .unwrap_or_else(crate::error_report);
+            let warnings = output
+                .lines()
+                .filter(|line| line.starts_with("protocol agent-warning "))
+                .collect::<Vec<_>>();
+            let warns_of_tool_result_alone = matches!(
+                warnings[..],
+                [warning] if warning.starts_with("protocol agent-warning kind=skipped ref=")
+                    && warning.ends_with(
+                        " detail=transcript%20has%20no%20searchable%20conversation%20metadata"
+                    )
+            );
+            let header = output.lines().next().unwrap_or_default();
+            if !warns_of_tool_result_alone || !header.contains(" warnings=1 ") {
+                wrong.push(format!("{}:\n{output}", args[0]));
+            }
+        }
+
+        assert!(
+            wrong.is_empty(),
+            "each command warns of the tool result's transcript alone and counts one \
+             warning:\n{}",
+            wrong.join("\n\n")
+        );
     }
 
     /// Two refs into one cached session print through one copy's addresses:
