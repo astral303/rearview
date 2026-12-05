@@ -48,7 +48,7 @@ semantic search.
   conversation.
 - **Current session**: "Yes" means `agent search`, run from a shell inside one
   of the agent's sessions, leaves that session out; see
-  [Use rearview from an agent or script](#use-rearview-from-an-agent-or-script).
+  [Ignored sessions and the current session](#ignored-sessions-and-the-current-session).
 - Each agent's section under
   [Agent history search locations](#agent-history-search-locations) has the
   rest of its details.
@@ -248,6 +248,8 @@ rearview agent read <ref> --after 2026-07-20T14:00 --before 2026-07-20T15:00
 Long units such as `30minutes`, `2days`, and `6months` also work. Units ignore
 case. `m` means minutes; `mo` means months. Date bounds include the full unit
 written, so `--before 2026-07-20` includes all of July 20.
+
+### See active filters and ignored sessions
 
 When the conversation list is filtered, `^L filters` appears next to the result
 count. Press `Ctrl+L` to see the active filters. `^L filters` and the `Ctrl+L`
@@ -503,43 +505,6 @@ rearview delete-empty
 rearview delete-empty --local
 rearview delete-empty --yes
 ```
-
-### Print a selected ID or path
-
-Use `--show-id` or `--show-path`, then select a conversation with `Ctrl+O`.
-The list draws on standard error, and only the requested value goes to
-standard output, so command substitution captures that value alone:
-
-```sh
-claude --resume "$(rearview --show-id)"
-```
-
-Inside the viewer, press `I` to copy the session ID.
-
-### Print a sessions directory
-
-`--show-dir <agent>` skips the list; it prints the directory holding the
-agent's sessions for the current directory, and exits. The agent is `claude`,
-`kimi`, `grok`, `pi` or `omp`; Codex and OpenCode store no sessions directory
-per working directory, and `--show-dir` refuses them.
-
-`--show-all-dirs` prints one line per agent instead: the agent, `: `, and the
-path. The path follows the first space:
-
-```sh
-rearview --show-all-dirs | cut -d' ' -f2-
-```
-
-Both flags look for sessions recorded in, nearest first:
-
-- the current directory;
-- each parent up to the repository's top level;
-- from a linked worktree, the main checkout's top level.
-
-Outside a repository, only the current directory counts. `--show-dir` fails
-when the agent stores no session for any of them. `--show-all-dirs` leaves
-such an agent out, warns on standard error of an agent it could not look up,
-and fails when it prints no line.
 
 ## Agent history search locations
 
@@ -799,12 +764,7 @@ transcripts. See the skill for setup and commands.
 
 <img alt="Claude using the rearview agent protocol" src="https://raw.githubusercontent.com/astral303/rearview/main/meta/agent-protocol.webp" />
 
-For scripts, `--plain` writes the selected conversation as simple
-`Role: content` text:
-
-```sh
-rearview --plain > conversation.txt
-```
+### Search with `agent search`
 
 Use the agent-oriented search command when a tool needs to search without the
 interactive browser:
@@ -822,18 +782,14 @@ reports how many matched and how many it searched. When matching sessions are
 left unsearched, a `continue search offset=N` record names the `--offset` that
 searches the next ones; for hybrid search that next search is lexical.
 
-`agent search` and `agent sessions` output can carry `ignored` warnings: for
-sessions an agent stored in a form `rearview` does not read, and for an agent's
-session state database being busy or unreadable, after which no sessions from
-that agent are shown for that launch. The warning's detail names the agent and
-the reason.
-
 Semantic and hybrid `agent search` and `agent within` rank the passages the
 session list's semantic search embeds. `agent search` catches up the semantic
 index for up to 2 seconds before it answers, `agent within` for up to 32
 passages, and each reports the passages still missing as a `partial-index`
 warning. `rearview --generate-semantic-cache` catches up in one run. The list's
 semantic search catches up while the list is open in semantic mode.
+
+### List sessions with `agent sessions`
 
 `agent sessions` lists sessions without a query, newest first by their last
 message:
@@ -851,6 +807,14 @@ message:
 rearview agent sessions --since 1d --local
 ```
 
+### Ignored sessions and the current session
+
+`agent search` and `agent sessions` output can carry `ignored` warnings: for
+sessions an agent stored in a form `rearview` does not read, and for an agent's
+session state database being busy or unreadable, after which no sessions from
+that agent are shown for that launch. The warning's detail names the agent and
+the reason.
+
 `agent search` and `agent sessions` run from a shell inside a session leave
 that session out of their results, and `agent search` also leaves it out of
 the `partial-index` warning's count of passages missing from the semantic
@@ -859,8 +823,51 @@ index. This applies to the agents marked in the **Current session** column of
 Pass `--include-current-session` to include it. Sessions of other agents,
 and other sessions running at the same time, stay in.
 
-Use `--show-id` or `--show-path` when another command needs the selected
-session's identifier or file path.
+### Print a conversation as plain text
+
+For scripts, `--plain` writes the selected conversation as simple
+`Role: content` text:
+
+```sh
+rearview --plain > conversation.txt
+```
+
+### Print a selected ID or path
+
+Use `--show-id` or `--show-path`, then select a conversation with `Ctrl+O`.
+The list draws on standard error, and only the requested value goes to
+standard output, so command substitution captures that value alone:
+
+```sh
+claude --resume "$(rearview --show-id)"
+```
+
+Inside the viewer, press `I` to copy the session ID.
+
+### Print a sessions directory
+
+`--show-dir <agent>` skips the list; it prints the directory holding the
+agent's sessions for the current directory, and exits. The agent is `claude`,
+`kimi`, `grok`, `pi` or `omp`; Codex and OpenCode store no sessions directory
+per working directory, and `--show-dir` refuses them.
+
+`--show-all-dirs` prints one line per agent instead: the agent, `: `, and the
+path. The path follows the first space:
+
+```sh
+rearview --show-all-dirs | cut -d' ' -f2-
+```
+
+Both flags look for sessions recorded in, nearest first:
+
+- the current directory;
+- each parent up to the repository's top level;
+- from a linked worktree, the main checkout's top level.
+
+Outside a repository, only the current directory counts. `--show-dir` fails
+when the agent stores no session for any of them. `--show-all-dirs` leaves
+such an agent out, warns on standard error of an agent it could not look up,
+and fails when it prints no line.
 
 ## Upgrade from claude-history
 
