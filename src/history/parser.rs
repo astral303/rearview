@@ -3932,6 +3932,34 @@ mod tests {
         assert_eq!(conv.message_count, 3);
     }
 
+    #[test]
+    fn escaped_task_report_previews_and_indexes_unescaped_characters() {
+        use super::super::task_notification::test_support::*;
+        let content = [
+            user_msg("Trace the keymaps", None),
+            task_notification_msg(ESCAPED_AGENT_REPORT),
+        ]
+        .join("\n");
+
+        let conv = parse_jsonl(&content).unwrap().unwrap();
+
+        assert!(
+            conv.preview_last.starts_with(UNESCAPED_AGENT_SUMMARY),
+            "the preview opens with the unescaped summary: {}",
+            conv.preview_last
+        );
+        assert!(
+            conv.full_text.contains(UNESCAPED_AGENT_BODY),
+            "the search text contains the unescaped body: {}",
+            conv.full_text
+        );
+        let last_turn = conv.semantic_turns.last().unwrap();
+        assert!(
+            last_turn.contains(UNESCAPED_AGENT_BODY),
+            "the semantic turn contains the unescaped body: {last_turn}"
+        );
+    }
+
     /// Sub-agent transcripts parse in batches of the pool's width. With more
     /// of them than one batch holds, each transcript's text joins the row in
     /// the stub's order, and the routing text covers it.
