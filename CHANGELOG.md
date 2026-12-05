@@ -556,6 +556,9 @@
     reply. Before, it counted the session in `matched=` without printing a
     hit.
   - The list's message count now includes the reply.
+- Fix a sub-agent's report and a background command's summary showing
+  `&amp;`, `&lt;` and `&gt;` where the agent wrote `&`, `<` and `>`. A search
+  for `->` or `Result<()>` now finds the report.
 
 #### Codex
 

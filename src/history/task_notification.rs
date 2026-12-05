@@ -57,7 +57,7 @@ const REPORT_DELIVERED_AS_MESSAGE: &str =
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TaskReport {
     pub kind: ReportKind,
-    /// The `<summary>` verbatim: `Agent "…" finished`, `Background command
+    /// The `<summary>`, unescaped: `Agent "…" finished`, `Background command
     /// "…" completed (exit code 0)`.
     pub summary: String,
     /// The `<usage>` figures, which an agent's report carries and a
@@ -120,9 +120,12 @@ impl TaskReport {
         if let Some(launch_call) = &self.sender.launch_call {
             text.push_str(&format!("<tool-use-id>{launch_call}</tool-use-id>\n"));
         }
-        text.push_str(&format!("<summary>{}</summary>\n", self.summary));
+        text.push_str(&format!(
+            "<summary>{}</summary>\n",
+            escape_markup(&self.summary)
+        ));
         if let Some(body) = &self.body {
-            text.push_str(&format!("<result>{body}</result>\n"));
+            text.push_str(&format!("<result>{}</result>\n", escape_markup(body)));
         }
         if let Some(usage) = &self.usage {
             text.push_str(&format!(
@@ -212,17 +215,18 @@ pub fn blocks_task_report(blocks: &[ContentBlock]) -> Option<TaskReport> {
 /// whose closing tag is missing, as in a transcript written mid-line, is
 /// treated as absent; every field other than the sender's ids, the summary,
 /// the result and the usage is ignored. A result that only points at the
-/// hand-back message holding the report is dropped.
+/// hand-back message holding the report is dropped. The summary and the
+/// result are unescaped.
 pub fn parse_task_report(text: &str) -> Option<TaskReport> {
     let text = text.trim();
     let (kind, fields) = [ReportKind::Task, ReportKind::Diagnostics]
         .into_iter()
         .find_map(|kind| Some((kind, text.strip_prefix(kind.open_tag())?)))?;
-    let summary = tagged_text(fields, "summary")?.trim().to_owned();
+    let summary = unescape_markup(tagged_text(fields, "summary")?.trim());
     let body = result_text(fields)
         .map(str::trim)
         .filter(|body| !body.is_empty() && !body.starts_with(REPORT_DELIVERED_AS_MESSAGE))
-        .map(str::to_owned);
+        .map(unescape_markup);
     let usage = tagged_text(fields, "usage").and_then(|usage| {
         Some(TaskUsage {
             tokens: tagged_number(usage, "subagent_tokens")?,
@@ -269,8 +273,24 @@ fn tagged_number(text: &str, tag: &str) -> Option<u64> {
     tagged_text(text, tag)?.trim().parse().ok()
 }
 
-/// Two notifications trimmed from the corpus, for the tests of every surface
-/// a task report reaches.
+/// `text` with `&`, `<` and `>` written as Claude Code writes them in a
+/// notification's summary and result. It leaves quotes as written.
+fn escape_markup(text: &str) -> String {
+    text.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+}
+
+/// The reverse of [`escape_markup`]. `&amp;` is replaced last, so `&amp;lt;`
+/// reads as `&lt;`; any other entity stays as written.
+fn unescape_markup(text: &str) -> String {
+    text.replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&amp;", "&")
+}
+
+/// Notifications for the tests of every surface a task report reaches.
+/// `AGENT_REPORT` and `BACKGROUND_COMMAND` are trimmed from real transcripts.
 #[cfg(test)]
 pub(crate) mod test_support {
     /// An agent's report: eight lines, so the truncated body omits its end.
@@ -285,6 +305,15 @@ pub(crate) mod test_support {
 
     pub(crate) const BACKGROUND_COMMAND_SUMMARY: &str =
         "Background command \"Run full check suite\" completed (exit code 0)";
+
+    /// An agent's report with `&`, `<` and `>` in its summary and result,
+    /// escaped as Claude Code writes them.
+    pub(crate) const ESCAPED_AGENT_REPORT: &str = "<task-notification>\n<task-id>a5555555555555555</task-id>\n<status>completed</status>\n<summary>Agent \"Trace Result&lt;()&gt; &amp; keymaps\" finished</summary>\n<result>`let keymaps = config::resolve_keymaps(&amp;user_config)?;` in `main() -&gt; anyhow::Result&lt;()&gt;`</result>\n</task-notification>";
+
+    pub(crate) const UNESCAPED_AGENT_SUMMARY: &str =
+        "Agent \"Trace Result<()> & keymaps\" finished";
+    pub(crate) const UNESCAPED_AGENT_BODY: &str =
+        "`let keymaps = config::resolve_keymaps(&user_config)?;` in `main() -> anyhow::Result<()>`";
 }
 
 #[cfg(test)]
@@ -509,6 +538,77 @@ mod tests {
         let command = parse_task_report(BACKGROUND_COMMAND).unwrap();
         assert_eq!(command.display_text(), command.summary);
         assert_eq!(command.search_text(), command.summary);
+    }
+
+    #[test]
+    fn escaped_summary_and_result_show_and_match_unescaped_characters() {
+        let report = parse_task_report(ESCAPED_AGENT_REPORT).unwrap();
+
+        let unescaped_text = format!("{UNESCAPED_AGENT_SUMMARY}\n\n{UNESCAPED_AGENT_BODY}");
+        assert_eq!(report.display_text(), unescaped_text);
+        assert_eq!(report.search_text(), unescaped_text);
+    }
+
+    #[test]
+    fn notification_text_escapes_summary_and_result_as_claude_code_writes_them() {
+        let report = parse_task_report(ESCAPED_AGENT_REPORT).unwrap();
+
+        let text = report.notification_text();
+
+        let escaped_lines = ESCAPED_AGENT_REPORT
+            .lines()
+            .filter(|line| line.starts_with("<summary>") || line.starts_with("<result>"));
+        for escaped_line in escaped_lines {
+            assert!(
+                text.contains(escaped_line),
+                "the notification text contains {escaped_line}: {text}"
+            );
+        }
+    }
+
+    #[test]
+    fn doubly_escaped_entity_unescapes_one_level() {
+        let text = BACKGROUND_COMMAND.replace(
+            "\"Run full check suite\"",
+            "\"Print &amp;lt;, &amp;gt; and &amp;amp;\"",
+        );
+
+        assert_eq!(
+            parse_task_report(&text).unwrap().summary,
+            "Background command \"Print &lt;, &gt; and &amp;\" completed (exit code 0)"
+        );
+    }
+
+    /// Claude Code doesn't escape quotes; other entities are text the agent
+    /// wrote.
+    #[test]
+    fn quotes_and_other_entities_read_as_written() {
+        let as_written = "\"Done\", it's `&quot;` and `&#39;` here";
+        let text = AGENT_REPORT.replace("Nothing else to report.", as_written);
+
+        let body = parse_task_report(&text).unwrap().body.unwrap();
+
+        assert!(
+            body.ends_with(as_written),
+            "the body ends as written: {body}"
+        );
+    }
+
+    #[test]
+    fn report_with_markup_characters_reads_back_from_its_notification_text() {
+        let report = TaskReport::handed_back(
+            Some("Trace Result<()>"),
+            "`&lt;` prints `<`, and `a && b -> c` stays.",
+        );
+
+        assert_eq!(parse_task_report(&report.notification_text()), Some(report));
+    }
+
+    #[test]
+    fn report_of_agent_named_with_result_tag_reads_back_from_its_notification_text() {
+        let report = TaskReport::handed_back(Some("Check <result> tags"), "The tags close.");
+
+        assert_eq!(parse_task_report(&report.notification_text()), Some(report));
     }
 
     #[test]
