@@ -29,9 +29,9 @@
     match inside the window, or at the window's first message.
   - Opening a session from a result takes about 1.8x as long (on one
     example session).
-- Show under each result of the list's search the line the viewer opens it
-  at (`Enter`), labelled with what the session did with it: `wrote`, `said`,
-  `ran`, `output` or `read`. The selected result also counts the matches of
+- Show the matching line under each result of the list's search, labelled
+  by origin: `wrote`, `said`, `ran`, `output` or `read`. The viewer opens
+  (`Enter`) at that line. The selected result also counts the matches of
   each origin, such as `wrote 1 · said 2`. Before, the line was an excerpt
   from prompts and replies first, and the results of one search often
   showed the same text.
@@ -43,8 +43,8 @@
     window.
   - Under a time window, the line is a line of a message inside the window.
 - Show in each lexical or exact `agent search` and `agent within` hit its
-  matching line, the line the viewer's next match (`n`) stops on, with
-  `origin=`. A session's first hit is the line the session list shows, then
+  matching line with `origin=`. The viewer's next match (`n`) stops on that
+  line. A session's first hit is the session list's matching line, then
   its other hits by origin. A line in a tool call or its result follows the
   call's first line: `Edit: …\tests\README.md · +If a failure …`.
 - Use about 3–4x less memory in the TUI and 3–50x less in agent commands (on
@@ -55,7 +55,7 @@
   session of hundreds of megabytes:
   - `agent search` about 3.6x in lexical and exact mode, 2.4x in semantic and
     2x in hybrid, and `agent sessions` about 2–3x.
-  - By a handle `agent sessions` or `agent search` printed, `agent read` and
+  - By a handle from `agent sessions` or `agent search`, `agent read` and
     `outline` about 4–5x and lexical `agent within` about 2.5–5x on a session
     under 10 MB, and all three about 1.1–1.3x on a session of hundreds of
     megabytes.
@@ -205,7 +205,7 @@
   - Each text is literal, `|` included. When a text contains `|` and the
     read doesn't match anything, a `literal-pipe` warning prints the
     `--match` flags, one for each part of the text.
-- Count in the `agent outline` header what its flags hide, such as
+- Count content hidden by flags in the `agent outline` header, such as
   `hidden-tools=17 hidden-tool-results=15 hidden-thinking=1`.
 - Copy one block of a message in the viewer. In message navigation, focus a
   message's blocks (`→`), step between them (`J`/`K`) and copy the focused
@@ -244,17 +244,17 @@
 - Fix the list's semantic search continuing to use CPU after the user
   cleared the query, switched to lexical mode or left the list. On Windows it
   could keep embedding while a resumed session's agent ran.
-- Fix the bar's key hints staying lit when a press doesn't do what the hint
-  names: without a selected session, under help, a menu or a popup, at the
-  viewer's `0/0`, and for letter keys while the user types a viewer search.
-  Those hints are now dimmed.
+- Fix the bar's key hints staying lit for unavailable actions: without a
+  selected session, under help, a menu or a popup, at the viewer's `0/0`,
+  and for letter keys while the user types a viewer search. Those hints are
+  now dimmed.
   - Without a selected session, the actions menu (`Ctrl+X`) no longer opens
     with every action greyed out.
   - With text in the list's query, the bar now shows `Esc clear` in place of
     `Esc quit`.
-- Fix confirming a delete (`y`) deleting a session the user didn't choose. The
-  actions menu (`Ctrl+X`), the delete prompt and the name box now act on the
-  session they were opened for, and close when it is removed from the list.
+- Fix confirming a delete (`y`) deleting the wrong session. The actions menu
+  (`Ctrl+X`), the delete prompt and the name box now act on the session they
+  were opened for, and close when it is removed from the list.
   - The prompt now names the session: `Delete "<title>"? (y/n)`.
 - Fix the list's selection moving to another session when a delete or a
   refresh removed or added rows above it, or when a rename finished. It now
@@ -270,7 +270,7 @@
     `Deleting N sessions before leaving… · Esc leaves now`.
   - `Esc` or `Ctrl+C` during that wait leaves at once and reports on stderr
     the changes not carried out, such as `Not deleted: 2 sessions`.
-- Fix search missing text the viewer shows in tool calls, thinking and
+- Fix search missing text shown by the viewer in tool calls, thinking and
   sub-agent transcripts. The session list missed all three, and the list and
   `agent search` both missed a tool call's body, such as an edit's diff, a
   skill's arguments or a plan.
@@ -337,10 +337,10 @@
   stored. Stored embeddings no longer have a limit.
   - `--generate-semantic-cache` no longer fails on a history of more than
     50,000 distinct passages.
-- Fix two semantic searches running at the same time losing the embeddings
-  one of them computed. Each now keeps the passages it embedded.
+- Fix two semantic searches running at the same time losing embeddings
+  computed by one of them. Each now keeps the passages it embedded.
 - Fix `--generate-semantic-cache` reporting success when it could not store
-  the embeddings it computed. It now fails and reports how many passages were
+  its computed embeddings. It now fails and reports how many passages were
   not stored.
 - Fix an image missing from a tool result (Claude Code, Codex, Grok Build and
   Kimi Code). It now shows as `[Image: image/png]`, and search finds that
@@ -356,10 +356,10 @@
 
 #### `rearview agent` commands
 
-- Fix `agent search` leaving out sessions the session list shows when the
-  query's terms are spread across messages, or are only in the session's
-  title, summary or project. It now lists them, in lexical and exact mode at
-  the list's rank.
+- Fix `agent search` leaving out sessions found by the session list's search
+  when the query's terms are spread across messages, or are only in the
+  session's title, summary or project. It now lists them, in lexical and
+  exact mode at the list's rank.
   - A session with the terms spread across messages has each hit on a line
     containing the most terms, marked `terms=2/3`.
   - A session with the terms only in its title, summary or project is listed
@@ -372,8 +372,8 @@
   - With a time window, a title, summary or project name now matches as
     without one. It used to add to the rank only when the messages inside
     the window matched.
-- Fix `agent search` leaving a session's edit out of its hits when more
-  replies than the hits a session shows contain the query's terms. The
+- Fix `agent search` leaving a session's edit out of its hits when replies
+  containing the query's terms outnumber the hits shown per session. The
   edit's line is now among them.
 - Fix `agent search` listing sessions in another order than the session
   list's search for the same query. In lexical and exact mode it now lists
@@ -443,7 +443,7 @@
   small for any complete output. They now print on stderr before
   `budget-too-small`.
 - Fix `agent read`, `agent outline` and `agent within` listing every agent's
-  sessions before rejecting a malformed ref, a flag the ref does not allow
+  sessions before rejecting a malformed ref, a flag not allowed on the ref
   other than `--lines` on a call's address, or `--after` later than
   `--before`. They now fail at once.
 - Fix `agent within` rejecting an address after the ref, such as `<ref>:s3`
@@ -471,9 +471,9 @@
     `m2 06:00:02 hidden-tools=Bash hidden-thinking=1`. The header counts it
     in `hidden-matched-messages=`. A read without a shown match ends with the
     `read` record that repeats the slice, with the flags that show the match.
-- Fix `agent sessions` and `agent outline` rejecting flags an agent copies
-  from another command: they now accept them, and warn for each flag
-  without effect.
+- Fix `agent sessions` and `agent outline` rejecting flags copied from
+  another command: they now accept them, and warn for each flag without
+  effect.
   - `agent sessions --top N` lists N sessions.
   - `agent sessions` accepts `--mode`, `--lexical`, `--semantic`, `--exact`,
     `--hybrid`, `-B`, `-A`, `-C`, `--tools`, `--tool-results`, `--thinking`
@@ -509,7 +509,7 @@
 - Fix `agent outline` rejecting a call's address, such as `<ref>:m2.1`. It
   now prints a record for the call and one for each of its results.
 - Fix `agent read`, `agent outline` and `agent within` rejecting the range
-  of calls that `calls=` and `call=` print, such as `<ref>:m7.2..4`. It now
+  of calls printed in `calls=` and `call=`, such as `<ref>:m7.2..4`. It now
   names calls 2 to 4 of m7, each with its results.
 - Fix `agent read`, `agent outline` and `agent within` rejecting a hit's
   anchor after the ref, such as `<ref>:ma_…`. It now names the anchored
@@ -608,7 +608,7 @@
   viewer, exports and `agent read`, above the script's one result, and search
   finds every command. Summary mode now counts each command in
   `Ran N shell commands`.
-- Fix the user's answer to a question Codex asked while it kept working
+- Fix the user's answer to a question asked by Codex while it kept working
   (`request_user_input_async`) missing from the viewer, exports, `agent read`
   and search. It now shows as the user's message, the question quoted above
   the answer.
@@ -658,7 +658,7 @@
 
 #### OpenCode
 
-- Fix an image or PDF a tool read missing from the tool's result in an
+- Fix an image or PDF read by a tool missing from the tool's result in an
   OpenCode 2 session. It now shows as `[Attached image/png: shot.png]` under
   the tool's text.
 
@@ -679,9 +679,9 @@
 - A semantic `agent within` of a session without a copy in the session
   cache now fails with `semantic-unavailable`, and hybrid prints that
   warning with its lexical hits. Before, it embedded and ranked the session.
-- `agent read`, `agent outline` and `agent within` of a handle
-  `agent sessions` or `agent search` printed no longer print other agents'
-  `io` warnings about sessions that could not be listed or directories that
+- `agent read`, `agent outline` and `agent within` of a handle from
+  `agent sessions` or `agent search` no longer print other agents' `io`
+  warnings about sessions that could not be listed or directories that
   could not be read.
 - `agent read` now names its count of hidden sub-agent messages
   `hidden-subagent-messages=` in the header and `subagent-messages=` in a
@@ -697,8 +697,8 @@
   Before, it printed the message's record with `hits=0`, or its `hidden`
   record for a message the flags hide.
 - `agent read`, `agent outline`, `agent search` and `agent within` now name
-  what their budget left out `over-budget`. Before, the word was `omit` or
-  `omitted`:
+  content left out by their budget `over-budget`. Before, the word was
+  `omit` or `omitted`:
   - `agent read` prints `over-budget=` in the header and
     `m7 over-budget lines=4..9` for a truncated message. Before, they were
     `omit=` and `m7 omitted lines=4..9`.
@@ -712,11 +712,11 @@
   corpus).
 - The session cache takes about 1.3x the disk space it did (on one example
   corpus).
-- The first semantic search after upgrading imports the embeddings earlier
-  versions stored. It takes about 2x as long as a later one, once (on one
+- The first semantic search after upgrading imports the embeddings stored by
+  earlier versions. It takes about 2x as long as a later one, once (on one
   example corpus; about 5x with 50,000 embeddings stored).
-- rearview deletes the embedding of a passage that a semantic search has not
-  read for 180 days. A later search computes it again.
+- rearview deletes a passage's embedding after 180 days without a semantic
+  search reading it. A later search computes it again.
 - rearview stops when it can't find a directory for the session cache, naming
   `REARVIEW_CACHE_DIR`. Before, it read sessions without caching them. Agent
   commands report the same in a `protocol agent-error` record. `update`,
@@ -744,7 +744,7 @@
   conventions for contributions and how to measure a performance
   improvement, and GLOSSARY.md, with one word for each concept.
 - `cargo install` in README now passes `--locked`, to build with the
-  dependency versions rearview was tested with.
+  dependency versions tested with rearview.
 - `--debug-search` now prints a `perf` record for each stage of the session
   list's search on stderr, as `agent search --perf-stats` does for its own.
 - `--debug` now prints `Wrote session … to the session cache database` for
@@ -754,7 +754,7 @@
 - CI now uploads macOS crash reports as the `macos-crash-reports` artifact
   when the macOS check fails.
 - Crash reports, debuggers and profilers now show a name for each thread
-  rearview's own code starts. Threads that a dependency starts, such as
+  started by rearview's own code. Threads started by a dependency, such as
   ONNX Runtime's, stay unnamed.
 - Compare two rearview binaries' search-stage medians and process CPU time
   with `scripts/compare-perf.sh`. Its per-run table also shows other
