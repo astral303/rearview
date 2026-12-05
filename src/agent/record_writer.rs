@@ -9,7 +9,7 @@
 use crate::agent::address::MessageAddresses;
 use crate::agent::call_links::{AnsweredCall, Call, CallAddress};
 use crate::agent::protocol::escape_atom;
-use crate::agent::refs::ResolvedConversation;
+use crate::agent::refs::{CallRange, ResolvedConversation};
 use crate::agent::subagents::{Handle, SubagentTag};
 use crate::agent::time_span::{DayRecords, RecordTime, TimeSpan};
 use crate::agent::visibility::ContentVisibility;
@@ -17,7 +17,7 @@ use crate::clock::Zone;
 use chrono::FixedOffset;
 use serde_json::Value;
 use std::collections::hash_map::Entry;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 /// The size a [`RecordWriter`] writes records at.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -589,6 +589,45 @@ impl MessageRuns {
         runs
     }
 
+    /// The runs without the messages at `ordinals`.
+    pub(crate) fn without(&self, ordinals: &BTreeSet<usize>) -> Self {
+        let mut runs = Self::default();
+        for &(run_first, run_last) in &self.0 {
+            let mut first = run_first;
+            for &ordinal in ordinals.range(run_first..=run_last) {
+                if first < ordinal {
+                    runs.push(first, ordinal - 1);
+                }
+                first = ordinal + 1;
+            }
+            if first <= run_last {
+                runs.push(first, run_last);
+            }
+        }
+        runs
+    }
+
+    /// [`Self::refs`] with `ch_…:m2.1`, the ref of `calls` of message
+    /// `ordinal`, after the refs of the runs up to that message.
+    pub(crate) fn refs_beside_calls(
+        &self,
+        reference: &str,
+        addresses: &MessageAddresses,
+        ordinal: usize,
+        calls: CallRange,
+    ) -> Vec<String> {
+        let mut refs = self.between(0, ordinal).refs(reference, addresses);
+        refs.push(escape_atom(&format!(
+            "{reference}:{}",
+            addresses.calls(ordinal, calls.first, calls.last)
+        )));
+        refs.extend(
+            self.between(ordinal + 1, usize::MAX)
+                .refs(reference, addresses),
+        );
+        refs
+    }
+
     /// `m3..m5`, `s3:m2`: the refs, after the conversation's, that read
     /// exactly the runs' messages, as [`MessageAddresses::refs`] names them.
     pub(crate) fn named(&self, addresses: &MessageAddresses) -> Vec<String> {
@@ -620,19 +659,17 @@ pub(crate) fn read_record(refs: &[String], slice_atoms: &str, flags: ContentVisi
 }
 
 /// `continue read refs=ch_…:m3..m5,ch_…:m9 tools=true tool-results=false
-/// thinking=false subagents=false`: the read showing `runs` of the messages
-/// at `reference` that a budget omitted, with `slice_atoms`, such as
-/// ` match=B9 context=3`, and `flags`.
+/// thinking=false subagents=false`: the read of `refs`, the messages a
+/// budget omitted, with `slice_atoms`, such as ` match=B9 context=3`, and
+/// `flags`.
 pub(crate) fn continue_read_record(
-    reference: &str,
-    addresses: &MessageAddresses,
-    runs: &MessageRuns,
+    refs: &[String],
     slice_atoms: &str,
     flags: ContentVisibility,
 ) -> String {
     format!(
         "continue read refs={}{slice_atoms}{}\n",
-        runs.refs(reference, addresses).join(REF_SEPARATOR),
+        refs.join(REF_SEPARATOR),
         flags.recipe_atoms()
     )
 }

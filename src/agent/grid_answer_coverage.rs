@@ -394,8 +394,8 @@ fn budgeted_match_read_of_hidden_messages_names_kept_runs_and_continues_with_res
          s1:m1 hidden 06:00:06 subagent-messages=1\n\
          read ref=REF:m3..m4 match=plugin context=3 tools=false tool-results=true \
          thinking=false subagents=true\n\
-         continue read refs=REF:m5..m8 match=plugin context=3 tools=true tool-results=true \
-         thinking=false subagents=true\n",
+         continue read refs=REF:m5..m8 match=plugin context=3 tools=false tool-results=false \
+         thinking=false subagents=false\n",
     )]);
 }
 
@@ -531,17 +531,25 @@ fn budgeted_context_on_call_keeps_call_and_its_result_and_continues_with_rest() 
              m7 06:00:20 from=s2 call=m6.1\n\
              | The plugin starts from plugin.json.\n\
              s3:m1 hidden 06:00:30 subagent-messages=1\n\
-             continue read refs=REF:m3..m4,REF:s2:m1..m3 tools=true tool-results=true \
-             thinking=false subagents=true\n",
+             continue read refs=REF:m3..m4,REF:s2:m1..m3 tools=false tool-results=false \
+             thinking=false subagents=false\n",
         ),
     ]);
+    let unbudgeted = session.run("read REF:m2.1 -C 1");
     let budgeted = session.run("read REF:m2.1 -C 1 --budget 600");
     let continued = session.run_continue_read_record(&budgeted);
+    let omitted = [
+        "\nm1 user 06:00:00\n",
+        "\nm4 hidden 06:00:04 launches=s1 tools=1\n",
+        "\ns1:m1 hidden 06:00:06 subagent-messages=1\n",
+    ];
     assert!(
-        continued.contains("| INLINE_SUBAGENT_SENTINEL: the README describes the plugin.\n")
+        omitted
+            .iter()
+            .all(|record| unbudgeted.contains(record) && continued.contains(record))
             && !continued.contains("agent-error"),
-        "the continue read record of a budgeted read reads the message it leaves out:\n\
-         {budgeted}\n{continued}"
+        "the read its `continue read` record names prints the omitted messages as the read \
+         without a budget prints them:\n{unbudgeted}\n{budgeted}\n{continued}"
     );
 }
 

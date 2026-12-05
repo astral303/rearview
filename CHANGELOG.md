@@ -529,7 +529,11 @@
   reads the range and prints `hit-outside=m9` in the header.
   - A hit on a message containing a call's result is now inside a read of
     the call, such as `agent read <ref>:m2.1 --hit m3`.
-
+- Fix a continued `agent read` printing hidden tool calls, tool results and
+  sub-agent messages: about 7.5x as much text as under the read's own flags
+  (on one example read; a session of mostly prose gains little). The
+  `continue read` record now repeats the read's flags, and the continued
+  read prints those messages as `hidden` records.
 #### Claude Code
 
 - Fix the list's search matching the caveat before a slash command, `/clear`,

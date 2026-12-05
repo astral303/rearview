@@ -1385,7 +1385,9 @@ struct HiddenRun<'a> {
     /// `target=`.
     targets: Vec<Handle>,
     /// The read's flags and those that show its messages.
-    flags: ContentVisibility,
+    recipe_flags: ContentVisibility,
+    /// The read's flags alone.
+    read_flags: ContentVisibility,
     /// The zone its record shows its times in.
     zone: Zone,
     /// True in a `--match` read when its messages are hidden messages that
@@ -1432,7 +1434,8 @@ impl<'a> HiddenRun<'a> {
             subagent: first.subagent.clone(),
             launches: Vec::new(),
             targets: Vec::new(),
-            flags: visibility,
+            recipe_flags: visibility,
+            read_flags: visibility,
             zone,
             matched: first.matched,
             slice_continuation: None,
@@ -1452,7 +1455,7 @@ impl<'a> HiddenRun<'a> {
 
     fn push(&mut self, next: HiddenMessage<'a>) {
         self.last = next.message.ordinal;
-        self.flags.merge(next.flags);
+        self.recipe_flags.merge(next.flags);
         self.hidden.add(&next.hidden);
         self.times = [self.times, TimeSpan::of_message(next.message)]
             .into_iter()
@@ -2140,17 +2143,7 @@ fn truncated_outline(
         truncated.push_str(&messages.legend_records(&records[..keep]));
         truncated.push_str(&outline_records_text(&records[..keep], header.offset));
         if let Some(first_omitted) = records.get(keep) {
-            let omitted = messages.requested.between(
-                messages.ordinal(first_omitted.covers.start),
-                messages.ordinal(messages.len() - 1),
-            );
-            truncated.push_str(&continue_read_record(
-                &messages.resolved.reference.canonical(),
-                messages.addresses,
-                &omitted,
-                "",
-                messages.visibility,
-            ));
+            truncated.push_str(&messages.continue_read_record(first_omitted.covers.start));
         }
         truncated.push_str(&warning_records.concat());
         truncated
@@ -2183,6 +2176,13 @@ struct OutlineMessages<'a> {
     /// sub-agent's launch, messages and reports, or the whole session.
     requested: MessageRuns,
     visible: Vec<RenderedMessage<'a>>,
+    /// The message ordinal and calls of a call's address with `-B`, `-A` or
+    /// `-C`; `None` for another outline.
+    addressed_calls: Option<(usize, CallRange)>,
+    /// True at the index of each visible message a read of
+    /// `addressed_calls` prints: the record of the calls, and of each
+    /// message containing their results.
+    is_read_by_addressed_calls: Vec<bool>,
     /// The characters of the visible messages before each index.
     chars_before: Vec<usize>,
     times: RangeSpans,
@@ -2210,7 +2210,8 @@ struct OutlineMessages<'a> {
     header_offset: FixedOffset,
     /// The zone the outline shows its times in.
     zone: Zone,
-    /// The outline's flags. A read with them shows the outline's messages.
+    /// The flags the outline shows a message with outside a call's address
+    /// and its results.
     visibility: ContentVisibility,
 }
 
@@ -2250,24 +2251,32 @@ impl<'a> OutlineMessages<'a> {
             rendered.name_subagents(&index.subagents);
             Some(rendered)
         };
-        let visible: Vec<_> = requested
+        let addressed = options.addressed;
+        let (visible, is_read_by_addressed_calls): (Vec<_>, Vec<_>) = requested
             .into_iter()
             .flat_map(|message| {
                 let Some(calls) = request.call_in(message) else {
-                    return render(message, CallLines::Collapsed).into_iter().collect();
+                    let is_result = addressed
+                        .is_some_and(|addressed| addressed.are_answered_in(message, &index.links));
+                    return render(message, CallLines::Collapsed)
+                        .map(|rendered| (rendered, is_result))
+                        .into_iter()
+                        .collect();
                 };
                 // With `-B`, `-A` or `-C`, the calls' message prints its own
                 // record before theirs.
-                let rest = options
-                    .addressed
+                let rest = addressed
                     .and_then(|_| render(message, CallLines::Collapsed)?.without_calls(calls));
                 let alone = render(message, CallLines::Whole).map(|mut rendered| {
                     rendered.keep_calls_alone(calls);
                     rendered
                 });
-                rest.into_iter().chain(alone).collect::<Vec<_>>()
+                rest.map(|rendered| (rendered, false))
+                    .into_iter()
+                    .chain(alone.map(|rendered| (rendered, addressed.is_some())))
+                    .collect::<Vec<_>>()
             })
-            .collect();
+            .unzip();
         let chars_before = std::iter::once(0)
             .chain(visible.iter().scan(0, |total, message| {
                 *total += message.content.text.chars().count();
@@ -2328,8 +2337,41 @@ impl<'a> OutlineMessages<'a> {
             ),
             zone,
             visible,
-            visibility: request.options(options.base).visibility(),
+            addressed_calls: addressed.map(|addressed| (addressed.ordinal, addressed.calls)),
+            is_read_by_addressed_calls,
+            visibility: options.base.visibility(),
         }
+    }
+
+    /// The `continue read` record of the requested messages from the visible
+    /// message at `first` on, with the outline's flags. The ref of the
+    /// addressed calls replaces the omitted records of the calls and of
+    /// their results.
+    fn continue_read_record(&self, first: usize) -> String {
+        let omitted = self
+            .requested
+            .between(self.ordinal(first), self.ordinal(self.len() - 1));
+        let mut read_by_calls = BTreeSet::new();
+        let mut read_by_runs = BTreeSet::new();
+        for (message, &is_read_by_calls) in self.visible[first..]
+            .iter()
+            .zip(&self.is_read_by_addressed_calls[first..])
+        {
+            let ordinals = if is_read_by_calls {
+                &mut read_by_calls
+            } else {
+                &mut read_by_runs
+            };
+            ordinals.insert(message.message.ordinal);
+        }
+        let reference = self.resolved.reference.canonical();
+        let refs = match self.addressed_calls {
+            Some((ordinal, calls)) if !read_by_calls.is_empty() => omitted
+                .without(&read_by_calls.difference(&read_by_runs).copied().collect())
+                .refs_beside_calls(&reference, self.addresses, ordinal, calls),
+            _ => omitted.refs(&reference, self.addresses),
+        };
+        continue_read_record(&refs, "", self.visibility)
     }
 
     /// The legend record of each sub-agent whose messages `records` cover,
@@ -4191,9 +4233,8 @@ impl DaysBetweenEntries {
 const TRUNCATION_FLOOR_CHARS: usize = 200;
 
 /// A `continue read` record per conversation for the entries not in
-/// `selected`: each run of consecutive messages as one ref, `;` between
-/// refs, then the read's `--match` when it has one, then the
-/// flags that show every omitted entry.
+/// `selected`: each run of consecutive messages as one ref, `,` between
+/// refs, then the read's `--match` when it has one, then the read's flags.
 fn continuation_records(spans: &[EntrySpan<'_>], selected: &BTreeSet<usize>) -> Vec<String> {
     let mut groups: Vec<OverBudgetEntries<'_, '_>> = Vec::new();
     for (index, span) in spans.iter().enumerate() {
@@ -4220,9 +4261,9 @@ fn continuation_records(spans: &[EntrySpan<'_>], selected: &BTreeSet<usize>) -> 
         .iter()
         .map(|group| {
             continue_read_record(
-                &group.first.canonical,
-                group.first.conversation.addresses,
-                &group.runs,
+                &group
+                    .runs
+                    .refs(&group.first.canonical, group.first.conversation.addresses),
                 &group.first.slice_atoms,
                 group.flags,
             )
@@ -4240,7 +4281,7 @@ struct OverBudgetEntries<'s, 'a> {
 impl<'s, 'a> OverBudgetEntries<'s, 'a> {
     fn add(&mut self, span: &'s EntrySpan<'a>) {
         self.runs.push(span.first, span.last);
-        self.flags.merge(span.flags);
+        self.flags.merge(span.read_flags);
     }
 }
 
@@ -4258,7 +4299,10 @@ struct EntrySpan<'a> {
     /// The flags that show the entry's messages: the read's, and for a run
     /// of hidden messages those its messages need, or for a shown message
     /// whose only match is in a hidden part those that show the match.
-    flags: ContentVisibility,
+    recipe_flags: ContentVisibility,
+    /// The flags the read shows the entry's messages with, those of a
+    /// call's address included.
+    read_flags: ContentVisibility,
     /// True for an entry without content lines: a run of hidden messages,
     /// or a shown message whose only match is in a hidden part.
     is_hidden: bool,
@@ -4276,25 +4320,26 @@ impl<'a> EntrySpan<'a> {
         let conversation = entry.conversation();
         let reference = &conversation.resolved.reference;
         let continuation = entry.slice_continuation();
-        let (flags, is_hidden, matched) = match entry {
+        let (recipe_flags, read_flags, is_hidden, matched) = match entry {
             ReadEntry::Message { rendered, .. } => match rendered.hidden_match {
                 Some(match_flags) => {
                     let mut flags = rendered.visibility;
                     flags.merge(match_flags);
-                    (flags, true, true)
+                    (flags, rendered.visibility, true, true)
                 }
-                None => (rendered.visibility, false, false),
+                None => (rendered.visibility, rendered.visibility, false, false),
             },
-            ReadEntry::Hidden(run) => (run.flags, true, run.matched),
+            ReadEntry::Hidden(run) => (run.recipe_flags, run.read_flags, true, run.matched),
         };
         Self {
             matched,
+            read_flags,
             full_ref: reference.full_ref(),
             canonical: reference.canonical(),
             conversation,
             first: entry.first_ordinal(),
             last: continuation.map_or(entry.last_ordinal(), |continuation| continuation.through),
-            flags,
+            recipe_flags,
             is_hidden,
             slice_atoms: continuation
                 .map(|continuation| continuation.atoms.clone())
@@ -4349,7 +4394,7 @@ fn recipe_showing_hidden_entries<'s, 'a: 's>(
                 matched_in.push(request);
             }
         }
-        flags.merge(span.flags);
+        flags.merge(span.recipe_flags);
     }
     let first_span = first_span?;
     Some(HiddenEntriesRecipe {
@@ -6975,8 +7020,9 @@ mod tests {
             "{output}"
         );
         assert!(
-            output
-                .contains(":m3..m5 tools=true tool-results=true thinking=false subagents=false\n"),
+            output.contains(
+                ":m3..m5 tools=false tool-results=false thinking=false subagents=false\n"
+            ),
             "{output}"
         );
         assert!(output.contains("| answer\n"), "{output}");
@@ -7891,26 +7937,50 @@ mod tests {
         })
     }
 
-    /// The budget keeps the hit, m1, and omits the hidden run m2..m5 and
-    /// m6.
+    /// The budget keeps the hit, m1, and omits m2 to m5: the scout's launch,
+    /// its messages and the message sent to it, hidden without `--tools` and
+    /// `--subagents`, then its report and the reply. A read with `--tools`
+    /// keeps `tools=true`.
     #[test]
-    fn continue_read_record_names_flags_its_omitted_messages_need() {
-        let transcript = session_with_a_tool_run();
+    fn continue_read_record_repeats_the_reads_flags() {
+        let transcript = session_with_a_scout();
         let resolved = resolved("session.jsonl");
         let request = whole_session_request(&resolved, &transcript);
+        let continue_record = |flags: ProtocolOptions| {
+            let output = at_smallest_fitting_budget(|budget| {
+                let requests = std::slice::from_ref(&request);
+                let options = ProtocolOptions {
+                    budget: Some(budget),
+                    ..flags
+                };
+                format_read(requests, hit_on(1), None, options).unwrap()
+            });
+            assert!(output.contains("\nm1 user\n"), "{output}");
+            output
+                .lines()
+                .find(|line| line.starts_with("continue read "))
+                .unwrap_or_else(|| panic!("{output}"))
+                .to_owned()
+        };
 
-        let output = at_smallest_fitting_budget(|budget| {
-            let requests = std::slice::from_ref(&request);
-            format_read(requests, hit_on(1), None, with_budget(budget)).unwrap()
+        let without_flags = continue_record(options());
+        let with_tools = continue_record(ProtocolOptions {
+            tools: true,
+            ..options()
         });
 
-        assert!(output.contains("\nm1 user\n"), "{output}");
-        assert!(
-            output.ends_with(&format!(
-                "\ncontinue read refs={}:m2..m6 tools=true tool-results=true thinking=true subagents=false\n",
-                resolved.reference.canonical()
-            )),
-            "{output}"
+        let reference = resolved.reference.canonical();
+        assert_eq!(
+            without_flags,
+            format!(
+                "continue read refs={reference}:m2..m5 tools=false tool-results=false thinking=false subagents=false"
+            )
+        );
+        assert_eq!(
+            with_tools,
+            format!(
+                "continue read refs={reference}:m2..m5 tools=true tool-results=false thinking=false subagents=false"
+            )
         );
     }
 
@@ -7943,7 +8013,7 @@ mod tests {
         );
         assert!(
             output.ends_with(&format!(
-                "\ncontinue read refs={reference}:s1:m1..m3,{reference}:m4 tools=true tool-results=true thinking=false subagents=true\n"
+                "\ncontinue read refs={reference}:s1:m1..m3,{reference}:m4 tools=false tool-results=false thinking=false subagents=true\n"
             )),
             "{output}"
         );
@@ -11328,6 +11398,116 @@ mod tests {
             )),
             "{output}"
         );
+    }
+
+    /// m2.1 runs the tests and m3 contains its result; m5.1 checks the tree
+    /// and m6 contains its result; m4 and m7 are long texts.
+    fn call_then_four_messages() -> AgentTranscript {
+        use AgentMessageRole::{Assistant, User};
+        transcript(vec![
+            text_message(1, User, "Run the tests"),
+            message(
+                2,
+                Assistant,
+                vec![call_with_id("t", "Bash", "cargo test", source(Assistant))],
+            ),
+            message(3, User, vec![result_for("t", "passed", source(User))]),
+            text_message(4, Assistant, &"Checking the tree next. ".repeat(8)),
+            message(
+                5,
+                Assistant,
+                vec![call_with_id("u", "Bash", "git status", source(Assistant))],
+            ),
+            message(6, User, vec![result_for("u", "clean", source(User))]),
+            text_message(
+                7,
+                Assistant,
+                &"The tests pass and the tree is clean. ".repeat(8),
+            ),
+        ])
+    }
+
+    /// The `continue read` record of the outline of m2.1 with `-A 4` and
+    /// `flags`, at the largest budget that omits the record starting with
+    /// `omitted` and the records after it.
+    fn continue_record_of_call_outline_omitting(omitted: &str, flags: ProtocolOptions) -> String {
+        let transcript = call_then_four_messages();
+        let resolved = resolved("session.jsonl");
+        let request = ReadRequest {
+            range: Some(MessageRange::single(2)),
+            call: Some(CallRange::one(1)),
+            context_around_calls: Some(HitContext {
+                before: 0,
+                after: 4,
+            }),
+            ..whole_session_request(&resolved, &transcript)
+        };
+        let outline = |budget| {
+            let options = ProtocolOptions { budget, ..flags };
+            format_outline_with_warnings(&request, None, options, &[], written_at())
+                .expect("outline of m2.1 with -A 4")
+        };
+        let omitted_record = format!("\n{omitted} ");
+        let unbudgeted = outline(None);
+        assert!(unbudgeted.contains(&omitted_record), "{unbudgeted}");
+        let output = (100..unbudgeted.chars().count())
+            .rev()
+            .map(|budget| outline(Some(budget)))
+            .find(|output| output.ends_with('\n') && !output.contains(&omitted_record))
+            .unwrap_or_else(|| panic!("no budget omits {omitted}:\n{unbudgeted}"));
+        output
+            .lines()
+            .find(|line| line.starts_with("continue read "))
+            .unwrap_or_else(|| panic!("no continue read record:\n{output}"))
+            .to_owned()
+    }
+
+    /// The outline of m2.1 with `-A 4` prints a record for the call and one
+    /// for its result, and m4 to m7 by its flags: m5.1 and its result in m6
+    /// are hidden without `--tools` and `--tool-results`. The budget omits m4
+    /// to m7. An outline with `--tools` keeps `tools=true`.
+    #[test]
+    fn truncated_outline_continue_read_record_repeats_the_outlines_flags() {
+        let reference = resolved("session.jsonl").reference.canonical();
+
+        let without_flags = continue_record_of_call_outline_omitting("m4", options());
+        let with_tools = continue_record_of_call_outline_omitting(
+            "m4",
+            ProtocolOptions {
+                tools: true,
+                ..options()
+            },
+        );
+
+        assert_eq!(
+            without_flags,
+            format!(
+                "continue read refs={reference}:m4..m7 tools=false tool-results=false thinking=false subagents=false"
+            )
+        );
+        assert_eq!(
+            with_tools,
+            format!(
+                "continue read refs={reference}:m4..m7 tools=true tool-results=false thinking=false subagents=false"
+            )
+        );
+    }
+
+    /// A budget that omits the call's result m3, or the call's record and
+    /// its result, continues with the call's address, which shows the call
+    /// and its result, then m4 to m7 by the outline's flags.
+    #[test]
+    fn truncated_outline_continues_omitted_call_or_result_by_the_calls_address() {
+        let reference = resolved("session.jsonl").reference.canonical();
+        let expected = format!(
+            "continue read refs={reference}:m2.1,{reference}:m4..m7 tools=false tool-results=false thinking=false subagents=false"
+        );
+
+        let omitting_result = continue_record_of_call_outline_omitting("m3", options());
+        let omitting_call = continue_record_of_call_outline_omitting("m2.1", options());
+
+        assert_eq!(omitting_result, expected, "budget omitting m3");
+        assert_eq!(omitting_call, expected, "budget omitting m2.1");
     }
 
     #[test]
