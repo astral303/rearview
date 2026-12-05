@@ -172,6 +172,26 @@ fn stdout_of(output: &Output) -> String {
     String::from_utf8_lossy(&output.stdout).into_owned()
 }
 
+/// Skips the `protocol agent-progress` records that precede the error record
+/// on stderr when the command runs long enough for one to fall due.
+#[track_caller]
+fn assert_fails_with_error_record(output: &Output, record_start: &str) {
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        !output.status.success(),
+        "the command fails; stderr:\n{stderr}"
+    );
+    let first_record_after_progress = stderr
+        .lines()
+        .find(|line| !line.starts_with("protocol agent-progress "))
+        .unwrap_or_default();
+    assert!(
+        first_record_after_progress.starts_with(record_start),
+        "the first record after the progress records starts with {record_start:?} ({}); stderr:\n{stderr}",
+        output.status
+    );
+}
+
 /// A missing or leaked needle prints the output that was searched;
 /// `assert!(text.contains(needle))` alone prints neither.
 #[track_caller]
@@ -1290,18 +1310,16 @@ fn malformed_and_missing_refs_have_structured_stderr_and_nonzero_exit() {
     project(config.path());
 
     let invalid = run(config.path(), &["agent", "read", "ch_nothexxx"]);
-    assert!(!invalid.status.success());
     assert!(invalid.stdout.is_empty());
-    assert!(
-        String::from_utf8_lossy(&invalid.stderr)
-            .starts_with("protocol agent-error kind=invalid-ref ref=ch_nothexxx")
+    assert_fails_with_error_record(
+        &invalid,
+        "protocol agent-error kind=invalid-ref ref=ch_nothexxx",
     );
 
     let missing = run(config.path(), &["agent", "read", "ch_12345678"]);
-    assert!(!missing.status.success());
-    assert!(
-        String::from_utf8_lossy(&missing.stderr)
-            .starts_with("protocol agent-error kind=not-found ref=ch_12345678")
+    assert_fails_with_error_record(
+        &missing,
+        "protocol agent-error kind=not-found ref=ch_12345678",
     );
 }
 
@@ -1351,18 +1369,16 @@ fn target_transcript_and_range_failures_have_precise_kinds() {
         config.path(),
         &["agent", "read", &format!("{reference}:m99")],
     );
-    assert!(!range.status.success());
-    assert!(String::from_utf8_lossy(&range.stderr).starts_with(&format!(
-        "protocol agent-error kind=out-of-range ref={reference}"
-    )));
+    assert_fails_with_error_record(
+        &range,
+        &format!("protocol agent-error kind=out-of-range ref={reference}"),
+    );
 
     std::fs::write(&transcript, "{malformed\n").expect("malform transcript");
     let malformed = run(config.path(), &["agent", "read", &reference]);
-    assert!(!malformed.status.success());
-    assert!(
-        String::from_utf8_lossy(&malformed.stderr).starts_with(&format!(
-            "protocol agent-error kind=malformed-transcript ref={reference}"
-        ))
+    assert_fails_with_error_record(
+        &malformed,
+        &format!("protocol agent-error kind=malformed-transcript ref={reference}"),
     );
 }
 
@@ -1755,8 +1771,7 @@ fn agent_filesystem_failures_use_io_envelope() {
     std::fs::write(config.path().join("projects"), "not a directory").expect("write projects file");
 
     let output = run(config.path(), &["agent", "search", "--lexical", "needle"]);
-    assert!(!output.status.success());
-    assert!(String::from_utf8_lossy(&output.stderr).starts_with("protocol agent-error kind=io"));
+    assert_fails_with_error_record(&output, "protocol agent-error kind=io");
 }
 
 /// The passage store sits under `REARVIEW_CACHE_DIR` with the session
@@ -1995,13 +2010,7 @@ fn search_rejects_inverted_time_range() {
         ],
     );
 
-    assert!(!output.status.success());
-    assert!(
-        String::from_utf8_lossy(&output.stderr)
-            .starts_with("protocol agent-error kind=out-of-range"),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
+    assert_fails_with_error_record(&output, "protocol agent-error kind=out-of-range");
 }
 
 #[test]
