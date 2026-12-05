@@ -48,7 +48,7 @@ semantic search.
   conversation.
 - **Current session**: "Yes" means `agent search`, run from a shell inside one
   of the agent's sessions, leaves that session out; see
-  [Use rearview from an agent or script](#use-rearview-from-an-agent-or-script).
+  [Ignored sessions and the current session](#ignored-sessions-and-the-current-session).
 - Each agent's section under
   [Agent history search locations](#agent-history-search-locations) has the
   rest of its details.
@@ -249,6 +249,8 @@ Long units such as `30minutes`, `2days`, and `6months` also work. Units ignore
 case. `m` means minutes; `mo` means months. Date bounds include the full unit
 written, so `--before 2026-07-20` includes all of July 20.
 
+### See active filters and ignored sessions
+
 When the conversation list is filtered, `^L filters` appears next to the result
 count. Press `Ctrl+L` to see the active filters. `^L filters` and the `Ctrl+L`
 list also appear if an agent's sessions were ignored or not loaded, and show
@@ -331,56 +333,91 @@ summary mode.
 
 ### Navigate and copy messages
 
-You can navigate by focusing on one message, one tool call, one part of a call
-or one block of a message's text at a time. The rows in focus have a light
-background and a teal `▌` mark beside them. Inside an expanded tool run, the
-focused call has the `▌` mark and the rest of the run a dim `▏`. Inside a
-message, the focused block has the `▌` mark and the rest of the message the
-`▏`. A call has two parts, its invocation (the header and the rows under it)
-and its result; the focused part has the `▌` mark and the rest of the run the
-`▏`.
+Message navigation focuses one message, one tool call, one part of a call or
+one block of a message's text at a time. Step to the next message (`J` or `]`)
+or the previous one (`K` or `[`) to enter it, and leave it with `Esc`.
 
-- `J`/`K` or `]`/`[` enter message navigation and step between messages. In an
-  expanded run, they step directly between a message and the nearest call; they
-  do not stop on the whole run. Entering from above focuses the first call, and
-  entering from below focuses the last. Between messages and calls, one `K`
-  reverses one `J`. Once `→` has focused a block, they step between the
-  message's blocks, and inside a list between its items; past the first or last
-  block they step to the neighbouring message. Once `→` has focused a call's
-  invocation, they step between the invocation and the result; `K` from the
-  invocation and `J` from the result step to the stop before or after the call.
-- `Enter` expands or collapses the focused message's run.
-- `→` expands a focused message's run or a focused call's output within the run.
-  On a call with nothing left to expand, it focuses the call's invocation. On a
-  message with nothing left to expand, it focuses the message's first
-  block: a paragraph, heading, code block, quote, list or table. On a list, it
-  focuses the first item; on a message that is one list, it focuses the first
-  item at once. A message that is one paragraph, one heading or one table
-  ignores `→`: copying that block would copy the message.
-- `←` reverses one level: it moves focus from a part of a call to the call,
-  trims full call output, moves focus from a trimmed call to the whole run, or
-  collapses the focused run to one row. It moves focus from a list item to its
-  list, and from a block to its message. In a message that is one list, it
-  moves focus from an item to the message.
-- `y` copies the focused message as raw Markdown. On a call, it copies the
-  header, full input, and full result. On an invocation, it copies the text the
-  call carried, without the tool's label: a shell call's commands, a written
-  file's content, an edit's removed and added lines, a prompt or a read's path.
-  On a result, it copies the full result. When the whole run is focused, it
-  copies every call in that run. On a block, it copies the block: a code block
-  without its fences, a quote without its outer `>` marks, a list item without
-  its bullet or number, and any other block as Markdown. Outside message
-  navigation, it opens a conversation copy menu with ledger, plain, Markdown,
-  and JSONL formats.
-- `/` searches the conversation and focuses the message containing each match.
-  `n` and `N` move between matches; the status bar shows the current match and
-  total.
-- Scrolling moves focus to the content on screen, one call at a time through an
-  expanded run. When a focused block scrolls off screen, focus moves to the
-  nearest block on screen. When a focused part of a call scrolls off screen,
-  focus moves to the call while its other part is on screen, and otherwise to
-  the call on screen nearest that edge. A collapsed run has no calls to focus.
-- `Esc` leaves message navigation.
+The rows in focus have a light background and a teal mark (`▌`) beside them.
+While a call, a part of a call or a block is focused, the rest of its tool
+run or message has a dim mark (`▏`).
+
+#### Expand a tool run and focus its calls
+
+A call has two parts: its invocation (the header and the rows under it) and
+its result.
+
+| Focused          | Expand (`→`)                                                               | Collapse (`←`)                                                        |
+|------------------|----------------------------------------------------------------------------|-----------------------------------------------------------------------|
+| A tool run       | Expands the run and focuses its first call                                 | Collapses the run to one row                                          |
+| A call           | Shows its full output; with nothing left to expand, focuses its invocation | Truncates its full output; on a truncated call, focuses the whole run |
+| A part of a call | Does nothing                                                               | Focuses the call                                                      |
+
+The toggle key (`Enter`) expands or collapses the focused run or call.
+
+#### Focus a block of a message
+
+A block is a paragraph, heading, code block, quote, list or table.
+
+| Focused         | Expand (`→`)                                                                 | Collapse (`←`)              |
+|-----------------|------------------------------------------------------------------------------|-----------------------------|
+| A message       | Expands truncated text; with nothing left to expand, focuses its first block | Truncates the expanded text |
+| A list          | Focuses its first item                                                       | Focuses the message         |
+| A list item     | Does nothing                                                                 | Focuses its list            |
+| Any other block | Does nothing                                                                 | Focuses the message         |
+
+- A message that is one paragraph, one heading or one table doesn't have
+  blocks to focus: copying that block would copy the message.
+- In a message that is one list, expand (`→`) focuses the first item at once,
+  and collapse (`←`) moves the focus from an item to the message.
+
+#### Copy the focused message, call or block
+
+| Focused             | Copy (`y`) copies                                   |
+|---------------------|-----------------------------------------------------|
+| A message           | The message as raw Markdown                         |
+| A tool run          | Every call in the run                               |
+| A call              | Its header, full input and full result              |
+| A call's invocation | The text the call carried, without the tool's label |
+| A call's result     | The full result                                     |
+| A code block        | The block without its fences                        |
+| A quote             | The quote without its outer `>` marks               |
+| A list item         | The item without its bullet or number               |
+| Any other block     | The block as Markdown                               |
+
+The text a call carried is a shell call's commands, a written file's content,
+an edit's removed and added lines, a prompt or a read's path.
+
+Outside message navigation, copy (`y`) opens a conversation copy menu with
+ledger, plain, Markdown, and JSONL formats.
+
+#### Step between stops
+
+Next (`J` or `]`) and previous (`K` or `[`) step between messages, and each
+collapsed tool run is one stop. Between messages and calls, one `K` reverses
+one `J`.
+
+- **Through an expanded run:** they step one call at a time, directly between
+  a message and the nearest call, without a stop on the whole run. Entering
+  from above focuses the first call, and entering from below focuses the last.
+- **With a block focused:** they step between the message's blocks, and inside
+  a list between its items. Past the first or last block they step to the
+  neighbouring message.
+- **With a part of a call focused:** they step between the invocation and the
+  result. `K` from the invocation and `J` from the result step to the stop
+  before or after the call.
+
+#### Search and scroll
+
+- Search (`/`) finds text in the conversation and focuses the message
+  containing each match. Next match (`n`) and previous match (`N`) move
+  between matches; the status bar shows the current match and total.
+- Scrolling moves focus to the content on screen, one call at a time through
+  an expanded run.
+- When a focused block scrolls off screen, focus moves to the nearest block
+  on screen.
+- When a focused part of a call scrolls off screen, focus moves to the call
+  while its other part is on screen, and otherwise to the call on screen
+  nearest that edge.
 
 ### Show thinking and subagents
 
@@ -503,43 +540,6 @@ rearview delete-empty
 rearview delete-empty --local
 rearview delete-empty --yes
 ```
-
-### Print a selected ID or path
-
-Use `--show-id` or `--show-path`, then select a conversation with `Ctrl+O`.
-The list draws on standard error, and only the requested value goes to
-standard output, so command substitution captures that value alone:
-
-```sh
-claude --resume "$(rearview --show-id)"
-```
-
-Inside the viewer, press `I` to copy the session ID.
-
-### Print a sessions directory
-
-`--show-dir <agent>` skips the list; it prints the directory holding the
-agent's sessions for the current directory, and exits. The agent is `claude`,
-`kimi`, `grok`, `pi` or `omp`; Codex and OpenCode store no sessions directory
-per working directory, and `--show-dir` refuses them.
-
-`--show-all-dirs` prints one line per agent instead: the agent, `: `, and the
-path. The path follows the first space:
-
-```sh
-rearview --show-all-dirs | cut -d' ' -f2-
-```
-
-Both flags look for sessions recorded in, nearest first:
-
-- the current directory;
-- each parent up to the repository's top level;
-- from a linked worktree, the main checkout's top level.
-
-Outside a repository, only the current directory counts. `--show-dir` fails
-when the agent stores no session for any of them. `--show-all-dirs` leaves
-such an agent out, warns on standard error of an agent it could not look up,
-and fails when it prints no line.
 
 ## Agent history search locations
 
@@ -799,12 +799,7 @@ transcripts. See the skill for setup and commands.
 
 <img alt="Claude using the rearview agent protocol" src="https://raw.githubusercontent.com/astral303/rearview/main/meta/agent-protocol.webp" />
 
-For scripts, `--plain` writes the selected conversation as simple
-`Role: content` text:
-
-```sh
-rearview --plain > conversation.txt
-```
+### Search with `agent search`
 
 Use the agent-oriented search command when a tool needs to search without the
 interactive browser:
@@ -822,18 +817,14 @@ reports how many matched and how many it searched. When matching sessions are
 left unsearched, a `continue search offset=N` record names the `--offset` that
 searches the next ones; for hybrid search that next search is lexical.
 
-`agent search` and `agent sessions` output can carry `ignored` warnings: for
-sessions an agent stored in a form `rearview` does not read, and for an agent's
-session state database being busy or unreadable, after which no sessions from
-that agent are shown for that launch. The warning's detail names the agent and
-the reason.
-
 Semantic and hybrid `agent search` and `agent within` rank the passages the
 session list's semantic search embeds. `agent search` catches up the semantic
 index for up to 2 seconds before it answers, `agent within` for up to 32
 passages, and each reports the passages still missing as a `partial-index`
 warning. `rearview --generate-semantic-cache` catches up in one run. The list's
 semantic search catches up while the list is open in semantic mode.
+
+### List sessions with `agent sessions`
 
 `agent sessions` lists sessions without a query, newest first by their last
 message:
@@ -851,6 +842,14 @@ message:
 rearview agent sessions --since 1d --local
 ```
 
+### Ignored sessions and the current session
+
+`agent search` and `agent sessions` output can carry `ignored` warnings: for
+sessions an agent stored in a form `rearview` does not read, and for an agent's
+session state database being busy or unreadable, after which no sessions from
+that agent are shown for that launch. The warning's detail names the agent and
+the reason.
+
 `agent search` and `agent sessions` run from a shell inside a session leave
 that session out of their results, and `agent search` also leaves it out of
 the `partial-index` warning's count of passages missing from the semantic
@@ -859,8 +858,51 @@ index. This applies to the agents marked in the **Current session** column of
 Pass `--include-current-session` to include it. Sessions of other agents,
 and other sessions running at the same time, stay in.
 
-Use `--show-id` or `--show-path` when another command needs the selected
-session's identifier or file path.
+### Print a conversation as plain text
+
+For scripts, `--plain` writes the selected conversation as simple
+`Role: content` text:
+
+```sh
+rearview --plain > conversation.txt
+```
+
+### Print a selected ID or path
+
+Use `--show-id` or `--show-path`, then select a conversation with `Ctrl+O`.
+The list draws on standard error, and only the requested value goes to
+standard output, so command substitution captures that value alone:
+
+```sh
+claude --resume "$(rearview --show-id)"
+```
+
+Inside the viewer, press `I` to copy the session ID.
+
+### Print a sessions directory
+
+`--show-dir <agent>` skips the list; it prints the directory holding the
+agent's sessions for the current directory, and exits. The agent is `claude`,
+`kimi`, `grok`, `pi` or `omp`; Codex and OpenCode store no sessions directory
+per working directory, and `--show-dir` refuses them.
+
+`--show-all-dirs` prints one line per agent instead: the agent, `: `, and the
+path. The path follows the first space:
+
+```sh
+rearview --show-all-dirs | cut -d' ' -f2-
+```
+
+Both flags look for sessions recorded in, nearest first:
+
+- the current directory;
+- each parent up to the repository's top level;
+- from a linked worktree, the main checkout's top level.
+
+Outside a repository, only the current directory counts. `--show-dir` fails
+when the agent stores no session for any of them. `--show-all-dirs` leaves
+such an agent out, warns on standard error of an agent it could not look up,
+and fails when it prints no line.
 
 ## Upgrade from claude-history
 
