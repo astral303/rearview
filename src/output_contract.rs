@@ -614,7 +614,7 @@ fn read_records_of(reference: &str, agent: &str) -> String {
     ]);
     run(&["agent", "read", reference, "--match", "answer", "-C", "0"]);
     run(&[
-        "agent", "read", reference, "--match", "the", "-C", "0", "--budget", "800",
+        "agent", "read", reference, "--match", "the", "-C", "0", "--budget", "950",
     ]);
     run(&["agent", "read", reference, "--match", "zzqqxx"]);
     run(&["agent", "read", reference, "--match", "zzqq|xxyy"]);
@@ -657,7 +657,7 @@ fn read_records_of(reference: &str, agent: &str) -> String {
         "--hit",
         &format!("{reference}:m5"),
         "--budget",
-        "700",
+        "740",
     ]);
     let budgeted = run(&["agent", "read", reference, "--budget", "900"]);
     if let Some(continued) = continue_read_args(&budgeted) {

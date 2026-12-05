@@ -155,6 +155,8 @@ the protocol adds it here, in the same pull request:
     record without content lines. It counts both in
     `hidden-matched-messages=`. A message with a match in a shown part
     prints that match.
+  - Hidden sub-agent messages after a session's own message print one
+    `hidden` record per sub-agent, however their messages interleave.
 - **A command the agent can compose works.** rearview runs it, or gives the
   nearest useful answer and reports what it did:
   - Every command that accepts a ref accepts every address a command
@@ -196,10 +198,14 @@ the protocol adds it here, in the same pull request:
     `match=cargo%20test` is `--match "cargo test"`, percent-encoded. A recipe
     of a sliced read repeats its slice.
   - A continuation repeats its command's own flags: the continued read
-    prints hidden messages as `hidden` records. Limit:
-    - A sub-agent's ref in the record prints that sub-agent's messages
-      under `subagents=false`. The record names such a ref when the output
-      is truncated between a launch and the sub-agent's hidden messages.
+    prints hidden messages as `hidden` records, and the omitted part as
+    the read without a budget prints it. A page doesn't end between a
+    session's own message and the `hidden` records of the sub-agent
+    messages after it: a sub-agent's ref would show those messages.
+    Limit:
+    - A truncated read of a sub-agent's ref continues with the report's
+      ref, such as `<ref>:m7`. That ref also reads the sub-agent messages
+      after the report, such as a fork's `s3:m1`.
   - A clear request that cannot be met exactly gets what exists and a
     record of the difference: a range that ends past the last message is
     read or searched to the last message, and `last=` names that message. A

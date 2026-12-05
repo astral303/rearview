@@ -1,8 +1,8 @@
 //! The whole output of the agent commands of the agent command grid, parsed
 //! as the binary parses them and run through [`AgentService`] on the Claude
-//! Code every-record session. The test's current date is in December,
-//! in US Eastern Time (`-05:00`); the session was written in September
-//! (`-04:00`).
+//! Code every-record session; one test reads every agent's. The test's
+//! current date is in December, in US Eastern Time (`-05:00`); the session
+//! was written in September (`-04:00`).
 
 use crate::agent::service::AgentService;
 use crate::agent::test_support::{atom, percent_decoded, without_ignored_flag_records};
@@ -10,24 +10,31 @@ use crate::cache_file::test_support::TemporaryCacheDirectory;
 use crate::clock::{TestClock, Zone};
 use crate::history;
 use crate::history::provider::SessionStorage;
-use crate::history::provider::contract_tests::{kept_storage_under, registered_fixtures};
+use crate::history::provider::contract_tests::{
+    ProviderFixture, kept_storage_under, registered_fixtures,
+};
 use std::sync::Arc;
 
-/// The Claude Code every-record session in a session cache, and the
-/// reference `agent sessions` prints for it.
-struct ClaudeSession {
+/// An agent's every-record session in a session cache, and the reference
+/// `agent sessions` prints for it; [`Self::new`] builds Claude Code's.
+struct EveryRecordSession {
     storage: &'static dyn SessionStorage,
     cache: TemporaryCacheDirectory,
     reference: String,
     _home: tempfile::TempDir,
 }
 
-impl ClaudeSession {
+impl EveryRecordSession {
     fn new() -> Self {
         let fixture = registered_fixtures()
             .into_iter()
             .find(|fixture| fixture.provider().source() == history::Source::Claude)
             .expect("Claude Code has a registered fixture");
+        Self::of(fixture)
+    }
+
+    /// The every-record session of `fixture`, any agent's.
+    fn of(fixture: &'static dyn ProviderFixture) -> Self {
         let home = tempfile::tempdir().unwrap();
         fixture.write_every_record_session(home.path(), &fixture.every_record_session());
         let mut session = Self {
@@ -64,31 +71,38 @@ impl ClaudeSession {
 
     /// [`Self::run_read_record`] of the `continue read` record of `output`.
     fn run_continue_read_record(&self, output: &str) -> String {
-        let record = output
-            .lines()
-            .find_map(|line| line.strip_prefix("continue "))
+        let record = continue_read_record(output)
             .unwrap_or_else(|| panic!("the output ends with a continue read record:\n{output}"));
         self.run_recipe(record)
     }
 
-    /// The output of `record`, a `read` recipe, as an `agent read` command:
-    /// `refs=` as one argument, each `match=` decoded into a `--match`.
+    /// [`Self::run_words`] of the [`recipe_words`] of `record`.
     fn run_recipe(&self, record: &str) -> String {
-        let mut words = vec!["read".to_owned()];
-        for field in record.split_whitespace().skip(1) {
-            let (name, value) = field.split_once('=').unwrap();
-            match (name, value) {
-                ("ref" | "refs", refs) => words.push(refs.to_owned()),
-                ("hit", hit) => words.extend(["--hit".to_owned(), hit.to_owned()]),
-                ("match", text) => words.extend(["--match".to_owned(), percent_decoded(text)]),
-                ("context", lines) => words.extend(["--context".to_owned(), lines.to_owned()]),
-                ("lines", range) => words.extend(["--lines".to_owned(), range.to_owned()]),
-                (flag, "true") => words.push(format!("--{flag}")),
-                (_, "false") => {}
-                _ => panic!("the test reads each atom of {record}"),
-            }
-        }
+        let words = recipe_words(record);
         self.run_words(&words.iter().map(String::as_str).collect::<Vec<_>>())
+    }
+
+    /// The pages of `command` under `--budget budget`: its output, then the
+    /// output of the `continue read` record of each page under the same
+    /// budget, until a page doesn't contain one.
+    fn pages(&self, command: &str, budget: usize) -> Vec<String> {
+        const MAX_PAGES: usize = 10;
+        let mut pages = vec![self.run(&format!("{command} --budget {budget}"))];
+        while let Some(record) = pages
+            .last()
+            .and_then(|page| continue_read_record(page))
+            .map(str::to_owned)
+        {
+            assert!(
+                pages.len() < MAX_PAGES,
+                "the pages of {command} end at --budget {budget}:\n{}",
+                pages.join("\n")
+            );
+            let mut words = recipe_words(&record);
+            words.extend(["--budget".to_owned(), budget.to_string()]);
+            pages.push(self.run_words(&words.iter().map(String::as_str).collect::<Vec<_>>()));
+        }
+        pages
     }
 
     /// [`Self::run`] of the command's words. A command that doesn't parse
@@ -158,6 +172,67 @@ impl ClaudeSession {
     }
 }
 
+/// The first `continue read` record of `output`, after `continue `. A read
+/// of one conversation prints one at most.
+fn continue_read_record(output: &str) -> Option<&str> {
+    output
+        .lines()
+        .find_map(|line| line.strip_prefix("continue "))
+}
+
+/// The words of `record`, a `read` recipe, as an `agent read` command:
+/// `refs=` as one argument, each `match=` decoded into a `--match`.
+fn recipe_words(record: &str) -> Vec<String> {
+    let mut words = vec!["read".to_owned()];
+    for field in record.split_whitespace().skip(1) {
+        let (name, value) = field.split_once('=').unwrap();
+        match (name, value) {
+            ("ref" | "refs", refs) => words.push(refs.to_owned()),
+            ("hit", hit) => words.extend(["--hit".to_owned(), hit.to_owned()]),
+            ("match", text) => words.extend(["--match".to_owned(), percent_decoded(text)]),
+            ("context", lines) => words.extend(["--context".to_owned(), lines.to_owned()]),
+            ("lines", range) => words.extend(["--lines".to_owned(), range.to_owned()]),
+            (flag, "true") => words.push(format!("--{flag}")),
+            (_, "false") => {}
+            _ => panic!("the test reads each atom of {record}"),
+        }
+    }
+    words
+}
+
+/// The records of `output` naming messages, `m5 …` or `s2:m1..m3 hidden …`,
+/// without their content lines and without `calls=`. A `hidden` record names
+/// the calls its results answer when the read doesn't contain them, and the
+/// calls a page contains depend on the message it starts at.
+fn message_records(output: &str) -> Vec<String> {
+    output
+        .lines()
+        .filter(|line| {
+            let mut chars = line.chars();
+            matches!(chars.next(), Some('m' | 's'))
+                && chars.next().is_some_and(|second| second.is_ascii_digit())
+        })
+        .map(|record| {
+            record
+                .split(' ')
+                .filter(|atom| !atom.starts_with("calls="))
+                .collect::<Vec<_>>()
+                .join(" ")
+        })
+        .collect()
+}
+
+/// True when `output` prints text of the fixture's sub-agents.
+fn prints_subagent_text(output: &str) -> bool {
+    [
+        "INLINE_SUBAGENT_SENTINEL",
+        "SPLICED_SUBAGENT_SENTINEL",
+        "FORKED_SUBAGENT_SENTINEL",
+    ]
+    .iter()
+    .any(|sentinel| output.contains(sentinel))
+}
+
 /// A `--match` read prints the `hidden` records of the hidden messages that
 /// match, in runs of consecutive ones, counts them in
 /// `hidden-matched-messages=`, and leaves out the other hidden messages.
@@ -166,7 +241,7 @@ impl ClaudeSession {
 /// a hidden message ends with that record carrying `lines=`.
 #[test]
 fn match_and_lines_reads_name_hidden_messages_they_slice() {
-    let session = ClaudeSession::new();
+    let session = EveryRecordSession::new();
     let hidden_plugin_records = "\
         subagent s1 type=general-purpose launch=m4 span=s1:m1 report=m5 : Read the README\n\
         subagent s2 type=Explore launch=m6 span=s2:m1..m3 report=m7 : Check how the plugin starts\n\
@@ -233,7 +308,7 @@ fn match_and_lines_reads_name_hidden_messages_they_slice() {
 /// match.
 #[test]
 fn match_read_record_names_encoded_texts_of_read_showing_hidden_matches() {
-    let session = ClaudeSession::new();
+    let session = EveryRecordSession::new();
     let read = session.run_words(&[
         "read",
         "REF:m2..m8",
@@ -261,7 +336,7 @@ fn match_read_record_names_encoded_texts_of_read_showing_hidden_matches() {
 /// `hidden` record, and its `read` record adds the flag that shows the part.
 #[test]
 fn match_read_finds_line_in_part_of_hidden_message_with_text() {
-    let session = ClaudeSession::new();
+    let session = EveryRecordSession::new();
     session.assert_prints(&[(
         "read REF:m6..m7 --match SUBAGENT_THINKING_SENTINEL",
         "protocol agent-read cut=none chars=20000 policy=text over-budget=none \
@@ -294,7 +369,7 @@ fn match_read_finds_line_in_part_of_hidden_message_with_text() {
 /// the slice, with the flag that shows the match; that read shows it.
 #[test]
 fn match_read_prints_record_of_shown_message_matching_in_hidden_part() {
-    let session = ClaudeSession::new();
+    let session = EveryRecordSession::new();
     let header = |matched| {
         format!(
             "protocol agent-read cut=none chars=20000 policy=text over-budget=none \
@@ -355,7 +430,7 @@ fn match_read_prints_record_of_shown_message_matching_in_hidden_part() {
 /// in the rest of the call's message.
 #[test]
 fn match_read_prints_slice_of_shown_match_beside_hidden_one_and_nothing_outside_call() {
-    let session = ClaudeSession::new();
+    let session = EveryRecordSession::new();
     session.assert_prints(&[
         (
             "read REF:m2 --match SENTINEL",
@@ -381,7 +456,7 @@ fn match_read_prints_slice_of_shown_match_beside_hidden_one_and_nothing_outside_
 /// keeps and the `continue read` record of the messages it leaves out.
 #[test]
 fn budgeted_match_read_of_hidden_messages_names_kept_runs_and_continues_with_rest() {
-    let session = ClaudeSession::new();
+    let session = EveryRecordSession::new();
     session.assert_prints(&[(
         "read REF:m2..m8 --match plugin --budget 800",
         "protocol agent-read cut=tail chars=800 full=940 policy=text over-budget=m5..m8 \
@@ -406,7 +481,7 @@ fn budgeted_match_read_of_hidden_messages_names_kept_runs_and_continues_with_res
 /// sub-agent's, and for a call with its result in its own message.
 #[test]
 fn context_on_call_adds_its_message_and_messages_around_call_and_its_result() {
-    let session = ClaudeSession::new();
+    let session = EveryRecordSession::new();
     let m1_to_m3 = "\
         m1 user 06:00:00\n\
         | USER_TEXT_SENTINEL: check the plugin's files and how it starts\n\
@@ -482,7 +557,7 @@ fn context_on_call_adds_its_message_and_messages_around_call_and_its_result() {
 /// prints both.
 #[test]
 fn tail_on_call_counts_call_and_its_result_as_one() {
-    let session = ClaudeSession::new();
+    let session = EveryRecordSession::new();
     let differing = differing_outputs(
         &session,
         &[
@@ -495,11 +570,12 @@ fn tail_on_call_counts_call_and_its_result_as_one() {
 
 /// A read of a call with `-B` or `-C`, under a budget the messages around
 /// the call don't fit, keeps the call and its result, and its `continue
-/// read` record reads the messages it leaves out. The sub-agent messages
-/// between a call and its result are left out first: m6.1's s2:m1..m3.
+/// read` record reads the messages it leaves out. The `hidden` record of the
+/// sub-agent messages between a call and its result is kept with the call:
+/// m6.1's s2:m1..m3.
 #[test]
 fn budgeted_context_on_call_keeps_call_and_its_result_and_continues_with_rest() {
-    let session = ClaudeSession::new();
+    let session = EveryRecordSession::new();
     session.assert_prints(&[
         (
             "read REF:m14.1 -B 4 --budget 524",
@@ -518,21 +594,23 @@ fn budgeted_context_on_call_keeps_call_and_its_result_and_continues_with_rest() 
         ),
         (
             "read REF:m6.1 -B 3 --budget 882",
-            "protocol agent-read cut=head+hit chars=882 full=971 policy=text+tools+tool-results \
-             over-budget=m3..m4,s2:m1..m3 tz=-04:00 hidden-tool-results=1 \
-             hidden-subagent-messages=1\n\
+            "protocol agent-read cut=head chars=882 full=971 policy=text+tools+tool-results \
+             over-budget=m3..m4 tz=-04:00 hidden-tool-results=1 hidden-subagent-messages=4\n\
              CONVERSATION\n\
+             subagent s2 type=Explore launch=m6 span=s2:m1..m3 report=m7 : Check how the \
+             plugin starts\n\
              subagent s3 type=fork span=s3:m1 : fork\n\
              day 2026-09-01\n\
              m5 hidden 06:00:07 tool-results=1 calls=m4.1\n\
              m6.1 06:00:08 launches=s2 result=m7\n\
              | Agent (Explore): Check how the plugin starts\n\
              | LAUNCH_PROMPT_SENTINEL: check how the plugin starts\n\
+             s2:m1..m3 hidden 06:00:12..06:00:16 subagent-messages=3\n\
              m7 06:00:20 from=s2 call=m6.1\n\
              | The plugin starts from plugin.json.\n\
              s3:m1 hidden 06:00:30 subagent-messages=1\n\
-             continue read refs=REF:m3..m4,REF:s2:m1..m3 tools=false tool-results=false \
-             thinking=false subagents=false\n",
+             continue read refs=REF:m3..m4 tools=false tool-results=false thinking=false \
+             subagents=false\n",
         ),
     ]);
     let unbudgeted = session.run("read REF:m2.1 -C 1");
@@ -561,7 +639,7 @@ fn budgeted_context_on_call_keeps_call_and_its_result_and_continues_with_rest() 
 #[test]
 fn context_on_call_keeps_each_record_of_its_read_and_outline() {
     use crate::agent::test_support::records_left_out;
-    let session = ClaudeSession::new();
+    let session = EveryRecordSession::new();
     let mut left_out = Vec::new();
     let mut not_added = Vec::new();
     for command in ["read", "outline"] {
@@ -599,7 +677,7 @@ fn context_on_call_keeps_each_record_of_its_read_and_outline() {
 /// results of the call alone.
 #[test]
 fn context_on_call_and_message_refs_shows_calls_of_call_alone() {
-    let session = ClaudeSession::new();
+    let session = EveryRecordSession::new();
     session.assert_prints(&[(
         "read REF:m2.1 REF:m15 -C 1",
         "protocol agent-read cut=none chars=20000 policy=text+tools+tool-results \
@@ -629,7 +707,7 @@ fn context_on_call_and_message_refs_shows_calls_of_call_alone() {
 /// numbers them.
 #[test]
 fn call_address_names_call_and_its_result_on_outline_within_and_match() {
-    let session = ClaudeSession::new();
+    let session = EveryRecordSession::new();
     session.assert_prints(&[
         (
             "outline REF:m2.1",
@@ -682,7 +760,7 @@ fn call_address_names_call_and_its_result_on_outline_within_and_match() {
 /// the call and its result on `read`, `outline` and `within`.
 #[test]
 fn printed_call_addresses_run_on_every_command() {
-    let session = ClaudeSession::new();
+    let session = EveryRecordSession::new();
     let read = session.run("read REF:m2..m8");
     let calls = read
         .lines()
@@ -717,7 +795,7 @@ fn printed_call_addresses_run_on_every_command() {
 /// a hit of `within` of the call, with its line and `origin=`.
 #[test]
 fn within_of_call_finds_result_in_calls_own_message() {
-    let session = ClaudeSession::new();
+    let session = EveryRecordSession::new();
     session.assert_prints(&[(
         "within REF:m14.1 DIRECTORY_LISTING_SENTINEL --mode lexical",
         "protocol agent-within mode=lexical cut=none chars=6000 policy=per-hit hits=1 \
@@ -740,7 +818,7 @@ fn within_of_call_finds_result_in_calls_own_message() {
 /// of the call, and a `--match` read of the call doesn't show it.
 #[test]
 fn call_address_leaves_out_rest_of_its_message() {
-    let session = ClaudeSession::new();
+    let session = EveryRecordSession::new();
     let within = session.run("within REF:m2.1 ASSISTANT_TEXT_SENTINEL --mode lexical");
     assert!(
         within.starts_with(
@@ -759,7 +837,7 @@ fn call_address_leaves_out_rest_of_its_message() {
 /// does.
 #[test]
 fn range_of_one_call_names_what_the_call_names() {
-    let session = ClaudeSession::new();
+    let session = EveryRecordSession::new();
     session.assert_prints(&[(
         "read REF:m2.1..1",
         "protocol agent-read cut=none chars=20000 policy=text+tools+tool-results over-budget=none \
@@ -793,7 +871,7 @@ fn range_of_one_call_names_what_the_call_names() {
 /// `within`, as `--anchor` does on each.
 #[test]
 fn anchor_after_ref_names_its_message_on_every_command() {
-    let session = ClaudeSession::new();
+    let session = EveryRecordSession::new();
     session.assert_prints(&[
         (
             "outline REF:ma_cb848a543e3d8e2d",
@@ -856,7 +934,7 @@ fn anchor_after_ref_names_its_message_on_every_command() {
 /// `read`, `outline` and `within`, as `--anchor` does.
 #[test]
 fn printed_anchors_run_after_ref_on_every_command() {
-    let session = ClaudeSession::new();
+    let session = EveryRecordSession::new();
     let hits = session.run("within REF plugin --mode lexical");
     let anchors = hits
         .lines()
@@ -895,7 +973,7 @@ fn printed_anchors_run_after_ref_on_every_command() {
 /// how the second reads.
 #[test]
 fn anchor_or_call_beside_another_ref_doesnt_change_how_it_reads() {
-    let session = ClaudeSession::new();
+    let session = EveryRecordSession::new();
     let m9 = |command: &str| {
         let output = session.run(command);
         output
@@ -922,7 +1000,7 @@ fn anchor_or_call_beside_another_ref_doesnt_change_how_it_reads() {
 /// naming `read`.
 #[test]
 fn read_reads_list_of_refs_in_one_argument() {
-    let session = ClaudeSession::new();
+    let session = EveryRecordSession::new();
     let m3_and_m5 = "protocol agent-read cut=none chars=20000 policy=text over-budget=none \
                      tz=-04:00 hidden-tool-results=2\n\
                      CONVERSATION\n\
@@ -954,13 +1032,13 @@ fn read_reads_list_of_refs_in_one_argument() {
             && recipe.contains("\nm5 06:00:07 from=s1 call=m4.1 tool=Task\n"),
         "the printed refs=, as one argument, reads both refs:\n{recipe}"
     );
-    let budgeted = session.run("read REF:m1..m8 --hit REF:m5 --budget 700");
+    let budgeted = session.run("read REF:m1..m8 --hit REF:m5 --budget 740");
     let continued = session.run_continue_read_record(&budgeted);
     assert!(
         budgeted.contains(&format!(
-            "\ncontinue read refs={0}:m1..m4,{0}:s2:m1..m3,{0}:m7..m8 ",
+            "\ncontinue read refs={0}:m1..m4,{0}:m7..m8 ",
             session.reference
-        )) && ["\nm1 user ", "\ns2:m1 ", "\nm7 "]
+        )) && ["\nm1 user ", "\nm7 "]
             .iter()
             .all(|record| continued.contains(record)),
         "the continue read record's refs=, as one argument, reads each ref:\n{budgeted}\n{continued}"
@@ -973,7 +1051,7 @@ fn read_reads_list_of_refs_in_one_argument() {
 /// parser's usage text.
 #[test]
 fn flag_of_another_command_and_refs_on_outline_print_typed_errors() {
-    let session = ClaudeSession::new();
+    let session = EveryRecordSession::new();
     session.assert_prints(&[
         (
             "read REF --top 3",
@@ -1010,7 +1088,7 @@ fn flag_of_another_command_and_refs_on_outline_print_typed_errors() {
 /// call.
 #[test]
 fn lines_on_call_names_reads_of_its_messages() {
-    let session = ClaudeSession::new();
+    let session = EveryRecordSession::new();
     let error = |detail: &str| {
         format!(
             "protocol agent-error kind=invalid-ref ref=command detail={}\n",
@@ -1090,7 +1168,7 @@ fn lines_on_call_names_reads_of_its_messages() {
 /// The `budget-too-small` error names the smallest budget printing output.
 #[test]
 fn budget_too_small_names_smallest_budget_printing_output() {
-    let session = ClaudeSession::new();
+    let session = EveryRecordSession::new();
     session.assert_prints(&[(
         "outline REF --budget 507",
         "protocol agent-error kind=budget-too-small minimum=508 \
@@ -1104,7 +1182,7 @@ fn budget_too_small_names_smallest_budget_printing_output() {
 /// budget one below it prints the same error.
 #[test]
 fn minimum_budget_prints_output_and_one_below_it_doesnt() {
-    let session = ClaudeSession::new();
+    let session = EveryRecordSession::new();
     let mut wrong = Vec::new();
     for command in [
         "sessions --all",
@@ -1177,7 +1255,7 @@ fn minimum_budget_prints_output_and_one_below_it_doesnt() {
 /// shows, and `within` searches the last N a read with every flag shows.
 #[test]
 fn tail_outlines_and_searches_last_messages_read_shows() {
-    let session = ClaudeSession::new();
+    let session = EveryRecordSession::new();
     session.assert_prints(&[
         (
             "outline REF --tail 3",
@@ -1224,7 +1302,7 @@ fn tail_outlines_and_searches_last_messages_read_shows() {
 /// recipes the hits print run.
 #[test]
 fn tail_on_outline_and_within_covers_messages_read_tail_reads() {
-    let session = ClaudeSession::new();
+    let session = EveryRecordSession::new();
     let every_flag = "--tools --tool-results --thinking --subagents";
     let without_conversation = |output: String| {
         output
@@ -1307,7 +1385,7 @@ fn tail_on_outline_and_within_covers_messages_read_tail_reads() {
 /// output from that of `messages`, the address of the messages the tail
 /// covers, apart from `messages-in-window=`; and that count from the count
 /// without `--tail`, since it counts the window's messages before the tail.
-fn tail_differences(session: &ClaudeSession, tail: &str, messages: &str) -> Vec<String> {
+fn tail_differences(session: &EveryRecordSession, tail: &str, messages: &str) -> Vec<String> {
     let (output, expected) = (session.run(tail), session.run(messages));
     let untailed = without_tail(tail);
     let untailed_output = session.run(&untailed);
@@ -1372,7 +1450,7 @@ fn is_window_count(atom: &str) -> bool {
 /// ref prints with it, on every command.
 #[test]
 fn anchor_flag_beside_tail_prints_what_anchor_address_prints() {
-    let session = ClaudeSession::new();
+    let session = EveryRecordSession::new();
     let differing = differing_outputs(
         &session,
         &[
@@ -1397,7 +1475,7 @@ fn anchor_flag_beside_tail_prints_what_anchor_address_prints() {
 /// after the first it counts: its report.
 #[test]
 fn tail_of_sub_agent_covers_its_report() {
-    let session = ClaudeSession::new();
+    let session = EveryRecordSession::new();
     session.assert_prints(&[
         (
             "outline REF:s2 --tail 1",
@@ -1432,7 +1510,7 @@ fn tail_of_sub_agent_covers_its_report() {
 /// `sessions --top N` lists N sessions, as `-n N` does.
 #[test]
 fn sessions_top_lists_as_many_sessions_as_limit() {
-    let session = ClaudeSession::new();
+    let session = EveryRecordSession::new();
     session.assert_prints(&[(
         "sessions --all --top 1",
         "protocol agent-sessions cut=none chars=6000 tz=-04:00\n\
@@ -1454,7 +1532,7 @@ fn sessions_top_lists_as_many_sessions_as_limit() {
 /// before a `budget-too-small` or `not-found` error.
 #[test]
 fn flags_without_effect_print_ignored_flag_warnings() {
-    let session = ClaudeSession::new();
+    let session = EveryRecordSession::new();
     session.assert_prints(&[
         (
             "sessions --mode semantic -B 2",
@@ -1532,7 +1610,7 @@ fn flags_without_effect_print_ignored_flag_warnings() {
 /// other flag alone.
 #[test]
 fn flag_without_effect_beside_flag_with_effect_prints_its_warning_and_that_output() {
-    let session = ClaudeSession::new();
+    let session = EveryRecordSession::new();
     let wrong = [
         (
             "sessions --all --mode semantic --top 1",
@@ -1564,7 +1642,7 @@ fn flag_without_effect_beside_flag_with_effect_prints_its_warning_and_that_outpu
 /// `warning-records=`.
 #[test]
 fn every_hidden_flag_prints_ignored_flag_warning_and_changes_nothing_else() {
-    let session = ClaudeSession::new();
+    let session = EveryRecordSession::new();
     let agent = <crate::cli::Args as clap::CommandFactory>::command()
         .find_subcommand("agent")
         .expect("rearview has an agent command")
@@ -1620,7 +1698,7 @@ fn every_hidden_flag_prints_ignored_flag_warning_and_changes_nothing_else() {
 /// print `flag`'s `ignored-flag` record and, apart from that record and the
 /// header's `warnings=` and `warning-records=`, what `without` prints.
 fn ignored_flag_difference(
-    session: &ClaudeSession,
+    session: &EveryRecordSession,
     with_flag: &str,
     without: &str,
     flag: &str,
@@ -1658,7 +1736,7 @@ fn every_spelling(argument: &clap::Arg) -> Vec<String> {
 /// A message for each of `pairs` that differs, with both outputs. A pair
 /// differs when its first command prints another output than the second, or
 /// an error.
-fn differing_outputs(session: &ClaudeSession, pairs: &[(&str, &str)]) -> Vec<String> {
+fn differing_outputs(session: &EveryRecordSession, pairs: &[(&str, &str)]) -> Vec<String> {
     pairs
         .iter()
         .filter_map(|(command, equivalent)| {
@@ -1674,7 +1752,7 @@ fn differing_outputs(session: &ClaudeSession, pairs: &[(&str, &str)]) -> Vec<Str
 /// result's.
 #[test]
 fn outline_of_sub_agents_call_prints_call_and_its_result() {
-    let session = ClaudeSession::new();
+    let session = EveryRecordSession::new();
     session.assert_prints(&[(
         "outline REF:s2:m2.1",
         "protocol agent-outline cut=none chars=20000 policy=text+tools+tool-results+subagents \
@@ -1694,7 +1772,7 @@ fn outline_of_sub_agents_call_prints_call_and_its_result() {
 /// its result, and the messages around them, those by the outline's flags.
 #[test]
 fn context_on_call_address_outlines_messages_around_call_and_its_result() {
-    let session = ClaudeSession::new();
+    let session = EveryRecordSession::new();
     session.assert_prints(&[(
         "outline REF:m2.1 -C 1",
         "protocol agent-outline cut=none chars=20000 policy=text+tools+tool-results \
@@ -1714,7 +1792,7 @@ fn context_on_call_address_outlines_messages_around_call_and_its_result() {
 /// A `--hit` on a call's result is inside a read of the call.
 #[test]
 fn hit_on_calls_result_is_inside_read_of_call() {
-    let session = ClaudeSession::new();
+    let session = EveryRecordSession::new();
     let differing = differing_outputs(
         &session,
         &[
@@ -1732,7 +1810,7 @@ fn hit_on_calls_result_is_inside_read_of_call() {
 /// `hidden` records and the `read` record `agent read` of it prints.
 #[test]
 fn outline_of_hidden_messages_prints_hidden_records_read_prints() {
-    let session = ClaudeSession::new();
+    let session = EveryRecordSession::new();
     let header = "protocol agent-outline cut=none chars=20000 policy=text messages=49 \
                   subagents=3 subagent-messages=5 at=2026-09-01T06:00:00 \
                   to=2026-09-01T06:34:01 tz=-04:00";
@@ -1773,7 +1851,7 @@ fn with_header_atom(output: String, after: &str, atom: &str) -> String {
 /// range doesn't.
 #[test]
 fn read_with_hit_outside_its_range_reads_range_and_names_hit() {
-    let session = ClaudeSession::new();
+    let session = EveryRecordSession::new();
     let read_m2_m3 = |hit: &str| {
         format!(
             "protocol agent-read cut=none chars=20000 policy=text over-budget=none \
@@ -1816,7 +1894,7 @@ fn read_with_hit_outside_its_range_reads_range_and_names_hit() {
 /// names it in `last=`.
 #[test]
 fn within_past_last_message_searches_to_it_and_names_it() {
-    let session = ClaudeSession::new();
+    let session = EveryRecordSession::new();
     let within_to_the_end = session.run("within REF:m46..m49 release --mode lexical");
     assert!(
         within_to_the_end.starts_with(
@@ -1839,7 +1917,7 @@ fn within_past_last_message_searches_to_it_and_names_it() {
 /// `tz=`, and an outline's `at=` and `to=` don't repeat it.
 #[test]
 fn outputs_without_a_message_name_sessions_offset() {
-    let session = ClaudeSession::new();
+    let session = EveryRecordSession::new();
     session.assert_prints(&[
         (
             "read REF:m3 --match zzqqxx",
@@ -1862,4 +1940,333 @@ fn outputs_without_a_message_name_sessions_offset() {
              CONVERSATION:m3\n",
         ),
     ]);
+}
+
+/// Each budget ends the first page right after or right before the `hidden`
+/// records of sub-agent messages, at the record each case names: after s1's
+/// record, after s2's, before m6's call and s2's record, before s1's record
+/// in a `--match` read where m4, the session's own message before s1's
+/// messages, doesn't match, and before m6 and s2's record. Following the `continue read` records page after page
+/// prints the records of the read without a budget, in order, and doesn't
+/// print any sub-agent text.
+#[test]
+fn continued_pages_of_read_hiding_subagents_print_its_records_without_a_budget() {
+    let session = EveryRecordSession::new();
+    let mut differing = Vec::new();
+    for (command, budget, first_page_end) in [
+        ("read REF:m1..m10", 900, "s1:m1"),
+        ("read REF:m1..m10", 1080, "s2:m1..m3"),
+        ("read REF:m1..m10 --tools", 1110, "m5"),
+        ("read REF:m1..m10 --match plugin", 780, "m3"),
+        ("read REF:m3,m6,m8", 570, "m3"),
+    ] {
+        let unbudgeted = session.run(command);
+        let pages = session.pages(command, budget);
+        let printed = pages
+            .iter()
+            .flat_map(|page| message_records(page))
+            .collect::<Vec<_>>();
+        let ends_at_boundary = message_records(&pages[0])
+            .last()
+            .is_some_and(|last| last.starts_with(&format!("{first_page_end} ")));
+        if pages.len() == 1
+            || !ends_at_boundary
+            || printed != message_records(&unbudgeted)
+            || pages.iter().any(|page| prints_subagent_text(page))
+        {
+            differing.push(format!(
+                "{command} --budget {budget}\n{}\n--- read without a budget\n{unbudgeted}",
+                pages.join("--- next page\n")
+            ));
+        }
+    }
+    assert!(
+        differing.is_empty(),
+        "the first page ends beside hidden sub-agent records, and the pages print the records \
+         of the read without a budget in order, without sub-agent text:\n{}",
+        differing.join("\n\n")
+    );
+}
+
+/// A read of a hit or of a call's address keeps its hit or the call and its
+/// results, and its `continue read` record reads the rest. The first page
+/// keeps the `hidden` record of s1's or s2's messages after the call. The
+/// pages print each record of the read without a budget once, and don't
+/// print any sub-agent text.
+#[test]
+fn continued_pages_of_hit_and_call_reads_print_each_record_once() {
+    let session = EveryRecordSession::new();
+    let mut differing = Vec::new();
+    for (command, budget, kept_record) in [
+        ("read REF:m1..m10 --hit REF:m5", 830, "\ns2:m1..m3 hidden "),
+        ("read REF:m4.1 -A 2", 700, "\ns1:m1 hidden "),
+        ("read REF:m6.1 -B 3", 800, "\ns2:m1..m3 hidden "),
+    ] {
+        let unbudgeted = session.run(command);
+        let pages = session.pages(command, budget);
+        let mut printed = pages
+            .iter()
+            .flat_map(|page| message_records(page))
+            .collect::<Vec<_>>();
+        printed.sort_unstable();
+        let mut expected = message_records(&unbudgeted);
+        expected.sort_unstable();
+        if pages.len() == 1
+            || !pages[0].contains(kept_record)
+            || printed != expected
+            || pages.iter().any(|page| prints_subagent_text(page))
+        {
+            differing.push(format!(
+                "{command} --budget {budget}\n{}\n--- read without a budget\n{unbudgeted}",
+                pages.join("--- next page\n")
+            ));
+        }
+    }
+    assert!(
+        differing.is_empty(),
+        "the first page keeps the hidden sub-agent record after the call, and the pages print \
+         each record of the read without a budget once, without sub-agent text:\n{}",
+        differing.join("\n\n")
+    );
+}
+
+/// A budgeted `--tail` read keeps m6's call and the `hidden` record of s2's
+/// messages after it together: at each budget, a page printing that record
+/// prints the call, and the `continue read` record doesn't name a
+/// sub-agent's ref.
+#[test]
+fn budgeted_tail_read_keeps_call_with_hidden_subagent_record_after_it() {
+    let session = EveryRecordSession::new();
+    let mut differing = Vec::new();
+    let mut omitted_call = false;
+    for budget in (300..=1_500).step_by(20) {
+        let command = format!("read REF:m1..m10 --tools --tail 5 --budget {budget}");
+        let output = session.run(&command);
+        let prints_s2_record = output.contains("\ns2:m1..m3 hidden ");
+        let prints_call = output.contains("\nm6.1 ");
+        omitted_call |= !prints_call && output.contains("\nm7 ");
+        let names_subagent_ref = continue_read_record(&output)
+            .is_some_and(|record| atom(record, "refs").is_some_and(|refs| refs.contains(":s")));
+        if prints_s2_record != prints_call || names_subagent_ref {
+            differing.push(format!("{command}\n{output}"));
+        }
+    }
+    assert!(omitted_call, "a page omits m6's call and prints m7");
+    assert!(
+        differing.is_empty(),
+        "each page prints m6's call and s2's hidden record together, and continues without a \
+         sub-agent's ref:\n{}",
+        differing.join("\n\n")
+    );
+}
+
+/// A `--match` read of `m7,m6,m4` that omits m6 and s1's `hidden` record
+/// continues with m4, the session's own message before s1's messages, and
+/// doesn't name s1's ref. m4 doesn't match: the read prints s1's `hidden`
+/// record without it.
+#[test]
+fn match_read_of_descending_refs_continues_with_own_message_before_hidden_subagent_record() {
+    let session = EveryRecordSession::new();
+    let mut differing = Vec::new();
+    let mut continued_with_m4 = false;
+    for budget in (300..=1_200).step_by(10) {
+        let command = format!("read REF:m7,m6,m4 --match plugin --budget {budget}");
+        let output = session.run(&command);
+        let Some(refs) = continue_read_record(&output).and_then(|record| atom(record, "refs"))
+        else {
+            continue;
+        };
+        continued_with_m4 |= refs.split(',').any(|reference| reference.ends_with(":m4"));
+        if refs.contains(":s") {
+            differing.push(format!("{command}\n{output}"));
+        }
+    }
+    assert!(continued_with_m4, "a page continues with m4");
+    assert!(
+        differing.is_empty(),
+        "each page continues without a sub-agent's ref:\n{}",
+        differing.join("\n\n")
+    );
+}
+
+/// In each agent's every-record session with sub-agents, following the
+/// `continue read` records of the whole session's read page after page
+/// prints the records of the read without a budget, in order, and the
+/// records don't name a sub-agent's ref. The budgets step by a tenth of the
+/// length of the read without a budget; a budget too small for a page
+/// is skipped, and each session pages under one budget at least.
+#[test]
+fn continued_pages_of_every_agents_session_print_its_records_without_a_budget() {
+    let mut differing = Vec::new();
+    for fixture in registered_fixtures() {
+        let session = EveryRecordSession::of(fixture);
+        let unbudgeted = session.run("read REF");
+        if !unbudgeted.contains("\nsubagent s") {
+            continue;
+        }
+        let mut paged = false;
+        let length = unbudgeted.chars().count();
+        for budget in (3..10).map(|tenths| length * tenths / 10) {
+            let pages = session.pages("read REF", budget);
+            if pages.len() == 1
+                || pages
+                    .iter()
+                    .any(|page| page.contains(" kind=budget-too-small "))
+            {
+                continue;
+            }
+            paged = true;
+            let printed = pages
+                .iter()
+                .flat_map(|page| message_records(page))
+                .collect::<Vec<_>>();
+            let names_subagent_ref = pages
+                .iter()
+                .filter_map(|page| continue_read_record(page))
+                .any(|record| atom(record, "refs").is_some_and(|refs| refs.contains(":s")));
+            if printed != message_records(&unbudgeted) || names_subagent_ref {
+                differing.push(format!(
+                    "{} --budget {budget}\n{}\n--- read without a budget\n{unbudgeted}",
+                    fixture.provider().labels().name,
+                    pages.join("--- next page\n")
+                ));
+            }
+        }
+        if !paged {
+            differing.push(format!(
+                "{} doesn't page under any budget",
+                fixture.provider().labels().name
+            ));
+        }
+    }
+    assert!(
+        differing.is_empty(),
+        "each session's pages print the records of the read without a budget in order, and \
+         continue without a sub-agent's ref:\n{}",
+        differing.join("\n\n")
+    );
+}
+
+/// A truncated outline of a call's address continues with the call's ref
+/// and the session's messages after its results. The hidden messages of s1
+/// and s2 after the calls and of s3 after m7's result don't have a record in
+/// the outline, and the record leaves them out: their sub-agent refs would
+/// print their text.
+#[test]
+fn truncated_outline_of_call_continues_without_hidden_subagent_messages() {
+    let session = EveryRecordSession::new();
+    for (command, refs) in [
+        ("outline REF:m6.1 -A 4 --budget 540", "REF:m6.1,REF:m8..m11"),
+        ("outline REF:m4.1 -A 4 --budget 550", "REF:m4.1,REF:m6..m9"),
+    ] {
+        let output = session.run(command);
+        let continued = session.run_continue_read_record(&output);
+        assert!(
+            output.contains(&session.expected(&format!(
+                "\ncontinue read refs={refs} tools=false tool-results=false thinking=false \
+                 subagents=false\n"
+            ))) && !prints_subagent_text(&continued),
+            "{command} continues with {refs}, without sub-agent text:\n{output}\n{continued}"
+        );
+    }
+}
+
+/// A truncated outline of a call's address with `-B` or `-C` continues
+/// without a sub-agent's ref, and the continued read doesn't print any
+/// sub-agent text, at each budget that truncates it.
+#[test]
+fn truncated_outlines_of_call_with_context_before_continue_without_subagent_refs() {
+    let session = EveryRecordSession::new();
+    let mut differing = Vec::new();
+    for outline in ["outline REF:m6.1 -B 3", "outline REF:m6.1 -C 2"] {
+        let mut truncated = false;
+        for budget in (300..=1_200).step_by(20) {
+            let command = format!("{outline} --budget {budget}");
+            let output = session.run(&command);
+            let Some(record) = continue_read_record(&output) else {
+                continue;
+            };
+            truncated = true;
+            let continued = session.run_continue_read_record(&output);
+            if atom(record, "refs").is_some_and(|refs| refs.contains(":s"))
+                || prints_subagent_text(&continued)
+            {
+                differing.push(format!("{command}\n{output}\n{continued}"));
+            }
+        }
+        if !truncated {
+            differing.push(format!("{outline} isn't truncated under any budget"));
+        }
+    }
+    assert!(
+        differing.is_empty(),
+        "each truncated outline continues without a sub-agent's ref or text:\n{}",
+        differing.join("\n\n")
+    );
+}
+
+/// When a read's first message and the `hidden` records of the sub-agent
+/// messages after it don't fit, the command reports `budget-too-small`. m6
+/// and the `hidden` record of s2's messages after it fit a budget of 627; a
+/// page printing m6 alone would continue with s2's messages or with m6 again.
+#[test]
+fn first_message_and_hidden_subagent_record_over_budget_report_budget_too_small() {
+    let session = EveryRecordSession::new();
+    let too_small = session.run("read REF:m6..m10 --budget 626");
+    assert!(
+        too_small.starts_with("protocol agent-error kind=budget-too-small minimum=627 "),
+        "a budget below m6 and s2's record reports the budget fitting both:\n{too_small}"
+    );
+    let fitting = session.run("read REF:m6..m10 --budget 627");
+    assert!(
+        fitting.contains("\nm6 ")
+            && fitting.contains("\ns2:m1..m3 hidden ")
+            && fitting.contains(&session.expected(
+                "\ncontinue read refs=REF:m7..m10 tools=false tool-results=false thinking=false \
+                 subagents=false\n"
+            )),
+        "the page prints m6 and s2's record and continues with m7:\n{fitting}"
+    );
+}
+
+/// A read showing sub-agent messages, and a read of a sub-agent's ref, end a
+/// page between a session's own message and the sub-agent messages after
+/// it, and continue with the sub-agent's ref under `subagents=true`. The
+/// refs after a sub-agent's ref aren't checked: a read of s2 continues with
+/// the report's ref, `m7`. That ref also reads the fork s3's messages.
+#[test]
+fn reads_showing_subagent_messages_continue_with_subagent_refs() {
+    let session = EveryRecordSession::new();
+    let mut differing = Vec::new();
+    for (command, refs, flags) in [
+        (
+            "read REF:m1..m10 --subagents --tools --budget 780",
+            "REF:s1:m1,REF:m5..m10 ",
+            "tools=true tool-results=false thinking=false subagents=true",
+        ),
+        (
+            "read REF:m1..m10 --subagents --tools --budget 1140",
+            "REF:s2:m1..m3,REF:m7..m10 ",
+            "tools=true tool-results=false thinking=false subagents=true",
+        ),
+        (
+            "read REF:s2 --budget 580",
+            "REF:s2:m1..m3,",
+            "tools=false tool-results=false thinking=false subagents=true",
+        ),
+    ] {
+        let output = session.run(command);
+        let continues = continue_read_record(&output).is_some_and(|record| {
+            record.starts_with(&session.expected(&format!("read refs={refs}")))
+                && record.ends_with(flags)
+        });
+        if !continues {
+            differing.push(format!("{command}:\n{output}"));
+        }
+    }
+    assert!(
+        differing.is_empty(),
+        "each read continues with the sub-agent's ref under subagents=true:\n{}",
+        differing.join("\n\n")
+    );
 }

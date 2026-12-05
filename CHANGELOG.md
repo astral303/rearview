@@ -536,6 +536,15 @@
   (on one example read; a session of mostly prose gains little). The
   `continue read` record now repeats the read's flags, and the continued
   read prints those messages as `hidden` records.
+- Fix a budgeted `agent read` too small for its first message printing a
+  page without messages. Following its `continue read` record printed the
+  same page again. It now fails with `budget-too-small`, naming a budget
+  that fits.
+- Fix `agent read` without `--subagents` printing a `hidden` record for each
+  switch between parallel sub-agents' messages. It now prints one record per
+  sub-agent after each of the session's own messages: about 2.8x fewer of
+  these records (on one example session; a session without parallel
+  sub-agents doesn't change).
 - Fix `agent search` and `agent sessions` printing a `skipped` warning for a
   transcript without visible messages, and counting it in `warnings=`.
 

@@ -243,16 +243,19 @@ $ rearview agent read ch_581699c40efc --match answer -C 0
 --- stdout
 protocol agent-read cut=none chars=20000 policy=text over-budget=none matched-messages=0 tz=-04:00 hidden-tools=18 hidden-tool-results=16 hidden-thinking=1 hidden-subagent-messages=5
 conversation project=pr_21cafa6a9e25db55 uuid=5c0f1a2b-3d4e-4f60-8172-93a4b5c6d7e8 ref=ch_581699c40efc
-$ rearview agent read ch_581699c40efc --match the -C 0 --budget 800
+$ rearview agent read ch_581699c40efc --match the -C 0 --budget 950
 --- stdout
-protocol agent-read cut=tail chars=800 full=2458 policy=text over-budget=m4..m49 matched-messages=10 hidden-matched-messages=16 tz=-04:00 hidden-tools=11 hidden-tool-results=11 hidden-thinking=1 hidden-subagent-messages=1
+protocol agent-read cut=tail chars=950 full=2458 policy=text over-budget=m5..m49 matched-messages=10 hidden-matched-messages=16 tz=-04:00 hidden-tools=12 hidden-tool-results=11 hidden-thinking=1 hidden-subagent-messages=2
 conversation project=pr_21cafa6a9e25db55 uuid=5c0f1a2b-3d4e-4f60-8172-93a4b5c6d7e8 ref=ch_581699c40efc
+subagent s1 type=general-purpose launch=m4 span=s1:m1 report=m5 : Read the README
 day 2026-09-01
 m1 user 06:00:00 slice=match=the context=0 matches=1 anchor=ma_b70d0050c8cbc1e7
 | >1: USER_TEXT_SENTINEL: check the plugin's files and how it starts
 m2 06:00:02 hidden-tools=Bash hidden-thinking=1 slice=match=the context=0 matches=1 anchor=ma_9118b1c616e424d6
 | >1: ASSISTANT_TEXT_SENTINEL: listing the files first.
-continue read refs=ch_581699c40efc:m4..m49 match=the context=0 tools=false tool-results=false thinking=false subagents=false
+m4 hidden 06:00:04 launches=s1 tools=1
+s1:m1 hidden 06:00:06 subagent-messages=1
+continue read refs=ch_581699c40efc:m5..m49 match=the context=0 tools=false tool-results=false thinking=false subagents=false
 $ rearview agent read ch_581699c40efc --match zzqqxx
 --- stdout
 protocol agent-read cut=none chars=20000 policy=text over-budget=none matched-messages=0 tz=-04:00 hidden-tools=18 hidden-tool-results=16 hidden-thinking=1 hidden-subagent-messages=5
@@ -374,17 +377,19 @@ day 2026-09-01
 m1 user 06:00:00
 | USER_TEXT_SENTINEL: check the plugin's files and how it starts
 m3 hidden 06:00:03 tool-results=1 calls=m2.1
-$ rearview agent read ch_581699c40efc:m1..m8 --hit ch_581699c40efc:m5 --budget 700
+$ rearview agent read ch_581699c40efc:m1..m8 --hit ch_581699c40efc:m5 --budget 740
 --- stdout
-protocol agent-read cut=head+hit+tail chars=700 full=1126 policy=text over-budget=m1..m4,s2:m1..m3,m7..m8 tz=-04:00 hidden-tools=1 hidden-tool-results=1
+protocol agent-read cut=head+hit+tail chars=740 full=1126 policy=text over-budget=m1..m4,m7..m8 tz=-04:00 hidden-tools=1 hidden-tool-results=1 hidden-subagent-messages=3
 conversation project=pr_21cafa6a9e25db55 uuid=5c0f1a2b-3d4e-4f60-8172-93a4b5c6d7e8 ref=ch_581699c40efc
+subagent s2 type=Explore launch=m6 span=s2:m1..m3 report=m7 : Check how the plugin starts
 day 2026-09-01
 m5..m6 hidden 06:00:07..06:00:08 launches=s2 tools=1 tool-results=1 calls=m4.1
-read ref=ch_581699c40efc:m5..m6 tools=true tool-results=true thinking=false subagents=false
-continue read refs=ch_581699c40efc:m1..m4,ch_581699c40efc:s2:m1..m3,ch_581699c40efc:m7..m8 tools=false tool-results=false thinking=false subagents=false
+s2:m1..m3 hidden 06:00:12..06:00:16 subagent-messages=3
+read ref=ch_581699c40efc:m5..m6 tools=true tool-results=true thinking=false subagents=true
+continue read refs=ch_581699c40efc:m1..m4,ch_581699c40efc:m7..m8 tools=false tool-results=false thinking=false subagents=false
 $ rearview agent read ch_581699c40efc --budget 900
 --- stdout
-protocol agent-read cut=tail chars=900 full=2602 policy=text over-budget=s2:m1..m3,m7..m49 tz=-04:00 hidden-tools=3 hidden-tool-results=2 hidden-thinking=1 hidden-subagent-messages=1
+protocol agent-read cut=tail chars=900 full=2602 policy=text over-budget=m5..m49 tz=-04:00 hidden-tools=2 hidden-tool-results=1 hidden-thinking=1 hidden-subagent-messages=1
 conversation project=pr_21cafa6a9e25db55 uuid=5c0f1a2b-3d4e-4f60-8172-93a4b5c6d7e8 ref=ch_581699c40efc
 subagent s1 type=general-purpose launch=m4 span=s1:m1 report=m5 : Read the README
 day 2026-09-01
@@ -394,18 +399,16 @@ m2 06:00:02 hidden-tools=Bash hidden-thinking=1
 | ASSISTANT_TEXT_SENTINEL: listing the files first.
 m3..m4 hidden 06:00:03..06:00:04 launches=s1 tools=1 tool-results=1 calls=m2.1
 s1:m1 hidden 06:00:06 subagent-messages=1
-m5..m6 hidden 06:00:07..06:00:08 launches=s2 tools=1 tool-results=1 calls=m4.1
-continue read refs=ch_581699c40efc:s2:m1..m3,ch_581699c40efc:m7..m49 tools=false tool-results=false thinking=false subagents=false
-$ rearview agent read ch_581699c40efc:s2:m1..m3,ch_581699c40efc:m7..m49
+continue read refs=ch_581699c40efc:m5..m49 tools=false tool-results=false thinking=false subagents=false
+$ rearview agent read ch_581699c40efc:m5..m49
 --- stdout
-protocol agent-read cut=none chars=20000 policy=text+subagents over-budget=none tz=-04:00 hidden-tools=16 hidden-tool-results=15 hidden-thinking=1 hidden-subagent-messages=1
+protocol agent-read cut=none chars=20000 policy=text over-budget=none tz=-04:00 hidden-tools=16 hidden-tool-results=15 hidden-subagent-messages=4
 conversation project=pr_21cafa6a9e25db55 uuid=5c0f1a2b-3d4e-4f60-8172-93a4b5c6d7e8 ref=ch_581699c40efc
 subagent s2 type=Explore launch=m6 span=s2:m1..m3 report=m7 : Check how the plugin starts
 subagent s3 type=fork span=s3:m1 : fork
 day 2026-09-01
-s2:m1 06:00:12..06:00:15 hidden-thinking=1
-| SPLICED_SUBAGENT_SENTINEL: the plugin starts from plugin.json.
-s2:m2..m3 hidden 06:00:16 tools=1 tool-results=1
+m5..m6 hidden 06:00:07..06:00:08 launches=s2 tools=1 tool-results=1 calls=m4.1
+s2:m1..m3 hidden 06:00:12..06:00:16 subagent-messages=3
 m7 hidden 06:00:20 tool-results=1 calls=m6.1
 s3:m1 hidden 06:00:30 subagent-messages=1
 m8 report 06:01:00
@@ -701,10 +704,16 @@ s1:m3 hidden 06:00:02 subagent-messages=1
 m3 06:00:04 slice=match=answer context=0 matches=1 anchor=ma_71a0c737ae0a7d42
 | >1: kimi answer searchable
 protocol agent-warning kind=malformed-transcript ref=ch_0b26e45343df detail=skipped%201%20malformed%20JSONL%20record%28s%29%20at%20lines%2014
-$ rearview agent read ch_0b26e45343df --match the -C 0 --budget 800
+$ rearview agent read ch_0b26e45343df --match the -C 0 --budget 950
 --- stdout
-protocol agent-read cut=tail chars=800 full=1402 policy=text over-budget=s1:m2..m3,m2..m31 matched-messages=6 hidden-matched-messages=6 tz=-04:00 hidden-tools=5 hidden-tool-results=6 hidden-thinking=1 hidden-subagent-messages=2 warnings=1 warning-records=1
-continue read refs=ch_0b26e45343df:s1:m2..m3,ch_0b26e45343df:m2..m31 match=the context=0 tools=false tool-results=false thinking=false subagents=false
+protocol agent-read cut=tail chars=950 full=1402 policy=text over-budget=m15..m31 matched-messages=6 hidden-matched-messages=6 tz=-04:00 hidden-tools=5 hidden-tool-results=6 hidden-thinking=1 hidden-subagent-messages=3 warnings=1 warning-records=1
+conversation project=pr_d1f3a41d6218050d uuid=session_0f000000-0000-4000-8000-000000000001 ref=ch_0b26e45343df
+subagent s1 span=s1:m1..m3 : agent-0
+day 2026-08-06
+s1:m2 hidden 06:00:02 subagent-messages=1
+m11 user 06:03:20 slice=match=the context=0 matches=1 anchor=ma_b4589e32e612f3c5
+| >1: [Scheduled] SCHEDULED_SENTINEL: check the build.
+continue read refs=ch_0b26e45343df:m15..m31 match=the context=0 tools=false tool-results=false thinking=false subagents=false
 protocol agent-warning kind=malformed-transcript ref=ch_0b26e45343df detail=skipped%201%20malformed%20JSONL%20record%28s%29%20at%20lines%2014
 $ rearview agent read ch_0b26e45343df --match zzqqxx
 --- stdout
@@ -815,16 +824,19 @@ s1:m1..m3 hidden 06:00:02 subagent-messages=3
 m3 06:00:04
 | kimi answer searchable
 protocol agent-warning kind=malformed-transcript ref=ch_0b26e45343df detail=skipped%201%20malformed%20JSONL%20record%28s%29%20at%20lines%2014
-$ rearview agent read ch_0b26e45343df:m1..m8 --hit ch_0b26e45343df:m5 --budget 700
+$ rearview agent read ch_0b26e45343df:m1..m8 --hit ch_0b26e45343df:m5 --budget 740
 --- stdout
-protocol agent-read cut=head+hit+tail chars=700 full=847 policy=text over-budget=m1,m6..m8 tz=-04:00 hidden-tools=1 hidden-tool-results=1 hidden-thinking=1 warnings=1 warning-records=1
+protocol agent-read cut=head+hit+tail chars=740 full=847 policy=text over-budget=m1..m2,m8 tz=-04:00 hidden-tools=1 hidden-tool-results=1 warnings=1 warning-records=1
 conversation project=pr_d1f3a41d6218050d uuid=session_0f000000-0000-4000-8000-000000000001 ref=ch_0b26e45343df
 day 2026-08-06
-m2 hidden 06:00:03 thinking=1
 m3 06:00:04
 | kimi answer searchable
 m4..m5 hidden 06:00:05..06:00:06 tools=1 tool-results=1
-continue read refs=ch_0b26e45343df:m1,ch_0b26e45343df:m6..m8 tools=false tool-results=false thinking=false subagents=false
+m6 user 06:02:00
+| steer follow-up question
+m7 06:02:01
+| final kimi reply
+continue read refs=ch_0b26e45343df:m1..m2,ch_0b26e45343df:m8 tools=false tool-results=false thinking=false subagents=false
 protocol agent-warning kind=malformed-transcript ref=ch_0b26e45343df detail=skipped%201%20malformed%20JSONL%20record%28s%29%20at%20lines%2014
 $ rearview agent read ch_0b26e45343df --budget 900
 --- stdout
@@ -1223,10 +1235,16 @@ m44 user 06:03:27 slice=match=answer context=0 matches=1 anchor=ma_4e7b5a1be4214
 m45 user 06:03:28 slice=match=answer context=0 matches=1 anchor=ma_0a4fc9eaa358ccd0
 | >2: [{"answer":"QUOTED_ENVELOPE_SENTINEL","question":"Ship it?","questionItemId":"call_other"}]
 protocol agent-warning kind=malformed-transcript ref=ch_74aec3f6df49 detail=skipped%201%20malformed%20JSONL%20record%28s%29%20at%20lines%2017
-$ rearview agent read ch_74aec3f6df49 --match the -C 0 --budget 800
+$ rearview agent read ch_74aec3f6df49 --match the -C 0 --budget 950
 --- stdout
-protocol agent-read cut=tail chars=800 full=1814 policy=text over-budget=s2:m2..m3,m9..m34,m36..m72 matched-messages=8 hidden-matched-messages=10 tz=-04:00 hidden-tools=25 hidden-tool-results=25 hidden-thinking=1 hidden-subagent-messages=3 warnings=1 warning-records=1
-continue read refs=ch_74aec3f6df49:s2:m2..m3,ch_74aec3f6df49:m9..m34,ch_74aec3f6df49:m36..m72 match=the context=0 tools=false tool-results=false thinking=false subagents=false
+protocol agent-read cut=tail chars=950 full=1814 policy=text over-budget=m20..m34,m36..m72 matched-messages=8 hidden-matched-messages=10 tz=-04:00 hidden-tools=25 hidden-tool-results=25 hidden-thinking=1 hidden-subagent-messages=5 warnings=1 warning-records=1
+conversation project=pr_8e04fd81f1edba6b uuid=019f0000-0000-7000-8000-00000000000a ref=ch_74aec3f6df49
+subagent s2 type=grunt span=s2:m1..m3 : child
+day 2026-08-01
+s2:m2..m3 hidden 06:00:11 subagent-messages=2
+m16 user 06:03:01 slice=match=the context=0 matches=1 anchor=ma_81073082ec9c8aaf
+| >1: [Goal] GOAL_SENTINEL: ship the parser
+continue read refs=ch_74aec3f6df49:m20..m34,ch_74aec3f6df49:m36..m72 match=the context=0 tools=false tool-results=false thinking=false subagents=false
 protocol agent-warning kind=malformed-transcript ref=ch_74aec3f6df49 detail=skipped%201%20malformed%20JSONL%20record%28s%29%20at%20lines%2017
 $ rearview agent read ch_74aec3f6df49 --match zzqqxx
 --- stdout
@@ -1362,20 +1380,21 @@ s1:m1..m2 hidden 06:00:03 subagent-messages=2
 m3 06:00:05
 | codex answer searchable
 protocol agent-warning kind=malformed-transcript ref=ch_74aec3f6df49 detail=skipped%201%20malformed%20JSONL%20record%28s%29%20at%20lines%2017
-$ rearview agent read ch_74aec3f6df49:m1..m8 --hit ch_74aec3f6df49:m5 --budget 700
+$ rearview agent read ch_74aec3f6df49:m1..m8 --hit ch_74aec3f6df49:m5 --budget 740
 --- stdout
-protocol agent-read cut=head+hit+tail chars=700 full=829 policy=text over-budget=m1,s2:m1..m3 tz=-04:00 hidden-tools=3 hidden-tool-results=2 hidden-thinking=1 warnings=1 warning-records=1
+protocol agent-read cut=head chars=740 full=829 policy=text over-budget=m1..m2 tz=-04:00 hidden-tools=3 hidden-tool-results=2 hidden-subagent-messages=3 warnings=1 warning-records=1
 conversation project=pr_8e04fd81f1edba6b uuid=019f0000-0000-7000-8000-00000000000a ref=ch_74aec3f6df49
+subagent s2 type=grunt span=s2:m1..m3 : child
 day 2026-08-01
-m2 hidden 06:00:04 thinking=1
 m3 06:00:05
 | codex answer searchable
 m4..m8 hidden 06:00:07..06:00:11 tools=3 tool-results=2
-continue read refs=ch_74aec3f6df49:m1,ch_74aec3f6df49:s2:m1..m3 tools=false tool-results=false thinking=false subagents=false
+s2:m1..m3 hidden 06:00:11 subagent-messages=3
+continue read refs=ch_74aec3f6df49:m1..m2 tools=false tool-results=false thinking=false subagents=false
 protocol agent-warning kind=malformed-transcript ref=ch_74aec3f6df49 detail=skipped%201%20malformed%20JSONL%20record%28s%29%20at%20lines%2017
 $ rearview agent read ch_74aec3f6df49 --budget 900
 --- stdout
-protocol agent-read cut=tail chars=900 full=2092 policy=text over-budget=s2:m1..m3,m9..m72 tz=-04:00 hidden-tools=3 hidden-tool-results=2 hidden-thinking=1 hidden-subagent-messages=2 warnings=1 warning-records=1
+protocol agent-read cut=tail chars=900 full=2092 policy=text over-budget=m4..m72 tz=-04:00 hidden-thinking=1 hidden-subagent-messages=2 warnings=1 warning-records=1
 conversation project=pr_8e04fd81f1edba6b uuid=019f0000-0000-7000-8000-00000000000a ref=ch_74aec3f6df49
 subagent s1 type=grunt span=s1:m1..m2 : 019f0000-0000-7000-8000-00000000000b
 day 2026-08-01
@@ -1385,18 +1404,16 @@ s1:m1..m2 hidden 06:00:03 subagent-messages=2
 m2 hidden 06:00:04 thinking=1
 m3 06:00:05
 | codex answer searchable
-m4..m8 hidden 06:00:07..06:00:11 tools=3 tool-results=2
-continue read refs=ch_74aec3f6df49:s2:m1..m3,ch_74aec3f6df49:m9..m72 tools=false tool-results=false thinking=false subagents=false
+continue read refs=ch_74aec3f6df49:m4..m72 tools=false tool-results=false thinking=false subagents=false
 protocol agent-warning kind=malformed-transcript ref=ch_74aec3f6df49 detail=skipped%201%20malformed%20JSONL%20record%28s%29%20at%20lines%2017
-$ rearview agent read ch_74aec3f6df49:s2:m1..m3,ch_74aec3f6df49:m9..m72
+$ rearview agent read ch_74aec3f6df49:m4..m72
 --- stdout
-protocol agent-read cut=none chars=20000 policy=text+subagents over-budget=none tz=-04:00 hidden-tools=31 hidden-tool-results=24 hidden-thinking=1 warnings=1 warning-records=1
+protocol agent-read cut=none chars=20000 policy=text over-budget=none tz=-04:00 hidden-tools=33 hidden-tool-results=26 hidden-subagent-messages=3 warnings=1 warning-records=1
 conversation project=pr_8e04fd81f1edba6b uuid=019f0000-0000-7000-8000-00000000000a ref=ch_74aec3f6df49
 subagent s2 type=grunt span=s2:m1..m3 : child
 day 2026-08-01
-s2:m1..m2 hidden 06:00:11 tools=1 thinking=1
-s2:m3 06:00:11
-| TASKED_SUBAGENT_SENTINEL: the notes file lists the release steps.
+m4..m8 hidden 06:00:07..06:00:11 tools=3 tool-results=2
+s2:m1..m3 hidden 06:00:11 subagent-messages=3
 m9 user 06:02:00
 | follow-up question
 m10..m13 hidden 06:02:05..06:02:08 tools=3 tool-results=4
@@ -1678,9 +1695,9 @@ m2 22:04:07 hidden-thinking=1 slice=match=answer context=0 matches=1 anchor=ma_a
 s1:m2 hidden 22:04:12 subagent-messages=1
 m4 22:04:13 slice=match=answer context=0 matches=1 anchor=ma_676971aef9ade34e
 | >1: OMP active answer
-$ rearview agent read ch_974c3840e189 --match the -C 0 --budget 800
+$ rearview agent read ch_974c3840e189 --match the -C 0 --budget 950
 --- stdout
-protocol agent-read cut=tail chars=800 full=1334 policy=text over-budget=m12..m26 matched-messages=7 hidden-matched-messages=6 tz=-05:00 hidden-tools=4 hidden-tool-results=3 hidden-thinking=1 hidden-subagent-messages=2
+protocol agent-read cut=tail chars=950 full=1334 policy=text over-budget=m15..m26 matched-messages=7 hidden-matched-messages=6 tz=-05:00 hidden-tools=4 hidden-tool-results=3 hidden-thinking=1 hidden-subagent-messages=2
 conversation project=pr_ff736763805b1bd0 uuid=omp_session_custom_id ref=ch_974c3840e189
 subagent s1 span=s1:m1..m2 : worker
 day 2026-01-01
@@ -1689,7 +1706,9 @@ m6 user 22:04:15 slice=match=the context=0 matches=1 anchor=ma_d77a17efe72e98b7
 | >1: Is the build clean?
 m11 22:04:20 slice=match=the context=0 matches=1 anchor=ma_df3b84fec509f023
 | >1: NUMBERED_REPLY_SENTINEL: the build is clean and the notes file is empty.
-continue read refs=ch_974c3840e189:m12..m26 match=the context=0 tools=false tool-results=false thinking=false subagents=false
+m12 user 22:04:21 slice=match=the context=0 matches=1 anchor=ma_26ba50951357f1a5
+| >1: Show the last commit
+continue read refs=ch_974c3840e189:m15..m26 match=the context=0 tools=false tool-results=false thinking=false subagents=false
 $ rearview agent read ch_974c3840e189 --match zzqqxx
 --- stdout
 protocol agent-read cut=none chars=20000 policy=text over-budget=none matched-messages=0 tz=-05:00 hidden-tools=7 hidden-tool-results=5 hidden-thinking=1 hidden-subagent-messages=2
@@ -1781,9 +1800,9 @@ m1 user 22:04:06
 m3 user 22:04:12
 | OMP active question
 s1:m1..m2 hidden 22:04:12 subagent-messages=2
-$ rearview agent read ch_974c3840e189:m1..m8 --hit ch_974c3840e189:m5 --budget 700
+$ rearview agent read ch_974c3840e189:m1..m8 --hit ch_974c3840e189:m5 --budget 740
 --- stdout
-protocol agent-read cut=none chars=700 policy=text over-budget=none tz=-05:00 hidden-tools=1 hidden-thinking=1 hidden-subagent-messages=2
+protocol agent-read cut=none chars=740 policy=text over-budget=none tz=-05:00 hidden-tools=1 hidden-thinking=1 hidden-subagent-messages=2
 conversation project=pr_ff736763805b1bd0 uuid=omp_session_custom_id ref=ch_974c3840e189
 subagent s1 span=s1:m1..m2 : worker
 day 2026-01-01
@@ -2020,9 +2039,9 @@ subagent s1 span=s1:m1..m3 : ses_subagent
 day 2025-08-12
 s1:m2 hidden 08:03:20 subagent-messages=1
 read ref=ch_efbbec792ccc match=answer context=0 tools=false tool-results=false thinking=false subagents=true
-$ rearview agent read ch_efbbec792ccc --match the -C 0 --budget 800
+$ rearview agent read ch_efbbec792ccc --match the -C 0 --budget 950
 --- stdout
-protocol agent-read cut=tail chars=800 full=1288 policy=text over-budget=m4..m23 matched-messages=5 hidden-matched-messages=8 tz=-04:00 hidden-tools=5 hidden-tool-results=6 hidden-subagent-messages=3
+protocol agent-read cut=tail chars=950 full=1288 policy=text over-budget=m12..m23 matched-messages=5 hidden-matched-messages=8 tz=-04:00 hidden-tools=5 hidden-tool-results=6 hidden-thinking=1 hidden-subagent-messages=3
 conversation project=pr_bee3e188a306f039 uuid=ses_standard ref=ch_efbbec792ccc
 subagent s1 span=s1:m1..m3 : ses_subagent
 day 2025-08-12
@@ -2031,7 +2050,10 @@ m1 user 08:01:40 slice=match=the context=0 matches=2 anchor=ma_c1e9c7fdb755a0e4
 | >2: find the fixture defect
 m3 hidden 08:01:40 tool-results=1 calls=m2.1
 s1:m3 hidden 08:03:20 subagent-messages=1
-continue read refs=ch_efbbec792ccc:m4..m23 match=the context=0 tools=false tool-results=false thinking=false subagents=false
+m4 hidden 08:03:30 thinking=1
+m7 08:03:50 slice=match=the context=0 matches=1 anchor=ma_274dbe49363609d6
+| >1: the defect hides in lib.rs
+continue read refs=ch_efbbec792ccc:m12..m23 match=the context=0 tools=false tool-results=false thinking=false subagents=false
 $ rearview agent read ch_efbbec792ccc --match zzqqxx
 --- stdout
 protocol agent-read cut=none chars=20000 policy=text over-budget=none matched-messages=0 tz=-04:00 hidden-tools=9 hidden-tool-results=7 hidden-thinking=1 hidden-subagent-messages=3
@@ -2123,9 +2145,9 @@ m1 user 08:01:40
 | find the fixture defect
 m3 hidden 08:01:40 tool-results=1 calls=m2.1
 s1:m1..m3 hidden 08:03:10..08:03:20 subagent-messages=3
-$ rearview agent read ch_efbbec792ccc:m1..m8 --hit ch_efbbec792ccc:m5 --budget 700
+$ rearview agent read ch_efbbec792ccc:m1..m8 --hit ch_efbbec792ccc:m5 --budget 740
 --- stdout
-protocol agent-read cut=none chars=700 policy=text over-budget=none tz=-04:00 hidden-tools=3 hidden-tool-results=2 hidden-thinking=1 hidden-subagent-messages=3
+protocol agent-read cut=none chars=740 policy=text over-budget=none tz=-04:00 hidden-tools=3 hidden-tool-results=2 hidden-thinking=1 hidden-subagent-messages=3
 conversation project=pr_bee3e188a306f039 uuid=ses_standard ref=ch_efbbec792ccc
 subagent s1 span=s1:m1..m3 : ses_subagent
 day 2025-08-12
@@ -2321,16 +2343,21 @@ conversation project=pr_a9bea395f21dc494 uuid=01912345-6789-7abc-8def-0123456789
 day 2024-02-29
 m2 19:02:00 hidden-tools=read hidden-thinking=1 slice=match=answer context=0 matches=1 anchor=ma_0763fac584b77a74
 | >1: root answer
-$ rearview agent read ch_f04d3718e406 --match the -C 0 --budget 800
+$ rearview agent read ch_f04d3718e406 --match the -C 0 --budget 950
 --- stdout
-protocol agent-read cut=tail chars=800 full=1021 policy=text over-budget=m15..m22 matched-messages=6 hidden-matched-messages=2 tz=-05:00 hidden-tools=6 hidden-tool-results=6 hidden-thinking=1
+protocol agent-read cut=tail chars=950 full=1021 policy=text over-budget=m19..m22 matched-messages=6 hidden-matched-messages=2 tz=-05:00 hidden-tools=7 hidden-tool-results=6 hidden-thinking=1
 conversation project=pr_a9bea395f21dc494 uuid=01912345-6789-7abc-8def-0123456789ab ref=ch_f04d3718e406
 day 2024-02-29
 m6 user 19:18:00 slice=match=the context=0 matches=1 anchor=ma_c80b821f7fdf17cc
 | >1: List the source directory
 m10 user 19:19:00 slice=match=the context=0 matches=1 anchor=ma_338f492b9e1be358
 | >1: Is the build clean?
-continue read refs=ch_f04d3718e406:m15..m22 match=the context=0 tools=false tool-results=false thinking=false subagents=false
+m15 19:19:05 slice=match=the context=0 matches=1 anchor=ma_95ccedad674c9d55
+| >1: NUMBERED_REPLY_SENTINEL: the build is clean and the notes file is empty.
+m16 user 19:20:00 slice=match=the context=0 matches=1 anchor=ma_ab3e3b87bdf0a7bc
+| >1: Date the release steps
+m17 hidden 19:20:01 tools=1
+continue read refs=ch_f04d3718e406:m19..m22 match=the context=0 tools=false tool-results=false thinking=false subagents=false
 $ rearview agent read ch_f04d3718e406 --match zzqqxx
 --- stdout
 protocol agent-read cut=none chars=20000 policy=text over-budget=none matched-messages=0 tz=-05:00 hidden-tools=8 hidden-tool-results=6 hidden-thinking=1
@@ -2401,9 +2428,9 @@ day 2024-02-29
 m1 user 19:01:00
 | active root question
 m3 hidden 19:06:00 tool-results=1 calls=m2.1
-$ rearview agent read ch_f04d3718e406:m1..m8 --hit ch_f04d3718e406:m5 --budget 700
+$ rearview agent read ch_f04d3718e406:m1..m8 --hit ch_f04d3718e406:m5 --budget 740
 --- stdout
-protocol agent-read cut=none chars=700 policy=text over-budget=none tz=-05:00 hidden-tools=4 hidden-tool-results=3 hidden-thinking=1
+protocol agent-read cut=none chars=740 policy=text over-budget=none tz=-05:00 hidden-tools=4 hidden-tool-results=3 hidden-thinking=1
 conversation project=pr_a9bea395f21dc494 uuid=01912345-6789-7abc-8def-0123456789ab ref=ch_f04d3718e406
 day 2024-02-29
 m1 user 19:01:00
@@ -2609,9 +2636,9 @@ day 1969-12-31
 s1:m3 hidden 19:00:01 subagent-messages=1
 m3 19:00:01 slice=match=answer context=0 matches=1 anchor=ma_8def110f79b46925
 | >1: grok answer searchable
-$ rearview agent read ch_982349c13ee4 --match the -C 0 --budget 800
+$ rearview agent read ch_982349c13ee4 --match the -C 0 --budget 950
 --- stdout
-protocol agent-read cut=tail chars=800 full=978 policy=text over-budget=m13..m23 matched-messages=4 hidden-matched-messages=7 tz=-05:00 hidden-tools=5 hidden-tool-results=6 hidden-thinking=1 hidden-subagent-messages=3
+protocol agent-read cut=tail chars=950 full=978 policy=text over-budget=m18..m23 matched-messages=4 hidden-matched-messages=7 tz=-05:00 hidden-tools=7 hidden-tool-results=6 hidden-thinking=1 hidden-subagent-messages=3
 conversation project=pr_189d5258b8d193e6 uuid=019a0000-0000-7000-8000-000000000001 ref=ch_982349c13ee4
 subagent s1 span=s1:m1..m3 : explore
 day 1969-12-31
@@ -2619,7 +2646,11 @@ s1:m1..m2 hidden 19:00:01 subagent-messages=2
 m10 19:00:01 slice=match=the context=0 matches=1 anchor=ma_c07158a92b7c10ab
 | >1: NUMBERED_REPLY_SENTINEL: the command printed nothing.
 m11 hidden 19:00:01 tools=1
-continue read refs=ch_982349c13ee4:m13..m23 match=the context=0 tools=false tool-results=false thinking=false subagents=false
+m13 19:00:01 slice=match=the context=0 matches=1 anchor=ma_8dc390f2867beaf5
+| >1: Dating the release steps.
+m14 hidden 19:00:01 tools=1
+m16 hidden 19:00:01 tools=1
+continue read refs=ch_982349c13ee4:m18..m23 match=the context=0 tools=false tool-results=false thinking=false subagents=false
 $ rearview agent read ch_982349c13ee4 --match zzqqxx
 --- stdout
 protocol agent-read cut=none chars=20000 policy=text over-budget=none matched-messages=0 tz=-05:00 hidden-tools=8 hidden-tool-results=7 hidden-thinking=1 hidden-subagent-messages=3
@@ -2710,9 +2741,9 @@ m1 user 19:00:01
 s1:m1..m3 hidden 19:00:01 subagent-messages=3
 m3 19:00:01
 | grok answer searchable
-$ rearview agent read ch_982349c13ee4:m1..m8 --hit ch_982349c13ee4:m5 --budget 700
+$ rearview agent read ch_982349c13ee4:m1..m8 --hit ch_982349c13ee4:m5 --budget 740
 --- stdout
-protocol agent-read cut=none chars=700 policy=text over-budget=none tz=-05:00 hidden-tools=3 hidden-tool-results=2 hidden-thinking=1 hidden-subagent-messages=3
+protocol agent-read cut=none chars=740 policy=text over-budget=none tz=-05:00 hidden-tools=3 hidden-tool-results=2 hidden-thinking=1 hidden-subagent-messages=3
 conversation project=pr_189d5258b8d193e6 uuid=019a0000-0000-7000-8000-000000000001 ref=ch_982349c13ee4
 subagent s1 span=s1:m1..m3 : explore
 day 1969-12-31

@@ -563,20 +563,68 @@ fn is_shorter_than_content(atom: &str, lines: &[&str]) -> bool {
     atom.chars().count() < content.chars().count()
 }
 
-/// Runs of consecutive messages, each its first and last ordinal, in order.
-/// The refs of a `read` or `continue read` record name each run, so a
-/// selection with gaps, such as a sub-agent's messages, keeps them.
+/// A set of messages as runs of consecutive ordinals, each its first and
+/// last ordinal, in order; runs neither overlap nor touch. The refs of a
+/// `read` or `continue read` record name each run, so a selection with
+/// gaps, such as a sub-agent's messages between another's, keeps them.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub(crate) struct MessageRuns(Vec<(usize, usize)>);
 
 impl MessageRuns {
-    /// Add messages `first` to `last`, after every run held; they extend the
-    /// last run when they follow it.
+    /// The run of messages `first` to `last`.
+    pub(crate) fn of(first: usize, last: usize) -> Self {
+        Self(vec![(first, last)])
+    }
+
+    /// Add messages `first` to `last`, merging the runs they overlap or
+    /// touch.
     pub(crate) fn push(&mut self, first: usize, last: usize) {
-        match self.0.last_mut() {
-            Some((_, run_last)) if *run_last + 1 == first => *run_last = last,
-            _ => self.0.push((first, last)),
+        let start = self
+            .0
+            .partition_point(|&(_, run_last)| run_last.saturating_add(1) < first);
+        let end = self
+            .0
+            .partition_point(|&(run_first, _)| run_first <= last.saturating_add(1));
+        let merged = self.0[start..end]
+            .iter()
+            .fold((first, last), |(first, last), &(run_first, run_last)| {
+                (first.min(run_first), last.max(run_last))
+            });
+        self.0.splice(start..end, [merged]);
+    }
+
+    /// Add the messages of `other`.
+    pub(crate) fn extend(&mut self, other: &Self) {
+        for &(first, last) in &other.0 {
+            self.push(first, last);
         }
+    }
+
+    /// The messages of the runs, in order.
+    pub(crate) fn ordinals(&self) -> impl Iterator<Item = usize> + '_ {
+        self.0.iter().flat_map(|&(first, last)| first..=last)
+    }
+
+    /// The count of the messages.
+    pub(crate) fn message_count(&self) -> usize {
+        self.0.iter().map(|&(first, last)| last - first + 1).sum()
+    }
+
+    /// The first message; `None` without messages.
+    pub(crate) fn first(&self) -> Option<usize> {
+        self.0.first().map(|&(first, _)| first)
+    }
+
+    /// The last message; `None` without messages.
+    pub(crate) fn last(&self) -> Option<usize> {
+        self.0.last().map(|&(_, last)| last)
+    }
+
+    /// True when a run contains message `ordinal`.
+    pub(crate) fn contains(&self, ordinal: usize) -> bool {
+        self.0
+            .iter()
+            .any(|&(first, last)| first <= ordinal && ordinal <= last)
     }
 
     pub(crate) fn between(&self, first: usize, last: usize) -> Self {
@@ -718,4 +766,23 @@ fn address_ranges(addresses: &MessageAddresses, calls: &[CallAddress]) -> Vec<St
         .iter()
         .map(|&(ordinal, first, last)| addresses.calls(ordinal, first, last))
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::MessageRuns;
+
+    /// Messages added out of order, overlapping or touching a run, merge
+    /// into ordered runs; a gap keeps two runs apart.
+    #[test]
+    fn message_runs_keep_ordered_runs_of_messages_added_in_any_order() {
+        let mut runs = MessageRuns::default();
+        for (first, last) in [(6, 6), (2, 2), (9, 10), (4, 4), (3, 3), (5, 7)] {
+            runs.push(first, last);
+        }
+        assert_eq!(runs, MessageRuns(vec![(2, 7), (9, 10)]));
+        assert_eq!(runs.message_count(), 8);
+        assert_eq!((runs.first(), runs.last()), (Some(2), Some(10)));
+        assert!(runs.contains(9) && !runs.contains(8));
+    }
 }
