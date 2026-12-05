@@ -3889,19 +3889,24 @@ mod tests {
         );
     }
 
+    /// A user message line whose content is `notification`. It escapes the
+    /// quotes and line breaks that `user_msg` writes as they are.
+    fn task_notification_msg(notification: &str) -> String {
+        serde_json::json!({
+            "type": "user",
+            "timestamp": "2024-01-01T00:00:02Z",
+            "message": {"role": "user", "content": notification}
+        })
+        .to_string()
+    }
+
     #[test]
     fn task_report_previews_as_its_summary_and_indexes_its_body() {
         use super::super::task_notification::test_support::*;
-        let notification = serde_json::json!({
-            "type": "user",
-            "timestamp": "2024-01-01T00:00:02Z",
-            "message": {"role": "user", "content": AGENT_REPORT}
-        })
-        .to_string();
         let content = [
             user_msg("Verify the claims", None),
             assistant_msg("Four passes are running."),
-            notification,
+            task_notification_msg(AGENT_REPORT),
         ]
         .join("\n");
 
