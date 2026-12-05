@@ -284,6 +284,12 @@ impl AgentWarning {
         Self::skipped(None, NO_VISIBLE_MESSAGES)
     }
 
+    /// True for [`Self::no_visible_messages`], also as the session cache
+    /// restores it.
+    pub(crate) fn is_no_visible_messages(&self) -> bool {
+        self.kind == AgentWarningKind::Skipped && self.detail == NO_VISIBLE_MESSAGES
+    }
+
     pub fn ignored(detail: impl Into<String>) -> Self {
         Self::new(AgentWarningKind::Ignored, None, detail)
     }

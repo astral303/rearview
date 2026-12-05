@@ -534,6 +534,9 @@
   (on one example read; a session of mostly prose gains little). The
   `continue read` record now repeats the read's flags, and the continued
   read prints those messages as `hidden` records.
+- Fix `agent search` and `agent sessions` printing a `skipped` warning for a
+  transcript without visible messages, and counting it in `warnings=`.
+
 #### Claude Code
 
 - Fix the list's search matching the caveat before a slash command, `/clear`,
