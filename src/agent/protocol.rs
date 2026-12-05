@@ -1743,11 +1743,13 @@ pub fn format_read_with_warnings(
     // A budget keeps the entries of a hit, or of the calls and their results,
     // then the entries before and after them while they fit. The entries
     // between the calls' and their results' are context it leaves out.
+    let units = BudgetUnits::of(&entries);
     let kept_first = match (hit, &kept_end) {
         (Some(hit), _) => Some(hit_indices(&entries, &hit)),
         (None, KeptEnd::Start) if !calls_entries.is_empty() => Some(calls_entries),
         (None, _) => None,
-    };
+    }
+    .map(|kept| units.whole_units(&kept));
     let protected = kept_first.clone().unwrap_or_default();
     let header_atoms = header.fixed_atoms(written_at);
     let fixed_parts = ReadFixedParts {
@@ -1758,7 +1760,7 @@ pub fn format_read_with_warnings(
         mut selected,
         truncated,
         full,
-    } = kept_end.select(&entries, kept_first, budget, fixed_parts);
+    } = kept_end.select(&entries, &units, kept_first, budget, fixed_parts);
     header.full = full;
     let spans = entries.iter().map(EntrySpan::of).collect::<Vec<_>>();
     let offset_without_times = OnceCell::new();
@@ -1819,10 +1821,10 @@ pub fn format_read_with_warnings(
         let all_selected = |selected: &[usize]| selected.iter().copied().collect::<BTreeSet<_>>();
         output = fit_and_render(&mut entries, &selected, &all_selected(&selected));
         while output.chars().count() > budget && !selected.is_empty() {
-            let Some(omitted) = kept_end.next_to_omit(&selected, &protected) else {
+            let Some(omitted) = kept_end.next_to_omit(&selected, &protected, &units) else {
                 break;
             };
-            selected.remove(omitted);
+            selected.retain(|entry| !omitted.contains(entry));
             output = fit_and_render(&mut entries, &selected, &all_selected(&selected));
         }
         if output.chars().count() > budget {
@@ -4501,26 +4503,44 @@ impl KeptEnd {
     fn select(
         &self,
         entries: &[ReadEntry<'_>],
+        units: &BudgetUnits,
         kept_first: Option<BTreeSet<usize>>,
         budget: Option<usize>,
         fixed_parts: ReadFixedParts<'_>,
     ) -> BudgetSelection {
         match self {
-            Self::Start => select_for_budget(entries, kept_first, budget, fixed_parts),
+            Self::Start => select_for_budget(entries, units, kept_first, budget, fixed_parts),
             Self::RequestEnds(order) => {
                 select_request_ends_for_budget(entries, order, budget, fixed_parts)
             }
         }
     }
 
-    /// The position in `selected`, not the entry index, of the next entry to
-    /// omit.
-    fn next_to_omit(&self, selected: &[usize], protected: &BTreeSet<usize>) -> Option<usize> {
+    /// The entries of `selected` to omit next: from the read's start, the
+    /// unit of the last entry outside `protected`.
+    fn next_to_omit(
+        &self,
+        selected: &[usize],
+        protected: &BTreeSet<usize>,
+        units: &BudgetUnits,
+    ) -> Option<Vec<usize>> {
         match self {
-            Self::Start => selected
-                .iter()
-                .rposition(|index| !protected.contains(index)),
-            Self::RequestEnds(order) => order.position_kept_last(selected),
+            Self::Start => {
+                let position = selected
+                    .iter()
+                    .rposition(|index| !protected.contains(index))?;
+                let unit = units.unit(selected[position]);
+                Some(
+                    selected
+                        .iter()
+                        .copied()
+                        .filter(|index| unit.contains(index))
+                        .collect(),
+                )
+            }
+            Self::RequestEnds(order) => order
+                .position_kept_last(selected)
+                .map(|position| vec![selected[position]]),
         }
     }
 }
@@ -4868,43 +4888,77 @@ impl GrowingSelection<'_, '_, '_> {
             .rendered_chars(&self.selected, &self.truncated, self.budget)
     }
 
-    /// Add `candidate` whole when it fits, or truncated to its
-    /// [`TRUNCATION_FLOOR_CHARS`] when that fits and the selection truncates
-    /// to fit.
-    fn try_add(&mut self, candidate: usize) -> bool {
+    /// Add the entries of `unit` whole when they fit, or with its messages
+    /// truncated to their [`TRUNCATION_FLOOR_CHARS`] when that fits and the
+    /// selection truncates to fit.
+    fn try_add(&mut self, unit: Range<usize>) -> bool {
         self.work.candidate_checks += 1;
-        self.selected.insert(candidate);
+        self.selected.extend(unit.clone());
         if self.rendered_chars() <= self.budget {
             return true;
         }
-        if self.truncates_to_fit && self.layout.can_truncate(candidate) {
-            self.truncated.insert(candidate);
+        let truncatable = unit
+            .clone()
+            .filter(|&entry| self.layout.can_truncate(entry))
+            .collect::<Vec<_>>();
+        if self.truncates_to_fit && !truncatable.is_empty() {
+            self.truncated.extend(&truncatable);
             if self.rendered_chars() <= self.budget {
                 return true;
             }
-            self.truncated.remove(&candidate);
+            for entry in &truncatable {
+                self.truncated.remove(entry);
+            }
         }
-        self.selected.remove(&candidate);
+        for entry in unit {
+            self.selected.remove(&entry);
+        }
         false
+    }
+}
+
+/// Consecutive entries a budget keeps or omits together.
+struct BudgetUnits {
+    /// The entries of each entry's unit.
+    unit_of_entry: Vec<Range<usize>>,
+}
+
+impl BudgetUnits {
+    /// Each entry is a unit of its own.
+    fn of(entries: &[ReadEntry<'_>]) -> Self {
+        Self {
+            unit_of_entry: (0..entries.len()).map(|index| index..index + 1).collect(),
+        }
+    }
+
+    fn unit(&self, entry: usize) -> Range<usize> {
+        self.unit_of_entry[entry].clone()
+    }
+
+    /// `entries` and the other entries of their units.
+    fn whole_units(&self, entries: &BTreeSet<usize>) -> BTreeSet<usize> {
+        entries.iter().flat_map(|&entry| self.unit(entry)).collect()
     }
 }
 
 fn select_for_budget(
     entries: &[ReadEntry<'_>],
+    units: &BudgetUnits,
     kept_first: Option<BTreeSet<usize>>,
     budget: Option<usize>,
     fixed_parts: ReadFixedParts<'_>,
 ) -> BudgetSelection {
-    select_for_budget_with_work(entries, kept_first, budget, fixed_parts).0
+    select_for_budget_with_work(entries, units, kept_first, budget, fixed_parts).0
 }
 
-/// The read's start, or the entries `kept_first`, then the entries next to
-/// them while they fit `budget`. Without `kept_first`, an oversized entry is
-/// kept truncated when its header and its [`TRUNCATION_FLOOR_CHARS`] fit,
+/// The read's first unit, or the entries `kept_first`, then the units next
+/// to them while they fit `budget`. Without `kept_first`, an oversized entry
+/// is kept truncated when its header and its [`TRUNCATION_FLOOR_CHARS`] fit,
 /// and the selection continues with the entries after it. With it, the
 /// entries around are shown whole or omitted.
 fn select_for_budget_with_work(
     entries: &[ReadEntry<'_>],
+    units: &BudgetUnits,
     kept_first: Option<BTreeSet<usize>>,
     budget: Option<usize>,
     fixed_parts: ReadFixedParts<'_>,
@@ -4927,7 +4981,7 @@ fn select_for_budget_with_work(
     let truncates_to_fit = kept_first.is_none();
     let mut selected = kept_first.unwrap_or_default();
     if selected.is_empty() && !entries.is_empty() {
-        selected.insert(0);
+        selected.extend(units.unit(0));
     }
     let mut growing = GrowingSelection {
         layout: &layout,
@@ -4950,12 +5004,12 @@ fn select_for_budget_with_work(
         if let Some(first) = growing.selected.first().copied()
             && first > 0
         {
-            changed |= growing.try_add(first - 1);
+            changed |= growing.try_add(units.unit(first - 1));
         }
         if let Some(last) = growing.selected.last().copied()
             && last + 1 < entries.len()
         {
-            changed |= growing.try_add(last + 1);
+            changed |= growing.try_add(units.unit(last + 1));
         }
         if !changed {
             break;
@@ -5257,6 +5311,7 @@ mod tests {
             let expected = legacy_select_for_budget(&messages, Some(hit.clone()), budget);
             let (actual, work) = select_for_budget_with_work(
                 &messages,
+                &BudgetUnits::of(&messages),
                 Some(hit_indices(&messages, &hit)),
                 Some(budget),
                 ReadFixedParts::default(),
@@ -5298,6 +5353,7 @@ mod tests {
             let expected = legacy_select_for_budget(&messages, None, budget);
             let (actual, work) = select_for_budget_with_work(
                 &messages,
+                &BudgetUnits::of(&messages),
                 None,
                 Some(budget),
                 ReadFixedParts::default(),
@@ -5348,6 +5404,7 @@ mod tests {
             let expected = legacy_select_for_budget(&messages, Some(hit.clone()), budget);
             let (actual, _) = select_for_budget_with_work(
                 &messages,
+                &BudgetUnits::of(&messages),
                 Some(hit_indices(&messages, &hit)),
                 Some(budget),
                 ReadFixedParts::default(),
