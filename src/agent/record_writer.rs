@@ -579,6 +579,18 @@ impl MessageRuns {
         }
     }
 
+    /// The messages of the runs, in order.
+    pub(crate) fn ordinals(&self) -> impl Iterator<Item = usize> + '_ {
+        self.0.iter().flat_map(|&(first, last)| first..=last)
+    }
+
+    /// True when a run contains message `ordinal`.
+    pub(crate) fn contains(&self, ordinal: usize) -> bool {
+        self.0
+            .iter()
+            .any(|&(first, last)| first <= ordinal && ordinal <= last)
+    }
+
     pub(crate) fn between(&self, first: usize, last: usize) -> Self {
         let mut runs = Self::default();
         for &(run_first, run_last) in &self.0 {

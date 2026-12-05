@@ -1293,6 +1293,25 @@ impl<'a> ReadEntry<'a> {
         self.subagent().or(self.conversation().subagent)
     }
 
+    /// The run when the entry is a run of a sub-agent's messages that the
+    /// read hides because it doesn't show sub-agent messages.
+    fn hidden_subagent_run(&self) -> Option<&HiddenRun<'a>> {
+        match self {
+            Self::Hidden(run) if run.subagent.is_some() && !run.read_flags.subagents => Some(run),
+            _ => None,
+        }
+    }
+
+    /// True when the entry is a [`Self::hidden_subagent_run`] in the group
+    /// of `previous`'s last message, `previous` an entry of the same request.
+    fn is_hidden_subagent_run_in_group_of(&self, previous: &ReadEntry<'_>) -> bool {
+        let Some(run) = self.hidden_subagent_run() else {
+            return false;
+        };
+        let addresses = run.conversation.addresses;
+        addresses.group_of(previous.last_ordinal()) == addresses.group_of(run.first)
+    }
+
     fn write<'e>(&'e self, writer: &mut RecordWriter<'e>) {
         match self {
             Self::Message { rendered, hidden } => {
@@ -1740,10 +1759,12 @@ pub fn format_read_with_warnings(
     };
 
     let budget = budget_beside_warnings(options.budget, &warning_records);
-    // A budget keeps the entries of a hit, or of the calls and their results,
-    // then the entries before and after them while they fit. The entries
-    // between the calls' and their results' are context it leaves out.
-    let units = BudgetUnits::of(&entries);
+    // A budget keeps the units of a hit, or of the calls and their results,
+    // then the units before and after them while they fit. A call's unit
+    // contains the `hidden` records of the sub-agent messages after it; the
+    // other entries between a call and its result are context the budget can
+    // leave out.
+    let units = BudgetUnits::of(&entries, &request_entry_counts);
     let kept_first = match (hit, &kept_end) {
         (Some(hit), _) => Some(hit_indices(&entries, &hit)),
         (None, KeptEnd::Start) if !calls_entries.is_empty() => Some(calls_entries),
@@ -1824,6 +1845,12 @@ pub fn format_read_with_warnings(
             let Some(omitted) = kept_end.next_to_omit(&selected, &protected, &units) else {
                 break;
             };
+            // Stop before omitting the last unit: the command reports
+            // `budget-too-small` with a budget that fits it. A page without an
+            // entry would continue with the whole read.
+            if omitted.len() == selected.len() {
+                break;
+            }
             selected.retain(|entry| !omitted.contains(entry));
             output = fit_and_render(&mut entries, &selected, &all_selected(&selected));
         }
@@ -2368,12 +2395,38 @@ impl<'a> OutlineMessages<'a> {
         }
         let reference = self.resolved.reference.canonical();
         let refs = match self.addressed_calls {
-            Some((ordinal, calls)) if !read_by_calls.is_empty() => omitted
-                .without(&read_by_calls.difference(&read_by_runs).copied().collect())
-                .refs_beside_calls(&reference, self.addresses, ordinal, calls),
+            Some((ordinal, calls)) if !read_by_calls.is_empty() => {
+                let replaced = read_by_calls.difference(&read_by_runs).copied().collect();
+                omitted
+                    .without(&self.with_hidden_subagent_messages_of_groups(&omitted, replaced))
+                    .refs_beside_calls(&reference, self.addresses, ordinal, calls)
+            }
             _ => omitted.refs(&reference, self.addresses),
         };
         continue_read_record(&refs, "", self.visibility)
+    }
+
+    /// `replaced`, and, when the outline hides sub-agent messages, the
+    /// sub-agent messages of `omitted` in the groups of the session's own
+    /// messages in `replaced`. The outline doesn't print a record of them,
+    /// and a ref naming them without their own message would show them.
+    fn with_hidden_subagent_messages_of_groups(
+        &self,
+        omitted: &MessageRuns,
+        replaced: BTreeSet<usize>,
+    ) -> BTreeSet<usize> {
+        if self.visibility.subagents {
+            return replaced;
+        }
+        let in_replaced_groups = omitted
+            .ordinals()
+            .filter(|&ordinal| {
+                self.addresses
+                    .own_message_of_group(ordinal)
+                    .is_some_and(|own| own != ordinal && replaced.contains(&own))
+            })
+            .collect::<Vec<_>>();
+        replaced.into_iter().chain(in_replaced_groups).collect()
     }
 
     /// The legend record of each sub-agent whose messages `records` cover,
@@ -4282,7 +4335,7 @@ struct OverBudgetEntries<'s, 'a> {
 
 impl<'s, 'a> OverBudgetEntries<'s, 'a> {
     fn add(&mut self, span: &'s EntrySpan<'a>) {
-        self.runs.push(span.first, span.last);
+        span.push_continued_messages(&mut self.runs);
         self.flags.merge(span.read_flags);
     }
 }
@@ -4315,11 +4368,19 @@ struct EntrySpan<'a> {
     /// [`HiddenRun::matched`] for a run of hidden messages; true for a
     /// shown message whose only match is in a hidden part.
     matched: bool,
+    /// For a [`ReadEntry::hidden_subagent_run`], the ordinal of its group's
+    /// own message when the request contains it. A ref naming the run
+    /// alone would show the sub-agent's messages; a ref of the group prints
+    /// them as `hidden` records.
+    own_message_of_group: Option<usize>,
 }
 
 impl<'a> EntrySpan<'a> {
     fn of(entry: &ReadEntry<'a>) -> Self {
         let conversation = entry.conversation();
+        let own_message_of_group = entry
+            .hidden_subagent_run()
+            .and_then(|run| conversation.addresses.own_message_of_group(run.first));
         let reference = &conversation.resolved.reference;
         let continuation = entry.slice_continuation();
         let (recipe_flags, read_flags, is_hidden, matched) = match entry {
@@ -4335,6 +4396,7 @@ impl<'a> EntrySpan<'a> {
         };
         Self {
             matched,
+            own_message_of_group,
             read_flags,
             full_ref: reference.full_ref(),
             canonical: reference.canonical(),
@@ -4347,6 +4409,18 @@ impl<'a> EntrySpan<'a> {
                 .map(|continuation| continuation.atoms.clone())
                 .unwrap_or_default(),
         }
+    }
+
+    /// Add the messages a read continuing from the entry reads: the
+    /// entry's, after its [`Self::own_message_of_group`] unless `runs`
+    /// already contain that message.
+    fn push_continued_messages(&self, runs: &mut MessageRuns) {
+        if let Some(ordinal) = self.own_message_of_group
+            && !runs.contains(ordinal)
+        {
+            runs.push(ordinal, ordinal);
+        }
+        runs.push(self.first, self.last);
     }
 }
 
@@ -4457,7 +4531,7 @@ fn over_budget_ranges(spans: &[EntrySpan<'_>], selected: &BTreeSet<usize>) -> St
         let first = &spans[run[0]];
         let mut runs = MessageRuns::default();
         for &index in run {
-            runs.push(spans[index].first, spans[index].last);
+            spans[index].push_continued_messages(&mut runs);
         }
         let prefix = if qualify {
             format!("{}:", first.canonical)
@@ -4511,37 +4585,34 @@ impl KeptEnd {
         match self {
             Self::Start => select_for_budget(entries, units, kept_first, budget, fixed_parts),
             Self::RequestEnds(order) => {
-                select_request_ends_for_budget(entries, order, budget, fixed_parts)
+                select_request_ends_for_budget(entries, units, order, budget, fixed_parts)
             }
         }
     }
 
-    /// The entries of `selected` to omit next: from the read's start, the
-    /// unit of the last entry outside `protected`.
+    /// The entries of `selected` to omit next: the unit of the last entry
+    /// outside `protected` from the read's start, or of the entry a tail
+    /// read keeps last.
     fn next_to_omit(
         &self,
         selected: &[usize],
         protected: &BTreeSet<usize>,
         units: &BudgetUnits,
     ) -> Option<Vec<usize>> {
-        match self {
-            Self::Start => {
-                let position = selected
-                    .iter()
-                    .rposition(|index| !protected.contains(index))?;
-                let unit = units.unit(selected[position]);
-                Some(
-                    selected
-                        .iter()
-                        .copied()
-                        .filter(|index| unit.contains(index))
-                        .collect(),
-                )
-            }
-            Self::RequestEnds(order) => order
-                .position_kept_last(selected)
-                .map(|position| vec![selected[position]]),
-        }
+        let position = match self {
+            Self::Start => selected
+                .iter()
+                .rposition(|index| !protected.contains(index))?,
+            Self::RequestEnds(order) => order.position_kept_last(selected)?,
+        };
+        let unit = units.unit(selected[position]);
+        Some(
+            selected
+                .iter()
+                .copied()
+                .filter(|index| unit.contains(index))
+                .collect(),
+        )
     }
 }
 
@@ -4619,13 +4690,14 @@ struct ReadFixedParts<'h> {
     warning_chars: usize,
 }
 
-/// Each request's last entries that fit `budget`, taken in [`TailOrder`]. An
-/// oversized entry is kept truncated when its header and its
-/// [`TRUNCATION_FLOOR_CHARS`] fit; a request stops at its first entry that
-/// does not fit even so. The first entry kept stays even over budget, for the
-/// body truncation that follows.
+/// Each request's last units that fit `budget`, taken in the [`TailOrder`]
+/// of their entries. An oversized unit is kept with its messages truncated
+/// when their headers and their [`TRUNCATION_FLOOR_CHARS`] fit; a request
+/// stops at its first unit that does not fit even so. The first unit kept
+/// stays even over budget, for the body truncation that follows.
 fn select_request_ends_for_budget(
     entries: &[ReadEntry<'_>],
+    units: &BudgetUnits,
     order: &TailOrder,
     budget: Option<usize>,
     fixed_parts: ReadFixedParts<'_>,
@@ -4645,23 +4717,30 @@ fn select_request_ends_for_budget(
     };
     for entry in order.kept_first() {
         let request = order.request[entry];
-        if stopped_requests.contains(&request) {
+        if stopped_requests.contains(&request) || selected.contains(&entry) {
             continue;
         }
         let is_first_kept = selected.is_empty();
-        selected.insert(entry);
+        let unit = units.unit(entry);
+        selected.extend(unit.clone());
         if fits(&selected, &truncated) {
             continue;
         }
-        if layout.can_truncate(entry) {
-            truncated.insert(entry);
+        let truncatable = unit
+            .clone()
+            .filter(|&member| layout.can_truncate(member))
+            .collect::<Vec<_>>();
+        if !truncatable.is_empty() {
+            truncated.extend(truncatable);
             if fits(&selected, &truncated) {
                 continue;
             }
         }
         if !is_first_kept {
-            selected.remove(&entry);
-            truncated.remove(&entry);
+            for member in unit {
+                selected.remove(&member);
+                truncated.remove(&member);
+            }
             stopped_requests.insert(request);
         }
     }
@@ -4871,7 +4950,7 @@ impl<'h, 'e> ReadPartSizes<'h, 'e> {
 }
 
 /// A selection that grows from a read's start or hit, one neighbouring
-/// entry at a time, while the entries fit `budget`.
+/// unit at a time, while the entries fit `budget`.
 struct GrowingSelection<'l, 'h, 'e> {
     layout: &'l CompactReadLayout<'h, 'e>,
     budget: usize,
@@ -4924,11 +5003,34 @@ struct BudgetUnits {
 }
 
 impl BudgetUnits {
-    /// Each entry is a unit of its own.
-    fn of(entries: &[ReadEntry<'_>]) -> Self {
-        Self {
-            unit_of_entry: (0..entries.len()).map(|index| index..index + 1).collect(),
+    /// A run of hidden sub-agent messages joins the unit of the entry before
+    /// it in its group, in the same request; every other entry starts a
+    /// unit. `request_entry_counts` counts each request's entries, in order.
+    /// A page doesn't end between a session's own message and the `hidden`
+    /// records after it: a sub-agent's ref would show those messages, and
+    /// the own message's ref would print the message again.
+    fn of(entries: &[ReadEntry<'_>], request_entry_counts: &[usize]) -> Self {
+        let mut unit_of_entry: Vec<Range<usize>> = Vec::with_capacity(entries.len());
+        for count in request_entry_counts {
+            let request = unit_of_entry.len()..unit_of_entry.len() + count;
+            for index in request.clone() {
+                let start = match index.checked_sub(1) {
+                    Some(previous)
+                        if request.contains(&previous)
+                            && entries[index]
+                                .is_hidden_subagent_run_in_group_of(&entries[previous]) =>
+                    {
+                        unit_of_entry[previous].start
+                    }
+                    _ => index,
+                };
+                for unit in &mut unit_of_entry[start..] {
+                    unit.end = index + 1;
+                }
+                unit_of_entry.push(start..index + 1);
+            }
         }
+        Self { unit_of_entry }
     }
 
     fn unit(&self, entry: usize) -> Range<usize> {
@@ -5311,7 +5413,7 @@ mod tests {
             let expected = legacy_select_for_budget(&messages, Some(hit.clone()), budget);
             let (actual, work) = select_for_budget_with_work(
                 &messages,
-                &BudgetUnits::of(&messages),
+                &BudgetUnits::of(&messages, &[messages.len()]),
                 Some(hit_indices(&messages, &hit)),
                 Some(budget),
                 ReadFixedParts::default(),
@@ -5353,7 +5455,7 @@ mod tests {
             let expected = legacy_select_for_budget(&messages, None, budget);
             let (actual, work) = select_for_budget_with_work(
                 &messages,
-                &BudgetUnits::of(&messages),
+                &BudgetUnits::of(&messages, &[messages.len()]),
                 None,
                 Some(budget),
                 ReadFixedParts::default(),
@@ -5404,7 +5506,7 @@ mod tests {
             let expected = legacy_select_for_budget(&messages, Some(hit.clone()), budget);
             let (actual, _) = select_for_budget_with_work(
                 &messages,
-                &BudgetUnits::of(&messages),
+                &BudgetUnits::of(&messages, &[messages.len()]),
                 Some(hit_indices(&messages, &hit)),
                 Some(budget),
                 ReadFixedParts::default(),
@@ -6077,8 +6179,8 @@ mod tests {
 
         let leaving_out_m3 = (1..4_000)
             .map(|budget| whole_session_match(&transcript, with_budget(budget)))
-            .find(|output| output.contains(" over-budget=m3 "))
-            .expect("a budget leaves out the second matched message alone");
+            .find(|output| output.contains(" over-budget=m3 ") && output.ends_with('\n'))
+            .expect("a budget prints a page leaving out the second matched message alone");
 
         assert!(
             leaving_out_m3.contains("\nm1 user ")

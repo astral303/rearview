@@ -136,6 +136,13 @@ impl MessageAddresses {
         group_in(self.thread_messages(Thread::Parent), ordinal)
     }
 
+    /// The ordinal of the session's own message whose group contains message
+    /// `ordinal`; `None` in a session without messages of its own.
+    pub fn own_message_of_group(&self, ordinal: usize) -> Option<usize> {
+        let parent = self.thread_messages(Thread::Parent);
+        parent.get(self.group_of(ordinal).checked_sub(1)?).copied()
+    }
+
     /// The places of the messages `ordinals` names, for search hits on them.
     pub fn hit_places(&self, ordinals: impl IntoIterator<Item = usize>) -> HitPlaces {
         HitPlaces::of(

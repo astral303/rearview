@@ -1703,21 +1703,37 @@ fn selected_partial_transcript_recovers_records_and_reports_warning() {
     assert_shows(&stdout, "kind=malformed-transcript");
     assert_shows_user_question_and_agent_answer(&stdout);
 
-    // 240 characters hold the header and the continue record alone.
+    // 240 characters hold the header and a continue record, without the
+    // session's one message.
     let warning_record = stdout
         .lines()
         .find(|line| line.contains("kind=malformed-transcript"))
         .expect("the outline's warning record");
-    let budget = 240 + warning_record.chars().count() + 1;
+    let too_small = 240 + warning_record.chars().count() + 1;
+    let failure = run(
+        config.path(),
+        &[
+            "agent",
+            "read",
+            &reference,
+            "--budget",
+            &too_small.to_string(),
+        ],
+    );
+    let stderr = String::from_utf8_lossy(&failure.stderr);
+    let budget = stderr
+        .split_whitespace()
+        .find_map(|atom| atom.strip_prefix("minimum="))
+        .and_then(|minimum| minimum.parse::<usize>().ok())
+        .unwrap_or_else(|| panic!("a page without a message names a minimum budget:\n{stderr}"));
     let bounded_stdout = stdout_of(&run(
         config.path(),
         &["agent", "read", &reference, "--budget", &budget.to_string()],
     ));
     assert!(bounded_stdout.chars().count() <= budget);
     assert_shows(&bounded_stdout, "warnings=1");
-    assert_shows(&bounded_stdout, "continue read");
+    assert_shows(&bounded_stdout, "\nm1 ");
     assert!(bounded_stdout.ends_with(&format!("\n{warning_record}\n")));
-    assert_eq!(bounded_stdout.lines().count(), 3);
 }
 
 /// The budget is shorter than the warning record alone.
