@@ -195,6 +195,11 @@ the protocol adds it here, in the same pull request:
     `hit=m8` is `--hit m8`, `lines=4..9` is `--lines 4..9`, and
     `match=cargo%20test` is `--match "cargo test"`, percent-encoded. A recipe
     of a sliced read repeats its slice.
+  - A continuation repeats its command's own flags: messages the command
+    hid print as `hidden` records in the continued read. Limit:
+    - A sub-agent's ref in the record prints that sub-agent's messages
+      under `subagents=false`. The record names such a ref when the output
+      is truncated between a launch and the sub-agent's hidden messages.
   - A clear request that cannot be met exactly gets what exists and a
     record of the difference: a range that ends past the last message is
     read or searched to the last message, and `last=` names that message. A
