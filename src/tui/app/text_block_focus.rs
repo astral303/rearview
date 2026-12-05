@@ -116,12 +116,15 @@ impl ViewState {
     }
 
     /// The first item of the list at `text_block`, the stop `→` focuses from
-    /// the list; `None` for any other block.
+    /// the list; `None` for any other block and for an item of the list.
     pub(super) fn first_item_stop(
         &self,
         message_index: usize,
         text_block: TextBlockFocus,
     ) -> Option<TextBlockFocus> {
+        if text_block.item.is_some() {
+            return None;
+        }
         let blocks = self.text_blocks_of(message_index);
         let list = blocks
             .get(text_block.block)

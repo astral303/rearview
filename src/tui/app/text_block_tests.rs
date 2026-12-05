@@ -233,6 +233,21 @@ fn right_on_block_other_than_list_doesnt_move_focus() {
 }
 
 #[test]
+fn right_on_later_list_item_doesnt_move_focus() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = app_on_reply(&dir);
+    focus_second_list_item(&mut app);
+
+    press(&mut app, KeyCode::Right);
+
+    assert_eq!(
+        text_focus(&app),
+        on_block(LIST_BLOCK, Some(1)),
+        "`→` on the second item leaves the focus on it"
+    );
+}
+
+#[test]
 fn right_on_message_of_one_paragraph_doesnt_move_focus() {
     let dir = tempfile::tempdir().unwrap();
     let mut app = app_on_reply(&dir);
