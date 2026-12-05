@@ -568,7 +568,7 @@ fn row_arriving_while_every_listed_row_is_deleting_is_selected() {
         ToolDisplayMode::Hidden,
         false,
         KeyBindings::default(),
-        ListScope::default(),
+        ListFilters::default(),
         TuiSearchOptions::default(),
         crate::history::environment::test_support::test_environment(Vec::new(), None),
     );

@@ -377,6 +377,27 @@ mod tests {
         );
     }
 
+    /// `within`, `read` and `outline` address one conversation, and no
+    /// record or recipe pairs `--agent` with them.
+    #[test]
+    fn invalid_flag_names_sessions_and_search_for_agent() {
+        for command in [
+            &["within", "x", "cache"][..],
+            &["read", "x"],
+            &["outline", "x"],
+        ] {
+            let words = [&["rearview", "agent"][..], command, &["--agent", "grok"]].concat();
+            assert_eq!(
+                failure_of(&words).unwrap(),
+                format!(
+                    "protocol agent-error kind=invalid-flag flag=--agent command={} \
+                     detail=--agent%20is%20a%20flag%20of%20sessions%20and%20search\n",
+                    command[0]
+                )
+            );
+        }
+    }
+
     #[test]
     fn outline_of_several_refs_prints_error_of_their_list() {
         let list_failure = crate::agent::refs::parse_outline_ref("ch_0123456789ab,m5")

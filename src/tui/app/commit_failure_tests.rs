@@ -440,7 +440,7 @@ fn app_fed(environment: &Environment, window: TimeFilter, messages: &[LoaderMess
         ToolDisplayMode::Hidden,
         false,
         KeyBindings::default(),
-        ListScope::default(),
+        ListFilters::default(),
         TuiSearchOptions::default(),
         environment.clone(),
     );
@@ -608,7 +608,7 @@ fn app_applying(environment: &Environment, messages: Vec<LoaderMessage>) -> App 
         ToolDisplayMode::Hidden,
         false,
         KeyBindings::default(),
-        ListScope::default(),
+        ListFilters::default(),
         TuiSearchOptions::default(),
         environment.clone(),
     );

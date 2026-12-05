@@ -310,7 +310,7 @@ fn refresh_doesnt_begin_while_list_loads() {
         ToolDisplayMode::Hidden,
         false,
         KeyBindings::default(),
-        ListScope::default(),
+        ListFilters::default(),
         TuiSearchOptions::default(),
         test_environment(Vec::new(), None),
     );

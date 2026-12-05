@@ -156,6 +156,10 @@ repository, it shows the sessions recorded in the current directory. An
 agent's section names any exception. Worktree rows use the compact form
 `project/worktree`.
 
+Use `rearview --agent <name>` to show only one agent's sessions in the list
+and its search results. The name is `claude`, `codex`, `opencode`, `kimi`,
+`grok`, `pi` or `omp`. The list of active filters (`Ctrl+L`) shows the agent.
+
 The list shows the sessions found at launch. Press `Ctrl+R` in the list to
 refresh it: new sessions appear, changed ones update and deleted ones are
 removed. In an open session, `Ctrl+R` reads it again and shows new messages.
@@ -166,6 +170,7 @@ removed. In an open session, `Ctrl+R` reads it again and shows new messages.
 |--------------------------------------------|----------------------------------------|
 | Browse all known conversations             | `rearview`                             |
 | Start with the current workspace only      | `rearview --local`                     |
+| Start with one agent's sessions only       | `rearview --agent grok`                |
 | Show conversations from the last two days  | `rearview --since 2d`                  |
 | Open one JSONL transcript directly         | `rearview /path/to/conversation.jsonl` |
 | Select a conversation and print plain text | `rearview --plain`                     |
@@ -837,9 +842,15 @@ message:
 - `--limit` (`-n`, 20 by default) sets how many sessions are listed. When more
   match, a `continue sessions offset=N` record names the `--offset` that lists
   the next ones.
+- `--agent <name>` lists only that agent's sessions. The name is the value
+  `agent=` shows in a `session` record: `claude`, `codex`, `opencode`,
+  `kimi`, `grok`, `pi` or `omp`. `agent search` accepts it too, and then
+  matches, counts and ranks only that agent's sessions.
 
 ```sh
 rearview agent sessions --since 1d --local
+rearview agent sessions --agent grok
+rearview agent search "retention" --agent grok
 ```
 
 ### Ignored sessions and the current session

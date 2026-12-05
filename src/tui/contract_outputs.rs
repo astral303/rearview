@@ -3,7 +3,7 @@
 //! it: the list from the streaming load, the results from the search worker,
 //! and each viewer from the session the list opens.
 
-use super::app::{App, AppMode, ListScope, TuiSearchOptions};
+use super::app::{App, AppMode, ListFilters, TuiSearchOptions};
 use super::ui;
 use super::viewer::ToolDisplayMode;
 use crate::config::KeyBindings;
@@ -41,12 +41,12 @@ pub(crate) fn tui_outputs(queries: &[&str], environment: history::Environment) -
         ToolDisplayMode::Hidden,
         false,
         KeyBindings::default(),
-        ListScope::default(),
+        ListFilters::default(),
         TuiSearchOptions::default(),
         environment.clone(),
     );
     let time = TimeFilter::default();
-    app.set_active_filters(history::active_load_filters(&[&time]));
+    app.set_active_filters(history::active_filters(&[&time]));
     app.set_show_last(true);
     let (messages, received) = std::sync::mpsc::channel();
     let options = history::RefreshOptions {

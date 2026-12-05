@@ -2,6 +2,8 @@
 
 ### Enhancements
 
+- Show only one agent's sessions with `--agent <name>` in the session list,
+  `agent sessions` and `agent search`.
 - Open a session from the list's search at its match: `Enter` on a result
   opens the viewer with the list's query as its search (`/`), on a line
   containing every word, and next and previous match (`n`, `N`) step

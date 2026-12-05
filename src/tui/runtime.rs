@@ -1,4 +1,4 @@
-use super::app::{Action, App, AppMode, DirectFile, ListScope, RefreshResult, TuiSearchOptions};
+use super::app::{Action, App, AppMode, DirectFile, ListFilters, RefreshResult, TuiSearchOptions};
 use super::backend::ShowAfterMove;
 use super::list_change::{ChangeKind, ListChangeOutcome};
 use super::supervisor::{JobMessage, JobRequest, TaskSupervisor};
@@ -608,7 +608,7 @@ pub fn run_with_loader(
     tool_display: ToolDisplayMode,
     show_thinking: bool,
     keys: KeyBindings,
-    scope: ListScope,
+    scope: ListFilters,
     search_options: TuiSearchOptions,
     active_filters: Vec<crate::history::FilterTerm>,
     environment: Environment,
