@@ -48,7 +48,7 @@ pub use display_entries::{
     sniffed_display_log_entries, viewed_copy_interactively,
 };
 pub use environment::Environment;
-pub use filter::{FilterTerm, HistoryFilter, active_load_filters};
+pub use filter::{AgentFilter, FilterTerm, HistoryFilter, active_filters};
 pub(crate) use loader::SeenPaths;
 pub use loader::{
     DeleteEmptyScope, EmptySession, LoadedHistory, delete_empty_sessions, load_all_conversations,

@@ -54,7 +54,8 @@ Exact search is case-sensitive only when the query has an uppercase letter;
 spacing and line breaks need not match.
 
 Search and `sessions` are global by default. Use `--local` for the current
-workspace or `--all` to override a configured local scope. `--since` and
+workspace or `--all` to override a configured local scope; `--agent <name>`
+keeps one agent's sessions (`agent=` values). `--since` and
 `--before` keep only the messages inside their window, in every agent command;
 a message counts when its times overlap it.
 

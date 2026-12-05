@@ -21,7 +21,7 @@ pub mod viewer;
 pub(crate) use actions_menu::SessionAction;
 #[cfg(test)]
 pub(crate) use app::claude_home;
-pub use app::{Action, DirectFile, ListScope, ListSearchMode, TuiSearchOptions};
+pub use app::{Action, DirectFile, ListFilters, ListSearchMode, TuiSearchOptions};
 pub(crate) use export::{ExportOptions, plain_text};
 pub use runtime::{run_single_file, run_with_loader};
 pub(crate) use semantic_worker::MODEL_THREADS;

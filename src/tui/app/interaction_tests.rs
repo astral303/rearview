@@ -795,7 +795,7 @@ fn app_loading() -> App {
         ToolDisplayMode::Hidden,
         false,
         KeyBindings::default(),
-        ListScope::default(),
+        ListFilters::default(),
         TuiSearchOptions::default(),
         test_environment(Vec::new(), None),
     )
@@ -992,7 +992,7 @@ fn rows_in_workspace(workspace: &std::path::Path) -> Vec<Conversation> {
 fn esc_while_list_loads_after_session_id_search_shows_every_row() {
     let workspace = std::path::Path::new("/tmp/project");
     let mut app = app_loading();
-    app.workspace = Some(crate::history::workspace::tests::workspace_at_home(
+    app.list_filters.workspace = Some(crate::history::workspace::tests::workspace_at_home(
         workspace,
     ));
     app.append_conversations(rows_in_workspace(workspace));
@@ -1277,7 +1277,7 @@ fn selection_hidden_by_query_typed_while_list_loads_leaves_first_result_selected
 fn app_loading_rows_in_workspace(rows: &[(&str, u32)], in_workspace: &[&str]) -> App {
     let workspace = std::path::Path::new("/tmp/project");
     let mut app = app_loading();
-    app.workspace = Some(crate::history::workspace::tests::workspace_at_home(
+    app.list_filters.workspace = Some(crate::history::workspace::tests::workspace_at_home(
         workspace,
     ));
     app.append_conversations(

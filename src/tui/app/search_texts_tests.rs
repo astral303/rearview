@@ -1551,7 +1551,7 @@ impl ListWithTextReadsHeld {
             super::ToolDisplayMode::Hidden,
             false,
             crate::config::KeyBindings::default(),
-            super::ListScope::default(),
+            super::ListFilters::default(),
             super::TuiSearchOptions::default(),
             environment,
         );

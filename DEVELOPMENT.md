@@ -92,9 +92,9 @@ Dependency policy:
     case-insensitive.
   - An OpenCode `ses_` ID matches exactly, because its case distinguishes
     one ID from another.
-  - Every filter (the time range, the workspace, excluded projects) hides
-    the same sessions from the list and from search results, so no row
-    appears under a query and disappears when the query is cleared.
+  - Every filter (the time range, the workspace, excluded projects, the
+    agent) hides the same sessions from the list and from search results, so
+    no row appears under a query and disappears when the query is cleared.
     Session-ID lookup is the one exception.
 - **Everything an agent can find, the user can find, and the reverse.** The
   TUI and the `rearview agent` commands read one cache and run one search.
@@ -208,6 +208,8 @@ the protocol adds it here, in the same pull request:
 - **A field name has one meaning in every record** (consistency).
   `subagents=` with a number counts sub-agents; a count of their messages is
   `subagent-messages=`.
+- **A filter flag accepts the value its field prints** (nothing to
+  memorise): a session with `agent=grok` is selected by `--agent grok`.
 - **The word for content left out names what shows it** (nothing to
   memorise). A flag shows `hidden` content; a larger `--budget` shows
   `over-budget` content.

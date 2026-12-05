@@ -43,7 +43,7 @@ fn launched_in(environment: Environment) -> Runtime {
         ToolDisplayMode::Hidden,
         false,
         KeyBindings::default(),
-        ListScope::default(),
+        ListFilters::default(),
         TuiSearchOptions::default(),
         environment.clone(),
     );

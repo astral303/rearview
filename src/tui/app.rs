@@ -1,8 +1,8 @@
 use crate::clock::{Clock, Moment};
 use crate::config::KeyBindings;
 use crate::history::{
-    Conversation, DrawingThread, Environment, ExcludedProjects, FilterTerm, InteractiveCache,
-    LoadProgress, SkippedSessions, Workspace,
+    Conversation, DrawingThread, Environment, FilterTerm, InteractiveCache, LoadProgress,
+    SkippedSessions,
 };
 use crate::search::{self, SearchableConversation, SessionsWithoutTexts};
 #[cfg(test)]
@@ -68,11 +68,11 @@ pub(crate) use session_store::{RefreshFailure, RefreshResult};
 #[allow(unused_imports)]
 pub use types::{
     Action, AppMode, CopyIdentity, CountHighlight, DialogMode, DirectFile, Focus, HeaderRow,
-    KeptPosition, LIST_LINES_PER_ITEM, ListScope, ListSearchMode, LoadingState, OpenSessionStatus,
-    PassageLine, PassageStart, PendingRender, PendingViewSearch, RowsRead, SemanticProgress,
-    SemanticResultKind, SemanticResultMetadata, StopPosition, StopReveal, StopsArrival,
-    TextBlockFocus, TuiSearchOptions, ViewSearchMode, ViewSpot, ViewState, ViewStop, ViewStops,
-    list_lines_per_item,
+    KeptPosition, LIST_LINES_PER_ITEM, ListFilters, ListSearchMode, LoadingState,
+    OpenSessionStatus, PassageLine, PassageStart, PendingRender, PendingViewSearch, RowsRead,
+    SemanticProgress, SemanticResultKind, SemanticResultMetadata, StopPosition, StopReveal,
+    StopsArrival, TextBlockFocus, TuiSearchOptions, ViewSearchMode, ViewSpot, ViewState, ViewStop,
+    ViewStops, list_lines_per_item,
 };
 
 /// App state
@@ -129,13 +129,7 @@ pub struct App {
     opened_file_typed_path: Option<PathBuf>,
     /// Configurable keybindings
     keys: KeyBindings,
-    /// Whether workspace filter is active (only show current project's conversations)
-    workspace_filter: bool,
-    /// `None` when the current directory could not be read, which disables the
-    /// workspace filter
-    workspace: Option<Workspace>,
-    /// Projects hidden from the list and its search results
-    excluded_projects: ExcludedProjects,
+    list_filters: ListFilters,
     /// Channel to send commands to the background search worker
     search_tx: SearchCommands,
     /// Channel to receive results from the background search worker
@@ -380,9 +374,7 @@ struct AppParts {
     show_thinking: bool,
     single_file_mode: bool,
     keys: KeyBindings,
-    workspace_filter: bool,
-    workspace: Option<Workspace>,
-    excluded_projects: ExcludedProjects,
+    list_filters: ListFilters,
     search_worker: SearchWorker,
     list_search_mode: ListSearchMode,
     semantic_search: SemanticSearchState,
@@ -418,9 +410,7 @@ impl App {
             opened_file_entries: None,
             opened_file_typed_path: None,
             keys: parts.keys,
-            workspace_filter: parts.workspace_filter,
-            workspace: parts.workspace,
-            excluded_projects: parts.excluded_projects,
+            list_filters: parts.list_filters,
             search_tx: parts.search_worker.commands,
             search_rx: parts.search_worker.results,
             search_thread: parts.search_worker.thread,
@@ -534,14 +524,11 @@ impl App {
         environment: Environment,
     ) -> Self {
         let searchable = search::precompute_search_text(&conversations);
-        let excluded_projects = exclude_projects.into_iter().collect();
-        let filtered = list_state::filter_conversation_indices(
-            0..conversations.len(),
-            &conversations,
-            &excluded_projects,
-            false,
-            None,
-        );
+        let list_filters = ListFilters {
+            excluded_projects: exclude_projects.into_iter().collect(),
+            ..ListFilters::default()
+        };
+        let filtered = list_filters.kept_indices(0..conversations.len(), &conversations);
         let search_worker = spawn_search_worker(environment.clock().clone());
         let conversations_snapshot = Self::conversation_snapshot(&conversations);
 
@@ -556,9 +543,7 @@ impl App {
             show_thinking,
             single_file_mode: false,
             keys,
-            workspace_filter: false,
-            workspace: None,
-            excluded_projects,
+            list_filters,
             search_worker,
             list_search_mode: Self::list_search_mode_from_options(search_options),
             semantic_search: Self::semantic_search_state(true),
@@ -574,7 +559,7 @@ impl App {
         tool_display: ToolDisplayMode,
         show_thinking: bool,
         keys: KeyBindings,
-        scope: ListScope,
+        scope: ListFilters,
         search_options: TuiSearchOptions,
         environment: Environment,
     ) -> Self {
@@ -595,9 +580,7 @@ impl App {
             show_thinking,
             single_file_mode: false,
             keys,
-            workspace_filter: scope.workspace_filter,
-            workspace: scope.workspace,
-            excluded_projects: scope.exclude_projects.into_iter().collect(),
+            list_filters: scope,
             search_worker,
             list_search_mode: Self::list_search_mode_from_options(search_options),
             semantic_search: Self::semantic_search_state(true),
@@ -630,9 +613,7 @@ impl App {
             show_thinking,
             single_file_mode: true,
             keys,
-            workspace_filter: false,
-            workspace: None,
-            excluded_projects: ExcludedProjects::default(),
+            list_filters: ListFilters::default(),
             search_worker,
             list_search_mode: ListSearchMode::Lexical,
             semantic_search: Self::semantic_search_state(false),
@@ -865,8 +846,8 @@ impl App {
         }
     }
 
-    /// Name the filters the load ran under, so a list that holds less than the
-    /// user expects can say why.
+    /// Name the filters that hide sessions from the list since launch, for
+    /// the list of active filters (`Ctrl+L`).
     pub fn set_active_filters(&mut self, filters: Vec<FilterTerm>) {
         self.launch_filter_count = filters.len();
         self.active_filters = filters;
@@ -1077,7 +1058,7 @@ impl App {
     }
 
     pub fn workspace_filter(&self) -> bool {
-        self.workspace_filter
+        self.list_filters.workspace_filter
     }
 
     pub fn list_search_mode(&self) -> ListSearchMode {
@@ -1085,7 +1066,7 @@ impl App {
     }
 
     pub fn has_project_context(&self) -> bool {
-        self.workspace.is_some()
+        self.list_filters.workspace.is_some()
     }
 
     pub fn semantic_toggle_available(&self) -> bool {
