@@ -15,6 +15,9 @@ const REPLY: &str = "## Findings\n\nMost of it is one chunk.\n\n```rust\nfn chun
 
 const REPLY_MESSAGE: usize = 1;
 
+/// The position of [`REPLY`]'s list among its blocks.
+const LIST_BLOCK: usize = 4;
+
 /// The viewer on `intro`, `reply` and `outro`, the reply focused.
 fn app_on_message(dir: &tempfile::TempDir, reply: &str) -> App {
     let path = dir.path().join("reply.jsonl");
@@ -33,6 +36,16 @@ fn app_on_message(dir: &tempfile::TempDir, reply: &str) -> App {
 /// The viewer on `intro`, [`REPLY`] and `outro`, the reply focused.
 fn app_on_reply(dir: &tempfile::TempDir) -> App {
     app_on_message(dir, REPLY)
+}
+
+/// Move the focus from [`REPLY`]'s message to the second item of its list.
+fn focus_second_list_item(app: &mut App) {
+    press(app, KeyCode::Right);
+    for _ in 0..LIST_BLOCK {
+        press(app, KeyCode::Char('J'));
+    }
+    press(app, KeyCode::Right);
+    press(app, KeyCode::Char('J'));
 }
 
 /// The status line's text.
@@ -185,12 +198,7 @@ fn k_steps_back_through_items_and_blocks_then_leaves_message() {
 fn left_steps_out_one_level() {
     let dir = tempfile::tempdir().unwrap();
     let mut app = app_on_reply(&dir);
-    press(&mut app, KeyCode::Right);
-    for _ in 0..4 {
-        press(&mut app, KeyCode::Char('J'));
-    }
-    press(&mut app, KeyCode::Right);
-    press(&mut app, KeyCode::Char('J'));
+    focus_second_list_item(&mut app);
 
     let mut seen = Vec::new();
     for _ in 0..3 {
@@ -199,7 +207,7 @@ fn left_steps_out_one_level() {
     }
 
     let list = Focus {
-        text_block: on_block(4, None),
+        text_block: on_block(LIST_BLOCK, None),
         ..Focus::message(REPLY_MESSAGE)
     };
     assert_eq!(
