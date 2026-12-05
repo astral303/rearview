@@ -842,8 +842,8 @@ message:
 - `--limit` (`-n`, 20 by default) sets how many sessions are listed. When more
   match, a `continue sessions offset=N` record names the `--offset` that lists
   the next ones.
-- `--agent <name>` lists only that agent's sessions. The name is the value
-  `agent=` shows in a `session` record: `claude`, `codex`, `opencode`,
+- `--agent <name>` lists only that agent's sessions. The name is the
+  `agent=` value of a `session` record: `claude`, `codex`, `opencode`,
   `kimi`, `grok`, `pi` or `omp`. `agent search` accepts it too, and then
   matches, counts and ranks only that agent's sessions.
 

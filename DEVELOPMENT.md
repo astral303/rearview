@@ -219,8 +219,8 @@ the protocol adds it here, in the same pull request:
 - **A field name has one meaning in every record** (consistency).
   `subagents=` with a number counts sub-agents; a count of their messages is
   `subagent-messages=`.
-- **A filter flag accepts the value its field prints** (nothing to
-  memorise): a session with `agent=grok` is selected by `--agent grok`.
+- **A filter flag accepts its field's value** (nothing to memorise):
+  `--agent grok` selects the sessions with `agent=grok`.
 - **The word for content left out names what shows it** (nothing to
   memorise). A flag shows `hidden` content; a larger `--budget` shows
   `over-budget` content.

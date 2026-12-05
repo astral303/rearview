@@ -355,7 +355,7 @@ pub struct AgentScopeArgs {
     /// Sessions from all workspaces, overriding a configured local scope
     #[arg(long, group = "agent_scope")]
     pub all: bool,
-    /// Only this agent's sessions, by the name agent= prints
+    /// Only sessions with this agent= value
     #[arg(
         long,
         value_name = "NAME",
@@ -1346,7 +1346,7 @@ mod tests {
     }
 
     #[test]
-    fn agent_sessions_and_search_accept_each_agent_by_the_name_its_field_prints() {
+    fn agent_flag_accepts_each_agent_value_in_sessions_and_search() {
         for provider in providers() {
             let source = provider.source();
             assert_eq!(
