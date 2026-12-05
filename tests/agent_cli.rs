@@ -800,15 +800,15 @@ fn kimi_sessions_support_agent_search_read_and_direct_render() {
 
 const CLAUDE_MAIN_SESSION: &str = "11111111-1111-4111-8111-111111111111";
 const CLAUDE_WORKTREE_SESSION: &str = "22222222-2222-4222-8222-222222222222";
-const CLAUDE_EMPTY_SESSION: &str = "33333333-3333-4333-8333-333333333333";
+const CLAUDE_TOOL_RESULT_SESSION: &str = "33333333-3333-4333-8333-333333333333";
 const PI_SESSION: &str = "01912345-6789-7abc-8def-0123456789ab";
 const KIMI_EXCLUSION_SESSION: &str = "session_0f000000-0000-4000-8000-000000000002";
 
 /// One session for each of Claude Code (in `agent-phase3-tests` and its
 /// `feature` worktree), Codex (`project`), Pi (`pi-v3`) and Kimi
-/// (`kimi-project`), every one holding the word `active`. Beside the main
-/// Claude Code session sits a transcript that holds no conversation, which
-/// `agent search` reports as skipped.
+/// (`kimi-project`), every one containing the word `active`. A transcript
+/// of a tool result alone sits beside the main Claude Code session; `agent
+/// search` reports it as skipped for lacking conversation metadata.
 struct SessionsInFourAgents {
     home: tempfile::TempDir,
     claude_config: tempfile::TempDir,
@@ -832,11 +832,20 @@ impl SessionsInFourAgents {
             "active claude question",
             &today,
         );
+        let tool_result = serde_json::json!({
+            "type": "user",
+            "timestamp": format!("{today}T00:00:00Z"),
+            "message": {
+                "role": "user",
+                "content": [{"type": "tool_result", "tool_use_id": "toolu_1", "content": "tool output"}]
+            }
+        });
         std::fs::write(
-            project(sessions.claude_config.path()).join(format!("{CLAUDE_EMPTY_SESSION}.jsonl")),
-            r#"{"type":"summary","summary":"Only metadata"}"#,
+            project(sessions.claude_config.path())
+                .join(format!("{CLAUDE_TOOL_RESULT_SESSION}.jsonl")),
+            format!("{tool_result}\n"),
         )
-        .expect("write empty Claude transcript");
+        .expect("write Claude transcript of a tool result alone");
         let worktree_project = sessions
             .claude_config
             .path()

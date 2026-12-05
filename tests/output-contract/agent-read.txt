@@ -252,7 +252,7 @@ m1 user 06:00:00 slice=match=the context=0 matches=1 anchor=ma_b70d0050c8cbc1e7
 | >1: USER_TEXT_SENTINEL: check the plugin's files and how it starts
 m2 06:00:02 hidden-tools=Bash hidden-thinking=1 slice=match=the context=0 matches=1 anchor=ma_9118b1c616e424d6
 | >1: ASSISTANT_TEXT_SENTINEL: listing the files first.
-continue read refs=ch_581699c40efc:m4..m49 match=the context=0 tools=true tool-results=true thinking=false subagents=true
+continue read refs=ch_581699c40efc:m4..m49 match=the context=0 tools=false tool-results=false thinking=false subagents=false
 $ rearview agent read ch_581699c40efc --match zzqqxx
 --- stdout
 protocol agent-read cut=none chars=20000 policy=text over-budget=none matched-messages=0 tz=-04:00 hidden-tools=18 hidden-tool-results=16 hidden-thinking=1 hidden-subagent-messages=5
@@ -381,7 +381,7 @@ conversation project=pr_21cafa6a9e25db55 uuid=5c0f1a2b-3d4e-4f60-8172-93a4b5c6d7
 day 2026-09-01
 m5..m6 hidden 06:00:07..06:00:08 launches=s2 tools=1 tool-results=1 calls=m4.1
 read ref=ch_581699c40efc:m5..m6 tools=true tool-results=true thinking=false subagents=false
-continue read refs=ch_581699c40efc:m1..m4,ch_581699c40efc:s2:m1..m3,ch_581699c40efc:m7..m8 tools=true tool-results=true thinking=false subagents=true
+continue read refs=ch_581699c40efc:m1..m4,ch_581699c40efc:s2:m1..m3,ch_581699c40efc:m7..m8 tools=false tool-results=false thinking=false subagents=false
 $ rearview agent read ch_581699c40efc --budget 900
 --- stdout
 protocol agent-read cut=tail chars=900 full=2602 policy=text over-budget=s2:m1..m3,m7..m49 tz=-04:00 hidden-tools=3 hidden-tool-results=2 hidden-thinking=1 hidden-subagent-messages=1
@@ -395,24 +395,19 @@ m2 06:00:02 hidden-tools=Bash hidden-thinking=1
 m3..m4 hidden 06:00:03..06:00:04 launches=s1 tools=1 tool-results=1 calls=m2.1
 s1:m1 hidden 06:00:06 subagent-messages=1
 m5..m6 hidden 06:00:07..06:00:08 launches=s2 tools=1 tool-results=1 calls=m4.1
-continue read refs=ch_581699c40efc:s2:m1..m3,ch_581699c40efc:m7..m49 tools=true tool-results=true thinking=false subagents=true
-$ rearview agent read ch_581699c40efc:s2:m1..m3,ch_581699c40efc:m7..m49 --tools --tool-results --subagents
+continue read refs=ch_581699c40efc:s2:m1..m3,ch_581699c40efc:m7..m49 tools=false tool-results=false thinking=false subagents=false
+$ rearview agent read ch_581699c40efc:s2:m1..m3,ch_581699c40efc:m7..m49
 --- stdout
-protocol agent-read cut=none chars=20000 policy=text+tools+tool-results+subagents over-budget=none tz=-04:00 hidden-thinking=1
+protocol agent-read cut=none chars=20000 policy=text+subagents over-budget=none tz=-04:00 hidden-tools=16 hidden-tool-results=15 hidden-thinking=1 hidden-subagent-messages=1
 conversation project=pr_21cafa6a9e25db55 uuid=5c0f1a2b-3d4e-4f60-8172-93a4b5c6d7e8 ref=ch_581699c40efc
 subagent s2 type=Explore launch=m6 span=s2:m1..m3 report=m7 : Check how the plugin starts
 subagent s3 type=fork span=s3:m1 : fork
 day 2026-09-01
 s2:m1 06:00:12..06:00:15 hidden-thinking=1
 | SPLICED_SUBAGENT_SENTINEL: the plugin starts from plugin.json.
-s2:m2.1 06:00:16 result=s2:m3
-| tool SubagentHandback input_keys=message (+1 line)
-s2:m3 06:00:16 call=s2:m2.1
-| {"success":false,"message":"Nothing was sent: SubagentHandback is not active for this agent. Write your report as plain text instead."}
-m7 06:00:20 from=s2 call=m6.1 tool=Agent
-| The plugin starts from plugin.json.
-s3:m1 06:00:30
-| FORKED_SUBAGENT_SENTINEL: the plugin's tests cover how it starts.
+s2:m2..m3 hidden 06:00:16 tools=1 tool-results=1
+m7 hidden 06:00:20 tool-results=1 calls=m6.1
+s3:m1 hidden 06:00:30 subagent-messages=1
 m8 report 06:01:00
 | Agent "Background check" finished
 |
@@ -427,38 +422,7 @@ m12 user 06:02:01
 | FAILED_SLASH_COMMAND_SENTINEL: Error during compaction: API Error: Connection lost mid-response.
 m13 user 06:02:02
 | QUEUED_PROMPT_SENTINEL: and run the tests
-m14 user 06:02:03
-m14.1 06:02:03
-| List dir: plans
-m14.1 result 06:02:03
-| DIRECTORY_LISTING_SENTINEL.md
-| notes.md
-m15 user 06:02:03
-m15.1 06:02:03
-| Read: src/main.rs
-m15.1 result 06:02:03
-| fn main() { ATTACHED_FILE_SENTINEL(); }
-m16 user 06:02:03
-m16.1 06:02:03
-| Reference: src/REFERENCE_SENTINEL.rs
-m17 user 06:02:03
-m17.1 06:02:03
-| Read: src/lib.rs
-m17.1 result 06:02:03
-| pub mod parser;
-m18 user 06:02:03
-m18.1 06:02:03
-| Reference: src/parser.rs
-m19.1 06:02:04 result=m20
-| Bash: cargo build
-m20 06:02:06 call=m19.1
-| PreToolUse:Bash hook: HOOK_MESSAGE_SENTINEL: a read-only build
-| Finished dev profile
-m21.1 06:02:06 result=m22
-| Bash: cargo test
-m22 06:02:06 call=m21.1
-| PreToolUse:Bash hook error: HOOK_ERROR_SENTINEL: node: command not found
-| test result: ok
+m14..m22 hidden 06:02:03..06:02:06 tools=7 tool-results=5
 m23 user 06:02:07
 | [Hook] UserPromptSubmit: HOOK_ROW_SENTINEL: run the tests before you finish
 m24 user 06:02:09
@@ -472,47 +436,18 @@ m26 user 06:30:00
 | [Recap] RECAP_SENTINEL: fix the parser, then run the tests.
 m27 user 06:31:00
 | [Notice] NOTICE_SENTINEL: safeguards flagged this message; switched model.
-m28.1 06:32:00 result=m29
-| tool ToolSearch input_keys=query (+3 lines)
-m29 06:32:01 call=m28.1
-| [Tool: Read]
+m28..m29 hidden 06:32:00..06:32:01 tools=1 tool-results=1
 m30 06:32:02
 | NUMBERED_REPLY_SENTINEL: the reader keeps its numbering in one module.
 m31 user 06:33:00
 | Fix the tokenizer, then plan the rest
-m32.1 06:33:01 result=m33
-| Edit: /tmp/claude-every-record-fixture/src/lib.rs (+2 lines)
-m33 06:33:02 call=m32.1
-| The file /tmp/claude-every-record-fixture/src/lib.rs has been updated successfully.
-m34.1 06:33:03 result=m35
-| Skill: write-commit-messages (+1 line)
-m35 06:33:04 call=m34.1
-| Launching skill: write-commit-messages
-m36.1 06:33:05 result=m37
-| WebFetch: https://example.com/grammar (+1 line)
-m37 06:33:06 call=m36.1
-| The grammar has three token kinds.
-m38.1 06:33:07 result=m39
-| SendMessage: researcher (+1 line)
-m39 06:33:08 call=m38.1
-| Message sent to researcher
-m40.1 06:33:09 result=m41
-| tool ExitPlanMode input_keys=plan (+4 lines)
-m41 06:33:10 call=m40.1
-| User has approved your plan.
+m32..m41 hidden 06:33:01..06:33:10 tools=5 tool-results=5
 m42 user 06:33:19
 | Show the window
-m43.1 06:33:20 result=m44
-| Read: /tmp/claude-every-record-fixture/window.png
-m44 06:33:21 call=m43.1
-| IMAGE_RESULT_SENTINEL: the window after the build
-| [Image: image/png]
+m43..m44 hidden 06:33:20..06:33:21 tools=1 tool-results=1
 m45 user 06:33:30
 | Write the release notes
-m46.1 06:33:31 result=m47
-| Write: /tmp/claude-every-record-fixture/RELEASE.md (+3 lines)
-m47 06:33:32 call=m46.1
-| File created successfully at: /tmp/claude-every-record-fixture/RELEASE.md
+m46..m47 hidden 06:33:31..06:33:32 tools=1 tool-results=1
 m48 user 06:34:00
 | is <command-name>/model</command-name> QUOTED_TAG_SENTINEL?
 m49 user 06:34:01
@@ -769,7 +704,7 @@ protocol agent-warning kind=malformed-transcript ref=ch_0b26e45343df detail=skip
 $ rearview agent read ch_0b26e45343df --match the -C 0 --budget 800
 --- stdout
 protocol agent-read cut=tail chars=800 full=1402 policy=text over-budget=s1:m2..m3,m2..m31 matched-messages=6 hidden-matched-messages=6 tz=-04:00 hidden-tools=5 hidden-tool-results=6 hidden-thinking=1 hidden-subagent-messages=2 warnings=1 warning-records=1
-continue read refs=ch_0b26e45343df:s1:m2..m3,ch_0b26e45343df:m2..m31 match=the context=0 tools=true tool-results=true thinking=true subagents=true
+continue read refs=ch_0b26e45343df:s1:m2..m3,ch_0b26e45343df:m2..m31 match=the context=0 tools=false tool-results=false thinking=false subagents=false
 protocol agent-warning kind=malformed-transcript ref=ch_0b26e45343df detail=skipped%201%20malformed%20JSONL%20record%28s%29%20at%20lines%2014
 $ rearview agent read ch_0b26e45343df --match zzqqxx
 --- stdout
@@ -889,7 +824,7 @@ m2 hidden 06:00:03 thinking=1
 m3 06:00:04
 | kimi answer searchable
 m4..m5 hidden 06:00:05..06:00:06 tools=1 tool-results=1
-continue read refs=ch_0b26e45343df:m1,ch_0b26e45343df:m6..m8 tools=false tool-results=false thinking=true subagents=true
+continue read refs=ch_0b26e45343df:m1,ch_0b26e45343df:m6..m8 tools=false tool-results=false thinking=false subagents=false
 protocol agent-warning kind=malformed-transcript ref=ch_0b26e45343df detail=skipped%201%20malformed%20JSONL%20record%28s%29%20at%20lines%2014
 $ rearview agent read ch_0b26e45343df --budget 900
 --- stdout
@@ -908,11 +843,11 @@ m6 user 06:02:00
 | steer follow-up question
 m7 06:02:01
 | final kimi reply
-continue read refs=ch_0b26e45343df:m8..m31 tools=true tool-results=true thinking=false subagents=false
+continue read refs=ch_0b26e45343df:m8..m31 tools=false tool-results=false thinking=false subagents=false
 protocol agent-warning kind=malformed-transcript ref=ch_0b26e45343df detail=skipped%201%20malformed%20JSONL%20record%28s%29%20at%20lines%2014
-$ rearview agent read ch_0b26e45343df:m8..m31 --tools --tool-results
+$ rearview agent read ch_0b26e45343df:m8..m31
 --- stdout
-protocol agent-read cut=none chars=20000 policy=text+tools+tool-results over-budget=none tz=-04:00 warnings=1 warning-records=1
+protocol agent-read cut=none chars=20000 policy=text over-budget=none tz=-04:00 hidden-tools=8 hidden-tool-results=6 warnings=1 warning-records=1
 conversation project=pr_d1f3a41d6218050d uuid=session_0f000000-0000-4000-8000-000000000001 ref=ch_0b26e45343df
 day 2026-08-06
 m8 report 06:03:20
@@ -923,50 +858,24 @@ m10 user 06:03:20
 | [Hook] PreToolUse blocked: BLOCKED_HOOK_SENTINEL: rm is not allowed.
 m11 user 06:03:20
 | [Scheduled] SCHEDULED_SENTINEL: check the build.
-m12 user 06:03:20
-m12.1 06:03:20
-| ran echo SHELL_COMMAND_SENTINEL
-m12.1 result 06:03:20
-| SHELL_OUTPUT_SENTINEL
-m13.1 06:03:21
-| Skill: check-docs (+1 line)
+m12..m13 hidden 06:03:20..06:03:21 tools=2 tool-results=1
 m14 user 06:03:20
 | /mcp-config SLASH_ARGS_SENTINEL
 m15 user 06:03:20
 | Is the notes file empty?
-m16.1 06:03:21 result=m17
-| Bash: cat notes.txt
+m16..m17 hidden 06:03:21 tools=1
 m18 06:03:21
 | NUMBERED_REPLY_SENTINEL: the command printed nothing.
-m19.1 06:03:21 result=m20
-| Agent (explore): List the release steps
-| LAUNCH_PROMPT_SENTINEL: list the release steps.
-m20 06:03:21 call=m19.1
-| The notes list the release steps.
+m19..m20 hidden 06:03:21 tools=1 tool-results=1
 m21 06:03:21
 | Dating the release steps.
-m22.1 06:03:21 result=m23
-| Edit: NOTES.md (+2 lines)
-m23 06:03:21 call=m22.1
-| Edited NOTES.md
-m24.1 06:03:21 result=m25
-| tool TodoList input_keys=todos (+8 lines)
-m25 06:03:21 call=m24.1
-| Todo list updated
+m22..m25 hidden 06:03:21 tools=2 tool-results=2
 m26 user 06:03:20
 | Show the window
-m27.1 06:03:21 result=m28
-| ReadMediaFile: IMAGE_RESULT_SENTINEL.png
-m28 06:03:21 call=m27.1
-| <image path="window.png">
-| [Image: image/png]
-| </image>
+m27..m28 hidden 06:03:21 tools=1 tool-results=1
 m29 user 06:03:20
 | Write the release notes
-m30.1 06:03:21 result=m31
-| Write: RELEASE.md (+3 lines)
-m31 06:03:21 call=m30.1
-| Wrote RELEASE.md
+m30..m31 hidden 06:03:21 tools=1 tool-results=1
 protocol agent-warning kind=malformed-transcript ref=ch_0b26e45343df detail=skipped%201%20malformed%20JSONL%20record%28s%29%20at%20lines%2014
 $ rearview agent read ch_0b26e45343df:m17..m9999
 --- stdout
@@ -1317,7 +1226,7 @@ protocol agent-warning kind=malformed-transcript ref=ch_74aec3f6df49 detail=skip
 $ rearview agent read ch_74aec3f6df49 --match the -C 0 --budget 800
 --- stdout
 protocol agent-read cut=tail chars=800 full=1814 policy=text over-budget=s2:m2..m3,m9..m34,m36..m72 matched-messages=8 hidden-matched-messages=10 tz=-04:00 hidden-tools=25 hidden-tool-results=25 hidden-thinking=1 hidden-subagent-messages=3 warnings=1 warning-records=1
-continue read refs=ch_74aec3f6df49:s2:m2..m3,ch_74aec3f6df49:m9..m34,ch_74aec3f6df49:m36..m72 match=the context=0 tools=true tool-results=true thinking=true subagents=true
+continue read refs=ch_74aec3f6df49:s2:m2..m3,ch_74aec3f6df49:m9..m34,ch_74aec3f6df49:m36..m72 match=the context=0 tools=false tool-results=false thinking=false subagents=false
 protocol agent-warning kind=malformed-transcript ref=ch_74aec3f6df49 detail=skipped%201%20malformed%20JSONL%20record%28s%29%20at%20lines%2017
 $ rearview agent read ch_74aec3f6df49 --match zzqqxx
 --- stdout
@@ -1462,7 +1371,7 @@ m2 hidden 06:00:04 thinking=1
 m3 06:00:05
 | codex answer searchable
 m4..m8 hidden 06:00:07..06:00:11 tools=3 tool-results=2
-continue read refs=ch_74aec3f6df49:m1,ch_74aec3f6df49:s2:m1..m3 tools=true tool-results=false thinking=true subagents=true
+continue read refs=ch_74aec3f6df49:m1,ch_74aec3f6df49:s2:m1..m3 tools=false tool-results=false thinking=false subagents=false
 protocol agent-warning kind=malformed-transcript ref=ch_74aec3f6df49 detail=skipped%201%20malformed%20JSONL%20record%28s%29%20at%20lines%2017
 $ rearview agent read ch_74aec3f6df49 --budget 900
 --- stdout
@@ -1477,100 +1386,39 @@ m2 hidden 06:00:04 thinking=1
 m3 06:00:05
 | codex answer searchable
 m4..m8 hidden 06:00:07..06:00:11 tools=3 tool-results=2
-continue read refs=ch_74aec3f6df49:s2:m1..m3,ch_74aec3f6df49:m9..m72 tools=true tool-results=true thinking=true subagents=true
+continue read refs=ch_74aec3f6df49:s2:m1..m3,ch_74aec3f6df49:m9..m72 tools=false tool-results=false thinking=false subagents=false
 protocol agent-warning kind=malformed-transcript ref=ch_74aec3f6df49 detail=skipped%201%20malformed%20JSONL%20record%28s%29%20at%20lines%2017
-$ rearview agent read ch_74aec3f6df49:s2:m1..m3,ch_74aec3f6df49:m9..m72 --tools --tool-results --thinking --subagents
+$ rearview agent read ch_74aec3f6df49:s2:m1..m3,ch_74aec3f6df49:m9..m72
 --- stdout
-protocol agent-read cut=none chars=20000 policy=text+tools+tool-results+thinking+subagents over-budget=none tz=-04:00 warnings=1 warning-records=1
+protocol agent-read cut=none chars=20000 policy=text+subagents over-budget=none tz=-04:00 hidden-tools=31 hidden-tool-results=24 hidden-thinking=1 warnings=1 warning-records=1
 conversation project=pr_8e04fd81f1edba6b uuid=019f0000-0000-7000-8000-00000000000a ref=ch_74aec3f6df49
 subagent s2 type=grunt span=s2:m1..m3 : child
 day 2026-08-01
-s2:m1.1 06:00:11
-| inter_agent_message: new task from /root · text encrypted by Codex
-s2:m2 06:00:11
-| thinking: SUBAGENT_THINKING_SENTINEL: read the notes file first.
+s2:m1..m2 hidden 06:00:11 tools=1 thinking=1
 s2:m3 06:00:11
 | TASKED_SUBAGENT_SENTINEL: the notes file lists the release steps.
 m9 user 06:02:00
 | follow-up question
-m10 user 06:02:05
-m10.1 06:02:05
-| ran wc -l README.md
-m10.1 result 06:02:05
-| shell output searchable
-m11 user 06:02:06
-m11.1 06:02:06
-| ran wc -l missing
-m11.1 result 06:02:06
-| wc: no such file
-| Exit code: 1
-m12 user 06:02:07
-m12.1 06:02:07
-| ran echo x; echo "</result>"
-m12.1 result 06:02:07
-| x
-| </result>
-m13 result 06:02:08
-| delegated task searchable
+m10..m13 hidden 06:02:05..06:02:08 tools=3 tool-results=4
 m14 06:02:30
 | closing answer
 m15 user 06:03:00
 | [Notice] Conversation interrupted
 m16 user 06:03:01
 | [Goal] GOAL_SENTINEL: ship the parser
-m17.1 06:03:02
-| web_search: "WEB_SEARCH_SENTINEL"
-m18.1 06:03:03
-| web_search: https://example.com/docs
-m19.1 06:03:04
-| web_search: "'needle' in https://example.com/docs"
+m17..m19 hidden 06:03:02..06:03:04 tools=3
 m20 user 06:03:05
 | Is the notes file empty?
-m21.1 06:03:06 result=m22
-| tool shell input_keys=command (+6 lines)
+m21..m22 hidden 06:03:06..06:03:07 tools=1
 m23 06:03:08
 | NUMBERED_REPLY_SENTINEL: the command printed nothing.
-m24.1 06:03:09 result=m25
-| spawn_agent: scout (explorer) · fork (+1 line)
-| LAUNCH_PROMPT_SENTINEL: list the release steps.
-m25 06:03:10 call=m24.1
-| {"task_name":"/root/scout"}
-m26.1 06:03:10 result=m27
-| spawn_agent (LAUNCH_TYPE_SENTINEL) · fork
-| PROMPT_WITHOUT_TASK_NAME_SENTINEL: find the stale-copy check.
-m27 06:03:10 call=m26.1
-| {"agent_id":"019f0000-0000-7000-8000-0000000000e1","nickname":"Hubble"}
+m24..m27 hidden 06:03:09..06:03:10 tools=2 tool-results=2
 m28 user 06:03:11
 | Show the last commit
-m29.1 06:03:12 result=m30
-| exec: git log -1 EXEC_COMMAND_SENTINEL
-m30 06:03:13 call=m29.1
-| commit a1b2c3d
+m29..m30 hidden 06:03:12..06:03:13 tools=1 tool-results=1
 m31 user 06:03:14
 | Add the release notes
-m32.1 06:03:15 result=m33
-| apply_patch: NOTES.md (+2 lines)
-m32.2 06:03:15 result=m33
-| apply_patch: RELEASE.md (+1 line)
-m33 06:03:16 call=m32.1..2
-| Done: 2 files added
-m34.1 06:03:17 result=m35
-| send_message: /root/scout (+1 line)
-m36.1 06:03:19 result=m37
-| update_plan (+2 lines)
-m37 06:03:20 call=m36.1
-| Plan updated
-m38.1 06:03:21
-| inter_agent_message: message from /root/RECEIVED_FROM_SENTINEL · text encrypted by Codex
-m39.1 06:03:22 result=m40
-| sleep: 45s
-m40 06:03:23 call=m39.1
-| Wall time: 12.1 seconds
-| Sleep interrupted by new input.
-m41.1 06:03:24 result=m42
-| request_user_input_async: 2 questions (+5 lines)
-m42 06:03:25 call=m41.1
-| shown to the user
+m32..m42 hidden 06:03:15..06:03:25 tools=7 tool-results=4
 m43 user 06:03:26
 | > QUESTION_TITLE_SENTINEL: which profile?
 |
@@ -1584,72 +1432,10 @@ m45 user 06:03:28
 | user: <send_user_message_question_reply>
 | [{"answer":"QUOTED_ENVELOPE_SENTINEL","question":"Ship it?","questionItemId":"call_other"}]
 | </send_user_message_question_reply>
-m46.1 06:03:29 result=m47
-| exec: update_plan, exec_command · yields after 1m · output ≤ 14,000 tokens (+2 lines)
-m47 06:03:30 call=m46.1
-| Script completed
-m48.1 06:03:31 result=m49
-| exec: mcp__ide__find_definition (+2 lines)
-m49 06:03:32 call=m48.1
-| src/lib.rs:12
-m50.1 06:03:33 result=m51
-| exec: poll session 24279 · up to 50s
-m51 06:03:34 call=m50.1
-| Process running with session ID 24279
-m52.1 06:03:35 result=m53
-| exec: send to session 72867: TYPED_INPUT_SENTINEL⏎ · up to 10s
-m53 06:03:36 call=m52.1
-| Process exited with code 0
-m54.1 06:03:36 result=m55
-| write_stdin: send to session 72868 · 2 lines · up to 5s (+2 lines)
-m55 06:03:36 call=m54.1
-| >>> >>> 
-m56.1 06:03:37 result=m57
-| exec: update_plan (+4 lines)
-m57 06:03:38 call=m56.1 same=m37
-m58.1 06:03:39 result=m59
-| exec: NOTES.md (+3 lines)
-m59 06:03:40 call=m58.1
-| Done: 1 file updated
-m60.1 06:03:41 result=m61
-| exec: rg -n "RAW_COMMAND_SENTINEL\s+\d" docs
-m61 06:03:42 call=m60.1
-| docs/notes.md:3
-m62.1 06:03:43 result=m63
-| exec: PATHS.md (+1 line)
-m63 06:03:44 call=m62.1
-| Done: 1 file added
-m64.1 06:03:45 result=m65
-| exec: git status --short
-| exec: git log -5 --oneline
-| exec: rg -n SEVERAL_COMMANDS_SENTINEL src
-m65 06:03:46 call=m64.1
-| src/lib.rs:7
+m46..m65 hidden 06:03:29..06:03:46 tools=10 tool-results=10
 m66 user 06:03:47
 | Show the window
-m67.1 06:03:48 result=m68
-| exec: window.png
-m68 06:03:49 call=m67.1
-| IMAGE_RESULT_SENTINEL: Script completed
-| [Image: image/png]
-m69.1 06:03:50 result=m70
-| exec: cat FINDINGS.md
-m70 06:03:51 call=m69.1
-| Script completed · Wall time 0.3 seconds
-| Recorded findings
-| lead | JSON_RESULT_SENTINEL
-m71.1 06:03:52 result=m72
-| exec: cargo build
-m72 06:03:53 call=m71.1
-| Script completed · Wall time 0.5 seconds · Codex truncated 1,930 of 2,000 tokens
-| Compiling rearview
-| warning: unused var
-| …1930 tokens truncated…
-| iable
-| tardy | TRUNCATED_RESULT_SENTINEL
-|   --> src/lib.rs:7:13
-| error: could not compile `rearview` (lib) due to 1 previous error
-| Exit code: 101
+m67..m72 hidden 06:03:48..06:03:53 tools=3 tool-results=3
 protocol agent-warning kind=malformed-transcript ref=ch_74aec3f6df49 detail=skipped%201%20malformed%20JSONL%20record%28s%29%20at%20lines%2017
 $ rearview agent read ch_74aec3f6df49:m17..m9999
 --- stdout
@@ -1903,7 +1689,7 @@ m6 user 22:04:15 slice=match=the context=0 matches=1 anchor=ma_d77a17efe72e98b7
 | >1: Is the build clean?
 m11 22:04:20 slice=match=the context=0 matches=1 anchor=ma_df3b84fec509f023
 | >1: NUMBERED_REPLY_SENTINEL: the build is clean and the notes file is empty.
-continue read refs=ch_974c3840e189:m12..m26 match=the context=0 tools=true tool-results=true thinking=false subagents=false
+continue read refs=ch_974c3840e189:m12..m26 match=the context=0 tools=false tool-results=false thinking=false subagents=false
 $ rearview agent read ch_974c3840e189 --match zzqqxx
 --- stdout
 protocol agent-read cut=none chars=20000 policy=text over-budget=none matched-messages=0 tz=-05:00 hidden-tools=7 hidden-tool-results=5 hidden-thinking=1 hidden-subagent-messages=2
@@ -2041,41 +1827,24 @@ m11 22:04:20
 | NUMBERED_REPLY_SENTINEL: the build is clean and the notes file is empty.
 m12 user 22:04:21
 | Show the last commit
-continue read refs=ch_974c3840e189:m13..m26 tools=true tool-results=true thinking=false subagents=false
-$ rearview agent read ch_974c3840e189:m13..m26 --tools --tool-results
+continue read refs=ch_974c3840e189:m13..m26 tools=false tool-results=false thinking=false subagents=false
+$ rearview agent read ch_974c3840e189:m13..m26
 --- stdout
-protocol agent-read cut=none chars=20000 policy=text+tools+tool-results over-budget=none tz=-05:00
+protocol agent-read cut=none chars=20000 policy=text over-budget=none tz=-05:00 hidden-tools=5 hidden-tool-results=5
 conversation project=pr_ff736763805b1bd0 uuid=omp_session_custom_id ref=ch_974c3840e189
 day 2026-01-01
-m13.1 22:04:22 result=m14
-| bash: git log -1 OMP_COMMAND_SENTINEL
-m14 22:04:23 call=m13.1
-| commit a1b2c3d
+m13..m14 hidden 22:04:22..22:04:23 tools=1 tool-results=1
 m15 user 22:04:24
 | Date the release steps
-m16.1 22:04:25 result=m17
-| edit: notes.txt (+2 lines)
-m17 22:04:26 call=m16.1
-| Edited notes.txt
-m18.1 22:04:27 result=m19
-| tool task input_keys=agent,i,solutionSpace,task (+6 lines)
-m19 22:04:28 call=m18.1
-| The dates are right.
+m16..m19 hidden 22:04:25..22:04:28 tools=2 tool-results=2
 m20 22:04:29
 | The release steps are dated.
 m21 user 22:04:30
 | Show the window
-m22.1 22:04:31 result=m23
-| read: window.png
-m23 22:04:32 call=m22.1
-| IMAGE_RESULT_SENTINEL: the window
-| [Image: image/png]
+m22..m23 hidden 22:04:31..22:04:32 tools=1 tool-results=1
 m24 user 22:04:33
 | Write the release notes
-m25.1 22:04:34 result=m26
-| write: RELEASE.md (+3 lines)
-m26 22:04:35 call=m25.1
-| Wrote RELEASE.md
+m25..m26 hidden 22:04:34..22:04:35 tools=1 tool-results=1
 $ rearview agent read ch_974c3840e189:m17..m9999
 --- stdout
 protocol agent-read cut=none chars=20000 policy=text last=m26 over-budget=none tz=-05:00 hidden-tools=3 hidden-tool-results=4
@@ -2262,7 +2031,7 @@ m1 user 08:01:40 slice=match=the context=0 matches=2 anchor=ma_c1e9c7fdb755a0e4
 | >2: find the fixture defect
 m3 hidden 08:01:40 tool-results=1 calls=m2.1
 s1:m3 hidden 08:03:20 subagent-messages=1
-continue read refs=ch_efbbec792ccc:m4..m23 match=the context=0 tools=true tool-results=true thinking=true subagents=false
+continue read refs=ch_efbbec792ccc:m4..m23 match=the context=0 tools=false tool-results=false thinking=false subagents=false
 $ rearview agent read ch_efbbec792ccc --match zzqqxx
 --- stdout
 protocol agent-read cut=none chars=20000 policy=text over-budget=none matched-messages=0 tz=-04:00 hidden-tools=9 hidden-tool-results=7 hidden-thinking=1 hidden-subagent-messages=3
@@ -2384,37 +2153,21 @@ m4..m6 hidden 08:03:20..08:03:30 tools=1 tool-results=1 thinking=1
 m7 08:03:50
 | the defect hides in lib.rs
 m8..m11 hidden 08:05:00 tools=2 tool-results=1
-continue read refs=ch_efbbec792ccc:m12..m23 tools=true tool-results=true thinking=false subagents=false
-$ rearview agent read ch_efbbec792ccc:m12..m23 --tools --tool-results
+continue read refs=ch_efbbec792ccc:m12..m23 tools=false tool-results=false thinking=false subagents=false
+$ rearview agent read ch_efbbec792ccc:m12..m23
 --- stdout
-protocol agent-read cut=none chars=20000 policy=text+tools+tool-results over-budget=none tz=-04:00
+protocol agent-read cut=none chars=20000 policy=text over-budget=none tz=-04:00 hidden-tools=5 hidden-tool-results=4
 conversation project=pr_bee3e188a306f039 uuid=ses_standard ref=ch_efbbec792ccc
 day 2025-08-12
 m12 08:05:30
 | NUMBERED_REPLY_SENTINEL: the command printed nothing.
-m13.1 08:05:00 result=m14
-| task (explore): List the release steps
-| LAUNCH_PROMPT_SENTINEL: list the release steps.
-m14 08:05:00 call=m13.1
-| The notes list the release steps.
+m13..m14 hidden 08:05:00 tools=1 tool-results=1
 m15 08:05:50
 | Dating the release steps.
-m16.1 08:05:00 result=m17
-| edit: /tmp/opencode-project/NOTES.md (+2 lines)
-m17 08:05:00 call=m16.1
-| Edit applied successfully.
-m18.1 08:05:00
-| tool todowrite input_keys=todos (+10 lines)
-m19.1 08:05:00 result=m20
-| tool context7_resolve-library-id input_keys=libraryName (+3 lines)
-m20 08:05:00 call=m19.1
-| Resolved /example/parser
+m16..m20 hidden 08:05:00 tools=3 tool-results=2
 m21 08:06:30
 | Writing the release notes.
-m22.1 08:05:00 result=m23
-| write: /tmp/opencode-project/RELEASE.md (+3 lines)
-m23 08:05:00 call=m22.1
-| Wrote file successfully.
+m22..m23 hidden 08:05:00 tools=1 tool-results=1
 $ rearview agent read ch_efbbec792ccc:m17..m9999
 --- stdout
 protocol agent-read cut=none chars=20000 policy=text last=m23 over-budget=none tz=-04:00 hidden-tools=3 hidden-tool-results=3
@@ -2577,7 +2330,7 @@ m6 user 19:18:00 slice=match=the context=0 matches=1 anchor=ma_c80b821f7fdf17cc
 | >1: List the source directory
 m10 user 19:19:00 slice=match=the context=0 matches=1 anchor=ma_338f492b9e1be358
 | >1: Is the build clean?
-continue read refs=ch_f04d3718e406:m15..m22 match=the context=0 tools=true tool-results=false thinking=false subagents=false
+continue read refs=ch_f04d3718e406:m15..m22 match=the context=0 tools=false tool-results=false thinking=false subagents=false
 $ rearview agent read ch_f04d3718e406 --match zzqqxx
 --- stdout
 protocol agent-read cut=none chars=20000 policy=text over-budget=none matched-messages=0 tz=-05:00 hidden-tools=8 hidden-tool-results=6 hidden-thinking=1
@@ -2685,26 +2438,20 @@ m10 user 19:19:00
 m11..m13 hidden 19:19:01..19:19:03 tools=2
 m14 user 19:19:04
 | [note]
-continue read refs=ch_f04d3718e406:m15..m22 tools=true tool-results=true thinking=false subagents=false
-$ rearview agent read ch_f04d3718e406:m15..m22 --tools --tool-results
+continue read refs=ch_f04d3718e406:m15..m22 tools=false tool-results=false thinking=false subagents=false
+$ rearview agent read ch_f04d3718e406:m15..m22
 --- stdout
-protocol agent-read cut=none chars=20000 policy=text+tools+tool-results over-budget=none tz=-05:00
+protocol agent-read cut=none chars=20000 policy=text over-budget=none tz=-05:00 hidden-tools=2 hidden-tool-results=2
 conversation project=pr_a9bea395f21dc494 uuid=01912345-6789-7abc-8def-0123456789ab ref=ch_f04d3718e406
 day 2024-02-29
 m15 19:19:05
 | NUMBERED_REPLY_SENTINEL: the build is clean and the notes file is empty.
 m16 user 19:20:00
 | Date the release steps
-m17.1 19:20:01 result=m18
-| edit: notes.txt (+2 lines)
-m18 19:20:02 call=m17.1
-| Successfully replaced 1 block(s) in notes.txt.
+m17..m18 hidden 19:20:01..19:20:02 tools=1 tool-results=1
 m19 19:20:03
 | The release steps are dated.
-m20.1 19:21:01 result=m21
-| write: RELEASE.md (+3 lines)
-m21 19:21:02 call=m20.1
-| Successfully wrote 67 bytes to RELEASE.md
+m20..m21 hidden 19:21:01..19:21:02 tools=1 tool-results=1
 m22 19:21:03
 | The release notes are written.
 $ rearview agent read ch_f04d3718e406:m17..m9999
@@ -2872,7 +2619,7 @@ s1:m1..m2 hidden 19:00:01 subagent-messages=2
 m10 19:00:01 slice=match=the context=0 matches=1 anchor=ma_c07158a92b7c10ab
 | >1: NUMBERED_REPLY_SENTINEL: the command printed nothing.
 m11 hidden 19:00:01 tools=1
-continue read refs=ch_982349c13ee4:m13..m23 match=the context=0 tools=true tool-results=true thinking=false subagents=false
+continue read refs=ch_982349c13ee4:m13..m23 match=the context=0 tools=false tool-results=false thinking=false subagents=false
 $ rearview agent read ch_982349c13ee4 --match zzqqxx
 --- stdout
 protocol agent-read cut=none chars=20000 policy=text over-budget=none matched-messages=0 tz=-05:00 hidden-tools=8 hidden-tool-results=7 hidden-thinking=1 hidden-subagent-messages=3
