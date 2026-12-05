@@ -1211,14 +1211,26 @@ impl<'a> ReadEntry<'a> {
     fn first_ordinal(&self) -> usize {
         match self {
             Self::Message { rendered, .. } => rendered.message.ordinal,
-            Self::Hidden(run) => run.first,
+            Self::Hidden(run) => run.first(),
         }
     }
 
     fn last_ordinal(&self) -> usize {
         match self {
             Self::Message { rendered, .. } => rendered.message.ordinal,
-            Self::Hidden(run) => run.last,
+            Self::Hidden(run) => run.last(),
+        }
+    }
+
+    /// The ordinals of the entry's messages. A run of a sub-agent's messages
+    /// leaves out the other sub-agents' messages between its first and its
+    /// last.
+    fn messages(&self) -> MessageRuns {
+        match self {
+            Self::Message { rendered, .. } => {
+                MessageRuns::of(rendered.message.ordinal, rendered.message.ordinal)
+            }
+            Self::Hidden(run) => run.messages.clone(),
         }
     }
 
@@ -1259,7 +1271,7 @@ impl<'a> ReadEntry<'a> {
             },
             Self::Hidden(run) => MatchedMessages {
                 shown: 0,
-                hidden: run.last - run.first + 1,
+                hidden: run.messages.message_count(),
             },
         }
     }
@@ -1309,7 +1321,7 @@ impl<'a> ReadEntry<'a> {
             return false;
         };
         let addresses = run.conversation.addresses;
-        addresses.group_of(previous.last_ordinal()) == addresses.group_of(run.first)
+        addresses.group_of(previous.last_ordinal()) == addresses.group_of(run.first())
     }
 
     fn write<'e>(&'e self, writer: &mut RecordWriter<'e>) {
@@ -1385,13 +1397,15 @@ fn write_entries<'e>(
     }
 }
 
-/// Consecutive messages of one owner, the session or a sub-agent, that do
-/// not show text; at least one hides a part.
+/// Messages of one owner, the session or a sub-agent, consecutive in its
+/// thread, that do not show text; at least one hides a part. The session's
+/// runs are consecutive ordinals; a run of [`HiddenSubagentRuns`] leaves out
+/// the other sub-agents' messages between its own.
 #[derive(Clone, Debug)]
 struct HiddenRun<'a> {
     conversation: ReadConversation<'a>,
-    first: usize,
-    last: usize,
+    /// The ordinals of its messages.
+    messages: MessageRuns,
     hidden: HiddenParts<'a>,
     times: Option<TimeSpan>,
     /// The calls outside the run that its hidden results answer: `calls=`.
@@ -1415,6 +1429,11 @@ struct HiddenRun<'a> {
     /// The read continuing from the run when a budget leaves it out, in a
     /// sliced read.
     slice_continuation: Option<SliceContinuation>,
+}
+
+/// The handle of `subagent`; `None` for the session's own messages.
+fn subagent_handle(subagent: &Option<SubagentTag>) -> Option<Handle> {
+    subagent.as_ref().map(|tag| tag.handle)
 }
 
 /// One message's share of a [`HiddenRun`].
@@ -1442,11 +1461,9 @@ impl<'a> HiddenRun<'a> {
         zone: Zone,
         first: HiddenMessage<'a>,
     ) -> Self {
-        let ordinal = first.message.ordinal;
         let mut run = Self {
             conversation,
-            first: ordinal,
-            last: ordinal,
+            messages: MessageRuns::default(),
             hidden: HiddenParts::default(),
             times: None,
             answered: Vec::new(),
@@ -1463,17 +1480,27 @@ impl<'a> HiddenRun<'a> {
         run
     }
 
+    /// The ordinal of its first message.
+    fn first(&self) -> usize {
+        self.messages.first().expect("a run contains a message")
+    }
+
+    /// The ordinal of its last message.
+    fn last(&self) -> usize {
+        self.messages.last().expect("a run contains a message")
+    }
+
     /// True when `next` follows the run's last message, has the run's
     /// owner, and matches exactly when the run's messages match.
     fn continues_with(&self, next: &HiddenMessage<'_>) -> bool {
-        let handle = |subagent: &Option<SubagentTag>| subagent.as_ref().map(|tag| tag.handle);
-        self.last + 1 == next.message.ordinal
-            && handle(&self.subagent) == handle(&next.subagent)
+        self.last() + 1 == next.message.ordinal
+            && subagent_handle(&self.subagent) == subagent_handle(&next.subagent)
             && self.matched == next.matched
     }
 
     fn push(&mut self, next: HiddenMessage<'a>) {
-        self.last = next.message.ordinal;
+        let ordinal = next.message.ordinal;
+        self.messages.push(ordinal, ordinal);
         self.recipe_flags.merge(next.flags);
         self.hidden.add(&next.hidden);
         self.times = [self.times, TimeSpan::of_message(next.message)]
@@ -1489,7 +1516,7 @@ impl<'a> HiddenRun<'a> {
     /// not named.
     fn finished(mut self) -> Self {
         self.answered
-            .retain(|call| !(self.first..=self.last).contains(&call.ordinal));
+            .retain(|call| !self.messages.contains(call.ordinal));
         self.answered.sort();
         self.answered.dedup();
         self.targets.sort_unstable();
@@ -1499,8 +1526,8 @@ impl<'a> HiddenRun<'a> {
 
     fn write(&self, writer: &mut RecordWriter<'_>) {
         writer.write_hidden_record(&HiddenRecord {
-            first: self.first,
-            last: self.last,
+            first: self.first(),
+            last: self.last(),
             time: self.times,
             launches: &self.launches,
             targets: &self.targets,
@@ -1700,7 +1727,7 @@ pub fn format_read_with_warnings(
                     if let ReadEntry::Hidden(run) = entry {
                         run.slice_continuation = Some(SliceContinuation {
                             atoms: format!(" lines={range}"),
-                            through: run.last,
+                            messages: run.messages.clone(),
                         });
                     }
                 }
@@ -3193,20 +3220,19 @@ fn matched_entries<'a>(
 ) -> Vec<ReadEntry<'a>> {
     let mut matched: Vec<ReadEntry<'a>> = Vec::new();
     for mut entry in entries {
-        let last = entry.last_ordinal();
         if !entry.has_match() {
             unshown_hidden.add(entry.hidden());
             if let Some(continuation) = matched
                 .last_mut()
                 .and_then(|previous| previous.slice_continuation_mut().as_mut())
             {
-                continuation.through = last;
+                continuation.read_through(&entry.messages());
             }
             continue;
         }
         *entry.slice_continuation_mut() = Some(SliceContinuation {
             atoms: format!(" {}", match_atoms(texts, context)),
-            through: last,
+            messages: entry.messages(),
         });
         matched.push(entry);
     }
@@ -3221,8 +3247,21 @@ struct SliceContinuation {
     /// The slice's atoms: ` match=B9 context=3`,
     /// ` match=B9 match=B12 context=3` or ` lines=4..9`.
     atoms: String,
-    /// The ordinal of the last message the recipe reads.
-    through: usize,
+    /// The messages the recipe reads.
+    messages: MessageRuns,
+}
+
+impl SliceContinuation {
+    /// Read `messages` too, and the messages between the recipe's last
+    /// message and the first of them.
+    fn read_through(&mut self, messages: &MessageRuns) {
+        if let (Some(last), Some(first)) = (self.messages.last(), messages.first())
+            && last + 1 < first
+        {
+            self.messages.push(last + 1, first - 1);
+        }
+        self.messages.extend(messages);
+    }
 }
 
 /// The messages a `--match` read matched.
@@ -3409,7 +3448,9 @@ impl<'a> TranscriptIndex<'a> {
 /// Each message of `request` inside the window that shows text, and a
 /// [`HiddenRun`] for each run of those that do not, when the run hides a
 /// part. A message outside the window, a gap in `messages`, or a message of
-/// another owner ends the run.
+/// another owner ends the run. When the read hides sub-agent messages, the
+/// sub-agent messages after one of the session's own messages form one run
+/// per sub-agent: [`HiddenSubagentRuns`].
 fn read_entries<'a>(
     request: &ReadRequest<'a>,
     messages: Vec<&'a AgentMessage>,
@@ -3427,11 +3468,17 @@ fn read_entries<'a>(
     };
     let mut entries = Vec::new();
     let mut run: Option<HiddenRun<'a>> = None;
+    let mut subagent_runs = HiddenSubagentRuns::default();
+    let mut previous_ordinal: Option<usize> = None;
     for message in messages {
+        if previous_ordinal.is_none_or(|previous| previous + 1 != message.ordinal) {
+            finish_hidden_runs(&mut entries, &mut run, &mut subagent_runs);
+        }
+        previous_ordinal = Some(message.ordinal);
         let message_options = shape.options.of_message(message, &index.links);
         let options = message_options.base;
         if !is_in_window(message, options.window) {
-            entries.extend(hidden_run_entry(run.take()));
+            finish_hidden_runs(&mut entries, &mut run, &mut subagent_runs);
             continue;
         }
         let hidden = hidden_parts_beside_calls(message, message_options, &index.links);
@@ -3451,7 +3498,7 @@ fn read_entries<'a>(
             shape.zone,
         ) {
             Some(mut rendered) => {
-                entries.extend(hidden_run_entry(run.take()));
+                finish_hidden_runs(&mut entries, &mut run, &mut subagent_runs);
                 rendered.conversation = conversation;
                 let calls = request.call_in(message);
                 if shown_alone.is_some() && calls.is_none() {
@@ -3516,23 +3563,77 @@ fn read_entries<'a>(
                         .filter_map(|address| index.subagents.targeted_by(address))
                         .collect(),
                 };
+                let start_run =
+                    |next| HiddenRun::new(conversation, options.visibility(), shape.zone, next);
+                if next.subagent.is_some() && !options.visibility().subagents {
+                    entries.extend(hidden_run_entry(run.take()));
+                    subagent_runs.push(next, start_run);
+                    continue;
+                }
+                subagent_runs.finish_into(&mut entries);
                 match run.as_mut() {
                     Some(current) if current.continues_with(&next) => current.push(next),
                     _ => {
                         entries.extend(hidden_run_entry(run.take()));
-                        run = Some(HiddenRun::new(
-                            conversation,
-                            options.visibility(),
-                            shape.zone,
-                            next,
-                        ));
+                        run = Some(start_run(next));
                     }
                 }
             }
         }
     }
-    entries.extend(hidden_run_entry(run));
+    finish_hidden_runs(&mut entries, &mut run, &mut subagent_runs);
     Ok(entries)
+}
+
+/// Move the pending runs, as entries, to the end of `entries`: the session's
+/// `run`, then `subagent_runs`.
+fn finish_hidden_runs<'a>(
+    entries: &mut Vec<ReadEntry<'a>>,
+    run: &mut Option<HiddenRun<'a>>,
+    subagent_runs: &mut HiddenSubagentRuns<'a>,
+) {
+    entries.extend(hidden_run_entry(run.take()));
+    subagent_runs.finish_into(entries);
+}
+
+/// The runs of hidden sub-agent messages after one of the session's own
+/// messages, in a read hiding sub-agent messages: one run per sub-agent, in
+/// the order of the sub-agents' first messages there. Parallel sub-agents'
+/// messages interleave; a record per switch between them could fill the
+/// budget. In a `--match` read, a sub-agent's messages start a new run where
+/// they change between matching and not matching, so each run's messages
+/// stay consecutive in its sub-agent's thread.
+#[derive(Default)]
+struct HiddenSubagentRuns<'a>(Vec<HiddenRun<'a>>);
+
+impl<'a> HiddenSubagentRuns<'a> {
+    /// Add `next` to its sub-agent's last run when both match or both don't;
+    /// otherwise add the run `start` makes of it.
+    fn push(
+        &mut self,
+        next: HiddenMessage<'a>,
+        start: impl FnOnce(HiddenMessage<'a>) -> HiddenRun<'a>,
+    ) {
+        let handle = subagent_handle(&next.subagent);
+        match self
+            .0
+            .iter_mut()
+            .rev()
+            .find(|run| subagent_handle(&run.subagent) == handle)
+        {
+            Some(run) if run.matched == next.matched => run.push(next),
+            _ => self.0.push(start(next)),
+        }
+    }
+
+    /// Move the runs, as entries, to the end of `entries`.
+    fn finish_into(&mut self, entries: &mut Vec<ReadEntry<'a>>) {
+        entries.extend(
+            self.0
+                .drain(..)
+                .filter_map(|run| hidden_run_entry(Some(run))),
+        );
+    }
 }
 
 /// The fewest flags showing a line of `message`, a message the read hides,
@@ -4349,8 +4450,8 @@ struct EntrySpan<'a> {
     /// The entry's conversation, with the addresses of its messages and its
     /// request's range.
     conversation: ReadConversation<'a>,
-    first: usize,
-    last: usize,
+    /// The entry's messages, or those its slice's `continue read` reads.
+    messages: MessageRuns,
     /// The flags that show the entry's messages: the read's, and for a run
     /// of hidden messages those its messages need, or for a shown message
     /// whose only match is in a hidden part those that show the match.
@@ -4368,10 +4469,11 @@ struct EntrySpan<'a> {
     /// [`HiddenRun::matched`] for a run of hidden messages; true for a
     /// shown message whose only match is in a hidden part.
     matched: bool,
-    /// For a [`ReadEntry::hidden_subagent_run`], the ordinal of its group's
-    /// own message when the request contains it. A ref naming the run
-    /// alone would show the sub-agent's messages; a ref of the group prints
-    /// them as `hidden` records.
+    /// For a [`ReadEntry::hidden_subagent_run`], the ordinal of the
+    /// session's own message of its group; `None` for another entry, or in a
+    /// session without messages of its own. A ref naming the run alone would
+    /// show the sub-agent's messages; a ref of the group prints them as
+    /// `hidden` records.
     own_message_of_group: Option<usize>,
 }
 
@@ -4380,7 +4482,7 @@ impl<'a> EntrySpan<'a> {
         let conversation = entry.conversation();
         let own_message_of_group = entry
             .hidden_subagent_run()
-            .and_then(|run| conversation.addresses.own_message_of_group(run.first));
+            .and_then(|run| conversation.addresses.own_message_of_group(run.first()));
         let reference = &conversation.resolved.reference;
         let continuation = entry.slice_continuation();
         let (recipe_flags, read_flags, is_hidden, matched) = match entry {
@@ -4401,8 +4503,10 @@ impl<'a> EntrySpan<'a> {
             full_ref: reference.full_ref(),
             canonical: reference.canonical(),
             conversation,
-            first: entry.first_ordinal(),
-            last: continuation.map_or(entry.last_ordinal(), |continuation| continuation.through),
+            messages: continuation.map_or_else(
+                || entry.messages(),
+                |continuation| continuation.messages.clone(),
+            ),
             recipe_flags,
             is_hidden,
             slice_atoms: continuation
@@ -4420,7 +4524,7 @@ impl<'a> EntrySpan<'a> {
         {
             runs.push(ordinal, ordinal);
         }
-        runs.push(self.first, self.last);
+        runs.extend(&self.messages);
     }
 }
 
@@ -4463,7 +4567,7 @@ fn recipe_showing_hidden_entries<'s, 'a: 's>(
             return None;
         }
         first_span.get_or_insert(span);
-        runs.push(span.first, span.last);
+        runs.extend(&span.messages);
         if span.matched && keeps_every_entry {
             let request = span.conversation.request_reference();
             if matched_in.last() != Some(&request) {
@@ -4513,10 +4617,11 @@ impl HiddenEntriesRecipe<'_, '_> {
     }
 }
 
-/// The `over-budget=` atom: the refs reading exactly the messages of the
-/// entries not in `selected`, each run of consecutive omitted entries of one
+/// The `over-budget=` atom: the refs reading the messages of the entries not
+/// in `selected`, each run of consecutive omitted entries of one
 /// conversation named on its own, each ref after its conversation's when
-/// the read shows several.
+/// the read shows several. An omitted run of hidden sub-agent messages adds
+/// the session's own message of its group: [`EntrySpan::own_message_of_group`].
 fn over_budget_ranges(spans: &[EntrySpan<'_>], selected: &BTreeSet<usize>) -> String {
     let qualify = spans
         .first()
@@ -6223,6 +6328,21 @@ mod tests {
         texts: &[&str],
         options: ProtocolOptions,
     ) -> String {
+        let slice = ReadSlice::Match {
+            texts: texts.iter().map(|&text| text.to_owned()).collect(),
+            context: lines_around(0),
+        };
+        read_of_refs(transcript, references, Some(&slice), options)
+    }
+
+    /// The read of `references`, each the session's ref or an address after
+    /// it, in `transcript`, with `slice`.
+    fn read_of_refs(
+        transcript: &AgentTranscript,
+        references: &[String],
+        slice: Option<&ReadSlice>,
+        options: ProtocolOptions,
+    ) -> String {
         let resolved = resolved("session.jsonl");
         let addresses = MessageAddresses::of_transcript(transcript);
         let read_refs = crate::agent::refs::parse_read_refs(references).unwrap();
@@ -6243,16 +6363,298 @@ mod tests {
                 }
             })
             .collect::<Vec<_>>();
-        format_read(
-            &requests,
-            None,
-            Some(&ReadSlice::Match {
-                texts: texts.iter().map(|&text| text.to_owned()).collect(),
-                context: lines_around(0),
-            }),
-            options,
+        format_read(&requests, None, slice, options).unwrap()
+    }
+
+    /// The messages of sub-agents s1 and s2 follow m1, alternating at
+    /// ordinals 2 to 7; the session's own m2 to m5 follow at ordinals 8 to
+    /// 11. s1's second message, at ordinal 4, contains `needle`.
+    fn parallel_subagents_after_one_message() -> AgentTranscript {
+        parallel_subagents_with_needles(&[4], 1)
+    }
+
+    /// [`parallel_subagents_after_one_message`] with `needle` in the messages
+    /// at `needle_ordinals` alone, and m3's words repeated `m3_repeats` times
+    /// on its one line.
+    fn parallel_subagents_with_needles(
+        needle_ordinals: &[usize],
+        m3_repeats: usize,
+    ) -> AgentTranscript {
+        let text = |ordinal, words: &str| {
+            let needle = if needle_ordinals.contains(&ordinal) {
+                "needle"
+            } else {
+                "hay"
+            };
+            format!("{needle} {words}")
+        };
+        let subagents = (2..=7).map(|ordinal| {
+            let (label, number) = if ordinal % 2 == 0 {
+                ("scout-a", ordinal / 2)
+            } else {
+                ("scout-b", ordinal / 2)
+            };
+            subagent_text_message(ordinal, label, &text(ordinal, &format!("{label} {number}")))
+        });
+        let m3_words = vec!["summarise their reports"; m3_repeats].join(" ");
+        let own = [
+            (8, AgentMessageRole::Assistant, "both scouts reported"),
+            (9, AgentMessageRole::User, m3_words.as_str()),
+            (10, AgentMessageRole::Assistant, "scout-a read the notes"),
+            (11, AgentMessageRole::User, "thanks"),
+        ]
+        .map(|(ordinal, role, words)| text_message(ordinal, role, &text(ordinal, words)));
+        transcript(
+            std::iter::once(text_message(1, AgentMessageRole::User, "launch two scouts"))
+                .chain(subagents)
+                .chain(own)
+                .collect(),
         )
-        .unwrap()
+    }
+
+    /// The `hidden` records of `read`, by address: `s1:m1..m3`.
+    fn hidden_record_addresses(read: &str) -> Vec<&str> {
+        read.lines()
+            .filter(|line| line.contains(" hidden "))
+            .map(|line| line.split(' ').next().unwrap())
+            .collect()
+    }
+
+    /// The pages of `read_at` under each budget from 200 to 1000 in steps
+    /// of 5 that end with a `continue read` record. An output cut short
+    /// for `budget-too-small` doesn't end with a line break.
+    fn truncated_pages(read_at: impl Fn(ProtocolOptions) -> String) -> Vec<String> {
+        (200..=1_000)
+            .step_by(5)
+            .map(|budget| read_at(with_budget(budget)))
+            .filter(|page| page.contains("\ncontinue read ") && page.ends_with('\n'))
+            .collect()
+    }
+
+    /// The refs of the `read` record of `page`.
+    fn read_record_refs(page: &str) -> Vec<&str> {
+        page.lines()
+            .find_map(|line| line.strip_prefix("read "))
+            .and_then(|record| record.split(' ').next())
+            .and_then(|refs| {
+                refs.strip_prefix("refs=")
+                    .or_else(|| refs.strip_prefix("ref="))
+            })
+            .map(|refs| refs.split(',').collect())
+            .unwrap_or_default()
+    }
+
+    /// Two matching messages of s1, at ordinals 2 and 4, with s2's message
+    /// at ordinal 3 between them, print one `hidden` record counting 2
+    /// messages, and the header counts 2 hidden matching messages. On a
+    /// truncated page omitting m3, the `read` record after that record names
+    /// both from `s1:m1`.
+    #[test]
+    fn matching_messages_of_one_subagent_around_anothers_count_as_themselves() {
+        let transcript = parallel_subagents_with_needles(&[2, 4, 9], 20);
+        let reference = resolved("session.jsonl").reference.canonical();
+        let read_at = |options| {
+            match_read_of_refs(
+                &transcript,
+                std::slice::from_ref(&reference),
+                &["needle"],
+                options,
+            )
+        };
+        let read = read_at(options());
+        assert!(
+            read.contains(" matched-messages=1 hidden-matched-messages=2 ")
+                && read.lines().any(|line| {
+                    line.starts_with("s1:m1..m2 hidden ") && line.ends_with(" subagent-messages=2")
+                }),
+            "s1's record and the header count s1's 2 matching messages: {read}"
+        );
+        let pages = truncated_pages(read_at)
+            .into_iter()
+            .filter(|page| page.contains("\ns1:m1..m2 hidden "))
+            .collect::<Vec<_>>();
+        assert!(
+            !pages.is_empty()
+                && pages.iter().all(|page| {
+                    read_record_refs(page)
+                        .iter()
+                        .any(|reference| reference.contains(":s1:m1.."))
+                }),
+            "each truncated page printing s1's record names both matches in its read record:\n{}",
+            pages.join("\n")
+        );
+    }
+
+    /// s1's messages after m1 and after m2 print one `hidden` record after
+    /// each, beside s2's record after m1.
+    #[test]
+    fn subagent_messages_after_two_own_messages_print_a_hidden_record_after_each() {
+        let transcript = transcript(vec![
+            text_message(1, AgentMessageRole::User, "launch two scouts"),
+            subagent_text_message(2, "scout-a", "scout-a 1"),
+            subagent_text_message(3, "scout-b", "scout-b 1"),
+            text_message(4, AgentMessageRole::User, "keep going"),
+            subagent_text_message(5, "scout-a", "scout-a 2"),
+            subagent_text_message(6, "scout-a", "scout-a 3"),
+            text_message(7, AgentMessageRole::User, "thanks"),
+        ]);
+        let read = read_of_refs(
+            &transcript,
+            &[resolved("session.jsonl").reference.canonical()],
+            None,
+            options(),
+        );
+
+        assert_eq!(
+            hidden_record_addresses(&read),
+            ["s1:m1", "s2:m1", "s1:m2..m3"],
+            "s1 prints a record after m1 and after m2: {read}"
+        );
+    }
+
+    /// s1's matching messages at ordinals 2 and 4, and s2's at ordinal 5
+    /// after its message at ordinal 3 that doesn't match, print as the
+    /// `hidden` records `s1:m1..m2` and `s2:m2`. On a truncated page omitting
+    /// m3, the `read` record after them names each sub-agent's messages
+    /// once.
+    #[test]
+    fn read_record_after_interleaved_subagent_records_names_each_subagents_messages_once() {
+        let transcript = parallel_subagents_with_needles(&[2, 4, 5, 9], 20);
+        let reference = resolved("session.jsonl").reference.canonical();
+        let read_at = |options| {
+            match_read_of_refs(
+                &transcript,
+                std::slice::from_ref(&reference),
+                &["needle"],
+                options,
+            )
+        };
+        let pages = truncated_pages(read_at)
+            .into_iter()
+            .filter(|page| page.contains("\ns1:m1..m2 hidden ") && page.contains("\ns2:m2 hidden "))
+            .collect::<Vec<_>>();
+        let names_each_once = |page: &String| {
+            let threads = read_record_refs(page)
+                .iter()
+                .filter_map(|reference| reference.rsplit_once(':').map(|(thread, _)| thread))
+                .map(|thread| thread.rsplit(':').next().unwrap_or_default())
+                .collect::<Vec<_>>();
+            ["s1", "s2"]
+                .iter()
+                .all(|thread| threads.iter().filter(|&named| named == thread).count() == 1)
+        };
+        assert!(
+            !pages.is_empty() && pages.iter().all(names_each_once),
+            "each truncated page printing both records names s1's and s2's messages once:\n{}",
+            pages.join("\n")
+        );
+    }
+
+    #[test]
+    fn hidden_messages_of_parallel_subagents_print_one_hidden_record_per_subagent() {
+        let read = read_of_refs(
+            &parallel_subagents_after_one_message(),
+            &[resolved("session.jsonl").reference.canonical()],
+            None,
+            options(),
+        );
+
+        let counts = read
+            .lines()
+            .filter(|line| line.contains(" hidden "))
+            .map(|line| {
+                let address = line.split(' ').next().unwrap();
+                (address, line.ends_with(" subagent-messages=3"))
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(
+            counts,
+            [("s1:m1..m3", true), ("s2:m1..m3", true)],
+            "one `hidden` record per sub-agent follows m1, counting its 3 messages: {read}"
+        );
+    }
+
+    #[test]
+    fn hidden_messages_of_parallel_subagents_print_per_subagent_with_match_state() {
+        let read = match_read_of_refs(
+            &parallel_subagents_after_one_message(),
+            &[resolved("session.jsonl").reference.canonical()],
+            &["needle"],
+            options(),
+        );
+
+        assert_eq!(
+            hidden_record_addresses(&read),
+            ["s1:m2"],
+            "the matching message of s1 prints a `hidden` record of its own: {read}"
+        );
+    }
+
+    #[test]
+    fn budgeted_read_pages_through_parallel_subagents_without_their_refs() {
+        /// The pages followed before the test stops a read that doesn't end.
+        const MAX_PAGES: usize = 10;
+        let transcript = parallel_subagents_after_one_message();
+        let reference = resolved("session.jsonl").reference.canonical();
+        let unbudgeted = read_of_refs(
+            &transcript,
+            std::slice::from_ref(&reference),
+            None,
+            options(),
+        );
+        let records_of = |read: &str| {
+            read.lines()
+                .filter(|line| line.starts_with('m') || line.starts_with('s'))
+                .filter(|line| !line.starts_with("subagent "))
+                .map(str::to_owned)
+                .collect::<Vec<_>>()
+        };
+        let mut differing = Vec::new();
+        let mut paged = false;
+        for budget in (200..800).step_by(5) {
+            let mut references = vec![reference.clone()];
+            let mut printed = Vec::new();
+            let mut pages = 0;
+            loop {
+                let page = read_of_refs(&transcript, &references, None, with_budget(budget));
+                pages += 1;
+                if !page.ends_with('\n') {
+                    printed.push("budget-too-small".to_owned());
+                    break;
+                }
+                printed.extend(records_of(&page));
+                let Some(record) = page.lines().find(|line| line.starts_with("continue read "))
+                else {
+                    break;
+                };
+                let refs = record
+                    .split(' ')
+                    .nth(2)
+                    .unwrap()
+                    .strip_prefix("refs=")
+                    .unwrap();
+                if refs.contains(":s") || pages == MAX_PAGES {
+                    printed.push(format!("continues with {refs}"));
+                    break;
+                }
+                references = refs.split(',').map(str::to_owned).collect();
+            }
+            let complete = printed == records_of(&unbudgeted);
+            let too_small = printed
+                .last()
+                .is_some_and(|last| last == "budget-too-small");
+            if !complete && !too_small {
+                differing.push(format!("--budget {budget}: {printed:?}"));
+            }
+            paged |= complete && pages > 1;
+        }
+        assert!(
+            paged && differing.is_empty(),
+            "a budget pages through the read's records, and every budget pages through them or \
+             reports budget-too-small:\n{}\n\
+             unbudgeted:\n{unbudgeted}",
+            differing.join("\n")
+        );
     }
 
     /// The records and content lines of the messages `read` prints.

@@ -155,6 +155,8 @@ the protocol adds it here, in the same pull request:
     record without content lines. It counts both in
     `hidden-matched-messages=`. A message with a match in a shown part
     prints that match.
+  - Hidden sub-agent messages after a session's own message print one
+    `hidden` record per sub-agent, however their messages interleave.
 - **A command the agent can compose works.** rearview runs it, or gives the
   nearest useful answer and reports what it did:
   - Every command that accepts a ref accepts every address a command
