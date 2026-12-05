@@ -128,7 +128,7 @@ fn workspace_toggle_with_active_query_doesnt_wait_for_another_processs_rebuild()
         vec![cached_session(home.path(), base.path())],
         reading_home(home.path(), base.path()),
     );
-    app.workspace = Some(workspace_at_home(home.path()));
+    app.list_filters.workspace = Some(workspace_at_home(home.path()));
     app.set_query_for_test("hello");
     let rebuild = AnotherRearviewsOwner::start(base.path(), OwnerActivity::InsideRebuild);
 
@@ -357,7 +357,7 @@ impl CachedEveryRecordSession {
             .map(|copy| copy.in_copied_cache(environment.cache_base().clone()));
         let mut app = app_reading(vec![row], environment);
         app.set_clipboard_writer_for_test(|_| Ok(ClipboardDestination::System));
-        app.workspace = Some(workspace_at_home(self.home.path()));
+        app.list_filters.workspace = Some(workspace_at_home(self.home.path()));
         app
     }
 }

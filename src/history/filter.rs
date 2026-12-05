@@ -1,4 +1,4 @@
-//! Filters that narrow what a load returns.
+//! Filters that hide sessions from the list, named for the user.
 
 /// One term of a filter, as the list reports it: what was bounded, and what it
 /// was bounded to.
@@ -27,17 +27,17 @@ impl std::fmt::Display for FilterTerm {
     }
 }
 
-/// A filter applied while history loads, named for the user.
+/// A filter that hides sessions from the list, named for the user.
 ///
-/// The TUI reports these when the list holds less than the user expects, so a
-/// filter that keeps sessions out of the list belongs here.
+/// The TUI reports these when the list contains fewer sessions than the user
+/// expects. Implement it for every filter that hides sessions from the list.
 pub trait HistoryFilter {
     /// This filter's terms, or nothing when it constrains nothing.
     fn describe(&self) -> Vec<FilterTerm>;
 }
 
 /// Every term in force, named for the user.
-pub fn active_load_filters(filters: &[&dyn HistoryFilter]) -> Vec<FilterTerm> {
+pub fn active_filters(filters: &[&dyn HistoryFilter]) -> Vec<FilterTerm> {
     filters
         .iter()
         .flat_map(|filter| filter.describe())
@@ -62,9 +62,9 @@ mod tests {
         let unbounded = Fixed(Vec::new());
 
         assert_eq!(
-            active_load_filters(&[&bounded, &unbounded]),
+            active_filters(&[&bounded, &unbounded]),
             vec![FilterTerm::new("since", "2026-08-17 13:45")]
         );
-        assert!(active_load_filters(&[&unbounded]).is_empty());
+        assert!(active_filters(&[&unbounded]).is_empty());
     }
 }

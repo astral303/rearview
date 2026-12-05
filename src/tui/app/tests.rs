@@ -62,8 +62,8 @@ fn mixed_sources_are_identified_and_pi_local_filter_uses_header_cwd() {
 
     let mut app = app(vec![claude, pi], vec![]);
     assert!(app.has_multiple_sources());
-    app.workspace_filter = true;
-    app.workspace = Some(workspace_at_home(pi_workspace));
+    app.list_filters.workspace_filter = true;
+    app.list_filters.workspace = Some(workspace_at_home(pi_workspace));
     let filtered = app.filter_indices(0..app.conversations.len());
     assert_eq!(filtered, vec![1]);
 }
@@ -278,8 +278,8 @@ fn exclude_projects_apply_before_workspace_filter() {
         ],
         vec!["Hidden"],
     );
-    app.workspace_filter = true;
-    app.workspace = Some(workspace_at_home(Path::new("/tmp/project")));
+    app.list_filters.workspace_filter = true;
+    app.list_filters.workspace = Some(workspace_at_home(Path::new("/tmp/project")));
     app.update_filter();
 
     assert_eq!(filtered_projects(&app), vec![Some("Visible")]);
@@ -801,7 +801,7 @@ fn load_progress_outlives_appended_batches_and_ends_with_loading() {
         ToolDisplayMode::Truncated,
         false,
         KeyBindings::default(),
-        ListScope::default(),
+        ListFilters::default(),
         TuiSearchOptions {
             default_mode: ListSearchMode::Lexical,
         },
@@ -837,7 +837,7 @@ fn finish_loading_dispatches_buffered_semantic_query() {
         ToolDisplayMode::Truncated,
         false,
         KeyBindings::default(),
-        ListScope::default(),
+        ListFilters::default(),
         TuiSearchOptions {
             default_mode: ListSearchMode::Semantic,
         },
@@ -871,7 +871,7 @@ fn semantic_dispatch_after_loading_keeps_snapshot_aligned() {
         ToolDisplayMode::Truncated,
         false,
         KeyBindings::default(),
-        ListScope::default(),
+        ListFilters::default(),
         TuiSearchOptions {
             default_mode: ListSearchMode::Semantic,
         },
@@ -1358,8 +1358,8 @@ fn semantic_scope_indices_apply_scope() {
             default_mode: ListSearchMode::Semantic,
         },
     );
-    app.workspace = Some(workspace_at_home(Path::new("/tmp/visible")));
-    app.workspace_filter = true;
+    app.list_filters.workspace = Some(workspace_at_home(Path::new("/tmp/visible")));
+    app.list_filters.workspace_filter = true;
 
     let indices = app.semantic_scope_indices();
     assert_eq!(indices.as_ref(), &vec![1]);
@@ -2530,7 +2530,7 @@ fn configured_ctrl_t_binding_takes_precedence_over_semantic_toggle() {
 fn workspace_toggle_dispatches_new_semantic_request() {
     let (mut app, request_rx, _response_tx) =
         app_with_single_visible_conversation_and_semantic_worker();
-    app.workspace = Some(workspace_at_home(Path::new("/tmp/visible")));
+    app.list_filters.workspace = Some(workspace_at_home(Path::new("/tmp/visible")));
     app.query = "needle".to_string();
 
     app.toggle_workspace_filter();
@@ -2560,7 +2560,7 @@ fn workspace_toggle_in_semantic_mode_hides_other_workspaces_before_results_arriv
         ),
     ]);
     let (_request_tx, _request_rx, _response_tx) = connect_semantic_search_channels(&mut app);
-    app.workspace = Some(workspace_at_home(Path::new("/tmp/visible")));
+    app.list_filters.workspace = Some(workspace_at_home(Path::new("/tmp/visible")));
     app.query = "needle".to_string();
     app.filtered = vec![0, 1];
     app.selected = Some(1);
@@ -2616,7 +2616,7 @@ fn finish_loading_invalidates_stale_loading_search_response() {
         ToolDisplayMode::Truncated,
         false,
         KeyBindings::default(),
-        ListScope::default(),
+        ListFilters::default(),
         TuiSearchOptions::default(),
         test_environment(Vec::new(), None),
     );
@@ -2655,9 +2655,9 @@ fn workspace_filter_without_project_context_keeps_rows() {
         ToolDisplayMode::Truncated,
         false,
         KeyBindings::default(),
-        ListScope {
+        ListFilters {
             workspace_filter: true,
-            ..ListScope::default()
+            ..ListFilters::default()
         },
         TuiSearchOptions::default(),
         test_environment(Vec::new(), None),
@@ -2679,9 +2679,9 @@ fn exclude_projects_filters_incremental_loading() {
         ToolDisplayMode::Truncated,
         false,
         KeyBindings::default(),
-        ListScope {
-            exclude_projects: vec!["Hidden".to_string()],
-            ..ListScope::default()
+        ListFilters {
+            excluded_projects: ["Hidden".to_string()].into_iter().collect(),
+            ..ListFilters::default()
         },
         TuiSearchOptions::default(),
         test_environment(Vec::new(), None),
@@ -2763,7 +2763,7 @@ fn single_file_mode_has_no_project_exclusions() {
         "11111111-1111-4111-8111-111111111111",
         "needle",
     );
-    assert!(!app.excluded_projects.excludes(&row));
+    assert!(!app.list_filters.excluded_projects.excludes(&row));
     assert!(app.is_single_file_mode());
 }
 

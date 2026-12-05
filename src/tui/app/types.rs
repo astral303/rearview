@@ -1,6 +1,6 @@
 use crate::history::provider::walk::Canonicaliser;
 use crate::history::sqlite_cache::EntryHashes;
-use crate::history::{LoadProgress, OtherRearview, Workspace};
+use crate::history::{ExcludedProjects, LoadProgress, OtherRearview, Workspace};
 use crate::search::query::ParsedQuery;
 use crate::semantic::types::{SemanticExplanation, SemanticScoreBreakdown};
 use crate::tui::actions_menu::{MenuAvailability, SessionAction};
@@ -568,16 +568,17 @@ pub struct TuiSearchOptions {
     pub default_mode: ListSearchMode,
 }
 
-/// The sessions a list starts out showing.
+/// The filters that hide sessions from the list, its search results and the
+/// semantic search's scope. A session-ID lookup finds a hidden session.
 #[derive(Default)]
-pub struct ListScope {
-    /// True when the list starts filtered to `workspace` (`--local`).
+pub struct ListFilters {
+    /// True when the workspace filter is on (`Tab`, `--local`).
     pub workspace_filter: bool,
-    /// The workspace the filter narrows to; `None` when the current
-    /// directory could not be read.
+    /// The workspace the filter narrows to. `None` when the current directory
+    /// could not be read. The workspace filter then hides nothing.
     pub workspace: Option<Workspace>,
-    /// Projects whose sessions the list leaves out.
-    pub exclude_projects: Vec<String>,
+    /// Projects hidden from the list and its search results
+    pub excluded_projects: ExcludedProjects,
 }
 
 /// A file the user opened directly (`rearview <file>`).

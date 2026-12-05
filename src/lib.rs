@@ -721,11 +721,11 @@ fn run_with(
     }
 
     let environment = user_environment()?;
-    let scope = tui::ListScope {
+    let scope = tui::ListFilters {
         // --local starts with workspace filter on; default is global (filter off)
         workspace_filter: use_local,
         workspace: environment.workspace().ok(),
-        exclude_projects,
+        excluded_projects: exclude_projects.into_iter().collect(),
     };
     let load_meter = Arc::new(history::load_meter::LoadMeter::default());
 
@@ -752,7 +752,7 @@ fn run_with(
         tui::TuiSearchOptions {
             default_mode: tui_search_mode(search_mode),
         },
-        history::active_load_filters(&[&time_filter]),
+        history::active_filters(&[&time_filter]),
         environment.clone(),
     )
     .map_err(describe_empty)?;

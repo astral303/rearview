@@ -1,8 +1,8 @@
-use super::{Action, App, AppMode, DialogMode};
+use super::{Action, App, AppMode, DialogMode, ListFilters};
 use crate::clock::Moment;
 use crate::error::AppError;
+use crate::history::Conversation;
 use crate::history::provider::Deleted;
-use crate::history::{Conversation, ExcludedProjects, Workspace};
 use crate::search::preview::sanitize_preview;
 use crate::tui::list_change::{ChangeKind, DeleteStages, ListChange, ListChangeOutcome};
 use std::collections::HashSet;
@@ -88,13 +88,7 @@ impl App {
     where
         I: IntoIterator<Item = usize>,
     {
-        filter_conversation_indices(
-            indices,
-            &self.conversations,
-            &self.excluded_projects,
-            self.workspace_filter,
-            self.workspace.as_ref(),
-        )
+        self.list_filters.kept_indices(indices, &self.conversations)
     }
 
     pub(super) fn apply_filtered(&mut self, filtered: Vec<usize>) {
@@ -539,20 +533,21 @@ impl App {
     }
 }
 
-pub(super) fn filter_conversation_indices<I>(
-    indices: I,
-    conversations: &[Conversation],
-    excluded_projects: &ExcludedProjects,
-    workspace_filter: bool,
-    workspace: Option<&Workspace>,
-) -> Vec<usize>
-where
-    I: IntoIterator<Item = usize>,
-{
-    let workspace = workspace.filter(|_| workspace_filter);
-    indices
-        .into_iter()
-        .filter(|&idx| !excluded_projects.excludes(&conversations[idx]))
-        .filter(|&idx| workspace.is_none_or(|workspace| workspace.contains(&conversations[idx])))
-        .collect()
+impl ListFilters {
+    /// The indices of `indices` that the filters keep, in the order given.
+    pub(super) fn kept_indices<I>(&self, indices: I, conversations: &[Conversation]) -> Vec<usize>
+    where
+        I: IntoIterator<Item = usize>,
+    {
+        indices
+            .into_iter()
+            .filter(|&index| self.keeps(&conversations[index]))
+            .collect()
+    }
+
+    fn keeps(&self, conversation: &Conversation) -> bool {
+        let workspace = self.workspace.as_ref().filter(|_| self.workspace_filter);
+        !self.excluded_projects.excludes(conversation)
+            && workspace.is_none_or(|workspace| workspace.contains(conversation))
+    }
 }

@@ -2851,8 +2851,8 @@ mod tests {
     use crate::tui::app::claude_home::{ClaudeHome, viewer_over};
     use crate::tui::app::{
         ANOTHER_REBUILD_LABEL, ANOTHER_REFRESH_LABEL, Action, CountHighlight, DirectFile,
-        ListScope, SemanticProgress, SemanticResultKind, SemanticResultMetadata, TuiSearchOptions,
-        ViewStops,
+        ListFilters, SemanticProgress, SemanticResultKind, SemanticResultMetadata,
+        TuiSearchOptions, ViewStops,
     };
     use crate::tui::semantic_worker::{SemanticSearchMessage, SemanticSearchResponse};
     use crate::tui::viewer::ToolDisplayMode;
@@ -4359,7 +4359,7 @@ mod tests {
             ToolDisplayMode::Truncated,
             false,
             KeyBindings::default(),
-            ListScope::default(),
+            ListFilters::default(),
             TuiSearchOptions::default(),
             test_environment(Vec::new(), None),
         );
@@ -4408,7 +4408,7 @@ mod tests {
             ToolDisplayMode::Truncated,
             false,
             KeyBindings::default(),
-            ListScope::default(),
+            ListFilters::default(),
             TuiSearchOptions::default(),
             test_environment(Vec::new(), None),
         );
@@ -5235,12 +5235,12 @@ mod tests {
             ToolDisplayMode::Truncated,
             false,
             KeyBindings::default(),
-            ListScope {
+            ListFilters {
                 workspace_filter: true,
                 workspace: Some(crate::history::workspace::tests::workspace_at_home(
                     Path::new("/tmp/project"),
                 )),
-                exclude_projects: Vec::new(),
+                ..ListFilters::default()
             },
             TuiSearchOptions {
                 default_mode: ListSearchMode::Semantic,
@@ -5859,7 +5859,7 @@ mod tests {
             ToolDisplayMode::Truncated,
             false,
             KeyBindings::default(),
-            ListScope::default(),
+            ListFilters::default(),
             TuiSearchOptions::default(),
             test_environment(Vec::new(), None),
         );
