@@ -225,15 +225,15 @@ the protocol adds it here, in the same pull request:
   memorise). A flag shows `hidden` content; a larger `--budget` shows
   `over-budget` content.
 - **An address names its container first:** `s3:m5`, not `m5 s3`.
-- **`agent search` lists sessions in the order the session list shows them
-  for the same query and time window** (consistency). Under a window, both
+- **`agent search` lists sessions in the session list's order for the same
+  query and time window** (consistency). Under a window, both
   search the messages inside it and the title, summary and project name.
   Both search only text a view of the session shows: a sub-agent
   transcript's title and metadata rows aren't searched.
-- **A hit shows the line the viewer stops on** (consistency): its preview is
-  the first line of its message the viewer's next match (`n`) stops on,
-  `origin=` is the label the session list shows, and `terms=K/N` marks a line
-  containing K of the query's N terms. Limits:
+- **A hit and the viewer's next match (`n`) show the same line**
+  (consistency): a hit's preview is the next match's first stop in the
+  hit's message, `origin=` is the session list's label, and `terms=K/N`
+  marks a line containing K of the query's N terms. Limits:
   - A lexical or exact search without a time window shows the session
     list's line as a session's first hit.
   - Hybrid search sorts a session's hits by score.
@@ -241,7 +241,7 @@ the protocol adds it here, in the same pull request:
 - **Fill the grid before adding an address form or a flag.** List each
   agent command against each address form and each flag. A rejected cell
   is a decision the pull request states, not a default of the parser.
-- **A command rearview rejected in an agent test is a finding.** Report
+- **A command rejected by rearview in an agent test is a finding.** Report
   rejected commands, grouped by shape, beside the answers: a run whose
   answers are all correct can contain them.
 
