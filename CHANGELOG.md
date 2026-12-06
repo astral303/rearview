@@ -2,10 +2,10 @@
 
 ### Highlights
 
-- **Performance:** speed up agent commands about 2–5x and the session list's
-  search about 6–18x per keystroke, with about 3–4x less memory in the TUI
-  (on one example corpus; less on a small session store or a session of
-  hundreds of megabytes).
+- **Performance:** speed up agent commands about 2–5x (about 7–24x by handle
+  on a session under 10 MB) and the session list's search about 7–29x per
+  keystroke, with about 3–4x less memory in the TUI (on one example corpus;
+  less on a small session store).
 - **Session list:** show each search result's matching line, labelled by
   origin, and open the viewer (`Enter`) at that line. Edits and replies now
   outrank file reads.
@@ -24,25 +24,26 @@
 
 #### Performance
 
-- Use about 3–4x less memory in the TUI and 3–50x less in agent commands (on
-  one example corpus): sessions stay in the session cache until a view or
-  command needs them. Gains grow with the session store; a small one gains
-  little.
-- Speed up agent commands about 2–5x (on one example corpus), less on a
-  session of hundreds of megabytes:
-  - `agent search` about 3.6x in lexical and exact mode, 2.4x in semantic and
-    2x in hybrid, and `agent sessions` about 2–3x.
-  - By a handle from `agent sessions` or `agent search`, `agent read` and
-    `outline` about 4–5x and lexical `agent within` about 2.5–5x on a session
-    under 10 MB, and all three about 1.1–1.3x on a session of hundreds of
-    megabytes.
-  - By another reference, `agent read` and `outline` of a message range about
-    4x, and `agent within` and a whole session's `read` or `outline` about
-    2–3x.
+- Use about 3–4x less memory in the TUI, and from 2.5x to over 100x less in
+  agent commands (on one example corpus): sessions stay in the session cache
+  until a view or command needs them. Gains grow with the session store; a
+  small one gains little.
+- Speed up agent commands about 2–5x, and about 7–24x by handle on a session
+  under 10 MB (on one example corpus):
+  - `agent search` about 2.8x in lexical and exact mode, 2.7x in semantic and
+    3x in hybrid, and `agent sessions` about 2.2x.
+  - By a handle from `agent sessions` or `agent search`: `agent read` about
+    8–22x, `outline` about 11–24x and lexical `agent within` about 7–23x on a
+    session under 10 MB; `outline` about 3.6x and `agent within` about 2.2x on
+    a session of hundreds of megabytes.
+  - By another reference: `agent read`, `outline` and lexical `agent within`
+    about 3–4x on a session under 10 MB. On a session of hundreds of
+    megabytes, `agent read` and `outline` of a message range about 5x, and
+    `agent within` and a whole session's `outline` about 2–3x.
 - Speed up the first command after a large session gains messages about 6x (on
   one example session): the session is read on from where its last read
   stopped.
-- Speed up the session list's search about 6–18x per keystroke (on one example
+- Speed up the session list's search about 7–29x per keystroke (on one example
   corpus). It searches texts read into memory in the background after launch.
   - Until a session's texts are read, it matches on its title, summary and
     project name, and the search bar shows ` · N sessions loading`. The count
@@ -51,40 +52,38 @@
   - While sessions' texts are read again after a refresh, the search bar
     shows ` · N sessions updating`. Until a session's read ends, the search
     matches its earlier texts.
-  - Reading those texts takes about 6–7x as long as before. The list loads
-    faster, and becomes searchable about 1.1x sooner after launch.
-- Speed up the session list's search for lowercase quoted text containing `k`
-  or `i` about 2–3x per keystroke when a result contains a Kelvin sign
-  (U+212A) or a dotted capital I (`İ`) (on one example corpus). Sessions
-  without either character aren't searched faster.
-- Open a large session about 2.5x faster (on one example corpus), and keep the
+  - The list loads faster, and every session's text becomes searchable about
+    1.3x later after launch.
+- Open a large session about 2.3x faster (on one example corpus), and keep the
   list and its search drawing while it opens. Reading an open session again
   after a refresh no longer freezes the viewer.
   - While a session opens, the list's bottom bar now shows a spinner and,
     from one second on, the seconds since open (`Enter`) or the click
     (`⠋ Opening… 3s`).
-- Show new messages about 10x sooner in summary mode (`tools·sum`) and
-  about 25x sooner in full mode (`tools·all`) after a refresh (`Ctrl+R`) or
-  an automatic refresh of the open session (on one large example session).
-  The refresh no longer needs memory for a second copy of the session. A
-  long session gains the most; a short session gains little.
-- Show an expanded or collapsed tool output, task report, sub-agent's reply
-  or tool run on a large session about 160–1,900x faster (on one example
-  session):
-  - A tool output in truncated mode (`tools·trn`), a task report or a
-    sub-agent's reply: about 1,900x.
-  - Expanding a tool run in summary mode (`tools·sum`): about 160x.
-  - Collapsing a tool run: about 1,500x.
+- Show new messages about 14x sooner in summary mode (`tools·sum`) and
+  about 17x sooner in full mode (`tools·all`) after a refresh (`Ctrl+R`) of
+  the open session (on one large example session). The refresh no longer
+  needs memory for a second copy of the session. A long session gains the
+  most; a short session gains little.
+- Show an expanded or collapsed tool output or tool run on a large session
+  about 370–1,300x faster (on one example session; the time to render the
+  rows, before the terminal draws them):
+  - A tool output in truncated mode (`tools·trn`): about 370x.
+  - Expanding a tool run in summary mode (`tools·sum`): about 900x.
+  - Collapsing a tool run: about 1,300x.
+  - A task report or a sub-agent's reply renders the same way as a tool
+    output (not measured).
   - Expanding or collapsing a call or result inside an expanded run renders
     only that run (not measured).
-- Speed up semantic search (on one example corpus): a TUI query of quoted
-  phrases alone about 5.5x, and `--semantic-search` and
-  `--debug-semantic-search` about 1.5x.
-  - In the TUI, a repeated semantic query takes about 1.8x as long and the
-    prewarm about 1.3x as long. The first query takes about as long as before.
-- Write about 27x less to disk in a semantic search that embeds passages (on
-  one example corpus). It now writes the passages it embedded. Before, it
-  wrote every stored embedding again.
+- Speed up semantic search: a TUI query of quoted phrases alone about 22x,
+  `--semantic-search` about 1.9x and `--debug-semantic-search` about 1.6x (on
+  one example corpus).
+  - The first TUI semantic query now takes about 1.6x as long, a repeated
+    one about 2.2x as long and the prewarm about 1.1x as long.
+- Write about 24x less to disk when a semantic search embeds passages (on one
+  6 MB example session; about 3.4x less on a session of hundreds of
+  megabytes). It now writes the passages it embedded. Before, it wrote every
+  stored embedding again.
 
 #### Session list
 
@@ -113,8 +112,6 @@
     truncated output containing that line shown whole, and the status bar
     shows `0/N`. A semantic result without a passage opens at its first
     match inside the window, or at the window's first message.
-  - Opening a session from a result takes about 1.8x as long (on one
-    example session).
 - Show the matching line under each result of the list's search, labelled
   by origin: `wrote`, `said`, `ran`, `output` or `read`. The viewer opens
   (`Enter`) at that line. The selected result also counts the matches of
@@ -714,13 +711,16 @@
 
 - The first run after upgrading parses every session once to build the new
   session cache, then removes the old cache's files. It takes about 1.9x as
-  long as a first run did before, with about 3.4x less memory (on one example
+  long as a first run did before, with about 3.2x less memory (on one example
   corpus).
-- The session cache takes about 1.3x the disk space it did (on one example
+- The session cache now uses about 1.4x its former disk space (on one example
   corpus).
-- The first semantic search after upgrading imports the embeddings stored by
-  earlier versions. It takes about 2x as long as a later one, once (on one
-  example corpus; about 5x with 50,000 embeddings stored).
+- After upgrading, a semantic `agent search` takes about 2x as long as one
+  over a complete semantic index, until the index catches up (on one example
+  corpus). The first semantic search imports the embeddings stored by earlier
+  versions. About 5% of that corpus's passages are missing after the import:
+  `agent search` catches up for up to 2 seconds per search, and
+  `rearview --generate-semantic-cache` in one run.
 - `cargo install` now needs Rust 1.100 or newer.
 
 #### Session list
