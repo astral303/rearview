@@ -25,6 +25,9 @@ env:
   # the runtime version is the `ms@...` in that crate's
   # build/download/dist.txt. See the ort pin in Cargo.toml.
   ORT_VERSION: 1.24.2
+  # SHA-256 of the Microsoft.ML.OnnxRuntime NuGet package for ORT_VERSION.
+  # Update it with ORT_VERSION.
+  ORT_NUGET_SHA256: 782564d3d68e87269ea1812cc94710ad06fe014faf093f01a6f89d0bd58719d3
 
 jobs:
   # Restores the test gate that `c859863` removed with the Nix flake. The `nix`
@@ -105,17 +108,29 @@ jobs:
           key: ${{ matrix.target }}
       # Linux loads ONNX Runtime at run time from the bundled lib/; macOS and
       # Windows link it statically during the build.
+      #
+      # Download from NuGet: the microsoft/onnxruntime GitHub repository and its
+      # release archives have returned 404 since November 2026. For 1.24.2 the
+      # package's Linux libraries are byte-identical to those in Microsoft's
+      # release archive.
       - name: Download ONNX Runtime
         if: matrix.ort == 'dynamic'
         run: |
-          case "${{ matrix.platform }}" in
-            darwin-arm64) ort_platform="osx-arm64" ;;
-            linux-amd64) ort_platform="linux-x64" ;;
-            *) echo "Unsupported platform: ${{ matrix.platform }}" >&2; exit 1 ;;
-          esac
-          curl -L -o onnxruntime.tgz "https://github.com/microsoft/onnxruntime/releases/download/v${ORT_VERSION}/onnxruntime-${ort_platform}-${ORT_VERSION}.tgz"
-          mkdir onnxruntime
-          tar -xzf onnxruntime.tgz -C onnxruntime --strip-components=1
+          if [ "${{ matrix.platform }}" != "linux-amd64" ]; then
+            echo "Unsupported platform: ${{ matrix.platform }}" >&2
+            exit 1
+          fi
+          curl -fsSL -o onnxruntime.nupkg "https://api.nuget.org/v3-flatcontainer/microsoft.ml.onnxruntime/${ORT_VERSION}/microsoft.ml.onnxruntime.${ORT_VERSION}.nupkg"
+          echo "${ORT_NUGET_SHA256}  onnxruntime.nupkg" | sha256sum -c -
+          mkdir -p onnxruntime/lib
+          unzip -q -j onnxruntime.nupkg 'runtimes/linux-x64/native/*' -d onnxruntime/lib
+          # Give the files the names from Microsoft's release archive: the smoke
+          # test checks for libonnxruntime.so.${ORT_VERSION}.
+          cd onnxruntime/lib
+          chmod 755 ./*.so
+          mv libonnxruntime.so "libonnxruntime.so.${ORT_VERSION}"
+          ln -s "libonnxruntime.so.${ORT_VERSION}" "libonnxruntime.so.${ORT_VERSION%%.*}"
+          ln -s "libonnxruntime.so.${ORT_VERSION%%.*}" libonnxruntime.so
       - name: Build
         run: |
           build_args=(--release --locked --target ${{ matrix.target }})
