@@ -28,6 +28,23 @@ The tag push runs `.github/workflows/release.yml`:
 * attaches them to a GitHub release,
 * now available to `rearview update` and `scripts/install.sh`
 
+## Release candidates
+
+A release candidate runs the whole release workflow, release notes and GitHub
+release included. It is not published to crates.io. `main` keeps its version,
+and `CHANGELOG.md` keeps its `## Unreleased` heading.
+
+```bash
+mise run release-candidate 0.7.0-rc1           # commit the version on release/0.7.0-rc1 and tag it
+git push origin release/0.7.0-rc1 v0.7.0-rc1   # start the release workflow
+```
+
+* The release notes are the `## Unreleased` section at the tag.
+* GitHub marks the release as a pre-release, so `rearview update`,
+  `scripts/install.sh` and Scoop do not offer it.
+* If the workflow fails, fix it on `main` and cut the next release candidate,
+  such as `0.7.0-rc2`. The task refuses a tag that already exists.
+
 ## Checking a build before tagging
 
 `release.yml` runs `verify-semantic-search` against each packaged binary, so a
