@@ -108,11 +108,8 @@ the executable directly, so its updates do not have the browser download mark.
 If Rust 1.100 or newer and Cargo are installed:
 
 ```sh
-cargo install --locked rearview
+cargo install rearview
 ```
-
-`--locked` builds with the dependency versions rearview was tested with.
-Without it, Cargo picks the newest versions each dependency allows.
 
 On Linux this needs glibc 2.38 or newer, because of the search library it
 builds against. Ubuntu 24.04 and Debian 13 are new enough; Ubuntu 22.04 and
