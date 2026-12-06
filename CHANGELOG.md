@@ -803,8 +803,6 @@
 - Add DEVELOPMENT.md, with setup, checks, design principles, the
   conventions for contributions and how to measure a performance
   improvement, and GLOSSARY.md, with one word for each concept.
-- `cargo install` in README now passes `--locked`, to build with the
-  dependency versions tested with rearview.
 - `--debug-search` now prints a `perf` record for each stage of the session
   list's search on stderr, as `agent search --perf-stats` does for its own.
 - `--debug` now prints `Wrote session … to the session cache database` for
