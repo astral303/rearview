@@ -838,6 +838,12 @@
   read, seeks to its stable cursor, calls `read_on` and builds the window
   and the next read.
 
+### Internal: releases
+
+- Add `mise run release-candidate <version>` to cut a release candidate. It
+  commits the version on a `release/<version>` branch and tags it, without
+  changing `main` or `CHANGELOG.md`.
+
 ## v0.6.1 (2026-10-26)
 
 ### Internal: releases

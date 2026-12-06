@@ -1,0 +1,79 @@
+#!/usr/bin/env bash
+#MISE description="Commit a release candidate's version on its own branch and tag it, leaving main and CHANGELOG.md unchanged"
+#USAGE arg "<version>" help="The release candidate's version, such as 0.7.0-rc1"
+set -euo pipefail
+
+version="${usage_version#v}"
+tag="v$version"
+branch="release/$version"
+
+if [[ ! "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+-[0-9A-Za-z.]+$ ]]; then
+  echo "$version is not a release candidate's version, such as 0.7.0-rc1." >&2
+  echo "Release a final version with: mise run release-execute" >&2
+  exit 1
+fi
+if [ "$(git branch --show-current)" != "main" ]; then
+  echo "Switch to main first: a release candidate is cut from main." >&2
+  exit 1
+fi
+if ! git diff --quiet || ! git diff --cached --quiet; then
+  echo "Commit or stash the changes to tracked files first." >&2
+  exit 1
+fi
+git fetch -q origin main
+if [ "$(git rev-parse HEAD)" != "$(git rev-parse origin/main)" ]; then
+  echo "main differs from origin/main. Pull or push first." >&2
+  exit 1
+fi
+if git rev-parse -q --verify "refs/tags/$tag" > /dev/null ||
+  git ls-remote --exit-code -q origin "refs/tags/$tag" > /dev/null; then
+  echo "Tag $tag already exists. Cut the next release candidate instead." >&2
+  exit 1
+fi
+if git rev-parse -q --verify "refs/heads/$branch" > /dev/null; then
+  echo "Branch $branch already exists. Delete it with: git branch -D $branch" >&2
+  exit 1
+fi
+if git ls-remote --exit-code -q origin "refs/heads/$branch" > /dev/null; then
+  echo "Branch $branch already exists on origin. Cut the next release candidate instead." >&2
+  exit 1
+fi
+
+# Undo a cut that stops partway, such as on a failed hook or signature or on
+# Ctrl-C. Otherwise the version bump stays staged, and a switch to main brings
+# it along. Set after the checks above, so a refusal keeps an existing tag.
+cut_finished=false
+undo_unfinished_cut() {
+  if [ "$cut_finished" = true ]; then
+    return
+  fi
+  echo "Undoing the unfinished release candidate $tag." >&2
+  git switch -q -f main
+  git branch -q -D "$branch" 2> /dev/null || true
+  git tag -d "$tag" > /dev/null 2>&1 || true
+}
+trap undo_unfinished_cut EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+
+# Run only cargo-release's version step. A full `cargo release` would publish
+# the release candidate to crates.io and retitle `## Unreleased`; the final
+# release would then stop, because `exactly = 1` in Cargo.toml requires one
+# `## Unreleased`.
+cargo release version "$version" --execute --no-confirm
+git switch -q -c "$branch"
+git add Cargo.toml Cargo.lock
+git commit -q -F - << EOF
+Pre-release $tag
+
+Cut from main by \`mise run release-candidate\` to run the release workflow
+before the final release. CHANGELOG.md keeps \`## Unreleased\` at this tag;
+the final release retitles it.
+EOF
+git tag -a "$tag" -m "release $tag"
+git switch -q main
+cut_finished=true
+
+echo
+echo "Committed version $version on $branch and tagged it $tag. Nothing is pushed."
+echo "Start the release workflow with: git push origin $branch $tag"
