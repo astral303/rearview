@@ -1,6 +1,92 @@
 ## Unreleased
 
+### Highlights
+
+- **Performance:** speed up agent commands about 2–5x and the session list's
+  search about 6–18x per keystroke, with about 3–4x less memory in the TUI
+  (on one example corpus; less on a small session store or a session of
+  hundreds of megabytes).
+- **Session list:** show each search result's matching line, labelled by
+  origin, and open the viewer (`Enter`) at that line. Edits and replies now
+  outrank file reads.
+- **Viewer:** copy one block of a message, or a tool call's invocation or
+  its result alone.
+- **`rearview agent` commands:** accept the same addresses in `agent read`,
+  `agent outline` and `agent within`: a range, a call or a sub-agent's handle
+  after the ref. In lexical and exact mode, `agent search` now lists the
+  session list's results for the same query, in the list's order. `-B`, `-A`
+  and `-C` add context to a hit or a read.
+- **Upgrading:** the first run takes about 1.9x as long as a first run did
+  before (on one example corpus): it builds a new session cache, once.
+  `cargo install` now needs Rust 1.100 or newer.
+
 ### Enhancements
+
+#### Performance
+
+- Use about 3–4x less memory in the TUI and 3–50x less in agent commands (on
+  one example corpus): sessions stay in the session cache until a view or
+  command needs them. Gains grow with the session store; a small one gains
+  little.
+- Speed up agent commands about 2–5x (on one example corpus), less on a
+  session of hundreds of megabytes:
+  - `agent search` about 3.6x in lexical and exact mode, 2.4x in semantic and
+    2x in hybrid, and `agent sessions` about 2–3x.
+  - By a handle from `agent sessions` or `agent search`, `agent read` and
+    `outline` about 4–5x and lexical `agent within` about 2.5–5x on a session
+    under 10 MB, and all three about 1.1–1.3x on a session of hundreds of
+    megabytes.
+  - By another reference, `agent read` and `outline` of a message range about
+    4x, and `agent within` and a whole session's `read` or `outline` about
+    2–3x.
+- Speed up the first command after a large session gains messages about 6x (on
+  one example session): the session is read on from where its last read
+  stopped.
+- Speed up the session list's search about 6–18x per keystroke (on one example
+  corpus). It searches texts read into memory in the background after launch.
+  - Until a session's texts are read, it matches on its title, summary and
+    project name, and the search bar shows ` · N sessions loading`. The count
+    decreases as texts are read.
+    ` · N sessions unreadable` counts sessions whose texts could not be read.
+  - While sessions' texts are read again after a refresh, the search bar
+    shows ` · N sessions updating`. Until a session's read ends, the search
+    matches its earlier texts.
+  - Reading those texts takes about 6–7x as long as before. The list loads
+    faster, and becomes searchable about 1.1x sooner after launch.
+- Speed up the session list's search for lowercase quoted text containing `k`
+  or `i` about 2–3x per keystroke when a result contains a Kelvin sign
+  (U+212A) or a dotted capital I (`İ`) (on one example corpus). Sessions
+  without either character aren't searched faster.
+- Open a large session about 2.5x faster (on one example corpus), and keep the
+  list and its search drawing while it opens. Reading an open session again
+  after a refresh no longer freezes the viewer.
+  - While a session opens, the list's bottom bar now shows a spinner and,
+    from one second on, the seconds since open (`Enter`) or the click
+    (`⠋ Opening… 3s`).
+- Show new messages about 10x sooner in summary mode (`tools·sum`) and
+  about 25x sooner in full mode (`tools·all`) after a refresh (`Ctrl+R`) or
+  an automatic refresh of the open session (on one large example session).
+  The refresh no longer needs memory for a second copy of the session. A
+  long session gains the most; a short session gains little.
+- Show an expanded or collapsed tool output, task report, sub-agent's reply
+  or tool run on a large session about 160–1,900x faster (on one example
+  session):
+  - A tool output in truncated mode (`tools·trn`), a task report or a
+    sub-agent's reply: about 1,900x.
+  - Expanding a tool run in summary mode (`tools·sum`): about 160x.
+  - Collapsing a tool run: about 1,500x.
+  - Expanding or collapsing a call or result inside an expanded run renders
+    only that run (not measured).
+- Speed up semantic search (on one example corpus): a TUI query of quoted
+  phrases alone about 5.5x, and `--semantic-search` and
+  `--debug-semantic-search` about 1.5x.
+  - In the TUI, a repeated semantic query takes about 1.8x as long and the
+    prewarm about 1.3x as long. The first query takes about as long as before.
+- Write about 27x less to disk in a semantic search that embeds passages (on
+  one example corpus). It now writes the passages it embedded. Before, it
+  wrote every stored embedding again.
+
+#### Session list
 
 - Show only one agent's sessions with `--agent <name>` in the session list,
   `agent sessions` and `agent search`.
@@ -42,44 +128,6 @@
     prompt without a label, or under a time window its first text inside the
     window.
   - Under a time window, the line is a line of a message inside the window.
-- Show in each lexical or exact `agent search` and `agent within` hit its
-  matching line with `origin=`. The viewer's next match (`n`) stops on that
-  line. A session's first hit is the session list's matching line, then
-  its other hits by origin. A line in a tool call or its result follows the
-  call's first line: `Edit: …\tests\README.md · +If a failure …`.
-- Use about 3–4x less memory in the TUI and 3–50x less in agent commands (on
-  one example corpus): sessions stay in the session cache until a view or
-  command needs them. Gains grow with the session store; a small one gains
-  little.
-- Speed up agent commands about 2–5x (on one example corpus), less on a
-  session of hundreds of megabytes:
-  - `agent search` about 3.6x in lexical and exact mode, 2.4x in semantic and
-    2x in hybrid, and `agent sessions` about 2–3x.
-  - By a handle from `agent sessions` or `agent search`, `agent read` and
-    `outline` about 4–5x and lexical `agent within` about 2.5–5x on a session
-    under 10 MB, and all three about 1.1–1.3x on a session of hundreds of
-    megabytes.
-  - By another reference, `agent read` and `outline` of a message range about
-    4x, and `agent within` and a whole session's `read` or `outline` about
-    2–3x.
-- Speed up the first command after a large session gains messages about 6x (on
-  one example session): the session is read on from where its last read
-  stopped.
-- Speed up the session list's search about 6–18x per keystroke (on one example
-  corpus). It searches texts read into memory in the background after launch.
-  - Until a session's texts are read, it matches on its title, summary and
-    project name, and the search bar shows ` · N sessions loading`. The count
-    decreases as texts are read.
-    ` · N sessions unreadable` counts sessions whose texts could not be read.
-  - While sessions' texts are read again after a refresh, the search bar
-    shows ` · N sessions updating`. Until a session's read ends, the search
-    matches its earlier texts.
-  - Reading those texts takes about 6–7x as long as before. The list loads
-    faster, and becomes searchable about 1.1x sooner after launch.
-- Speed up the session list's search for lowercase quoted text containing `k`
-  or `i` about 2–3x per keystroke when a result contains a Kelvin sign
-  (U+212A) or a dotted capital I (`İ`) (on one example corpus). Sessions
-  without either character aren't searched faster.
 - Improve search ranking by match origin: edits and replies outrank file
   reads. In the session list's search and `agent search`, a match in an edit
   or a written file's content now scores highest, then a match in a prompt,
@@ -89,39 +137,32 @@
     than a session with the words on separate lines.
   - A search made only of quoted text or of words containing `_` is now
     ordered by score, no longer by time.
-- Open a large session about 2.5x faster (on one example corpus), and keep the
-  list and its search drawing while it opens. Reading an open session again
-  after a refresh no longer freezes the viewer.
-  - While a session opens, the list's bottom bar now shows a spinner and,
-    from one second on, the seconds since open (`Enter`) or the click
-    (`⠋ Opening… 3s`).
-- Show new messages about 10x sooner in summary mode (`tools·sum`) and
-  about 25x sooner in full mode (`tools·all`) after a refresh (`Ctrl+R`) or
-  an automatic refresh of the open session (on one large example session).
-  The refresh no longer needs memory for a second copy of the session. A
-  long session gains the most; a short session gains little.
-- Show an expanded or collapsed tool output, task report, sub-agent's reply
-  or tool run on a large session about 160–1,900x faster (on one example
-  session):
-  - A tool output in truncated mode (`tools·trn`), a task report or a
-    sub-agent's reply: about 1,900x.
-  - Expanding a tool run in summary mode (`tools·sum`): about 160x.
-  - Collapsing a tool run: about 1,500x.
-  - Expanding or collapsing a call or result inside an expanded run renders
-    only that run (not measured).
-- Speed up semantic search (on one example corpus): a TUI query of quoted
-  phrases alone about 5.5x, and `--semantic-search` and
-  `--debug-semantic-search` about 1.5x.
-  - In the TUI, a repeated semantic query takes about 1.8x as long and the
-    prewarm about 1.3x as long. The first query takes about as long as before.
-- Write about 27x less to disk in a semantic search that embeds passages (on
-  one example corpus). It now writes the passages it embedded. Before, it
-  wrote every stored embedding again.
-- Show that a slow agent command is still running: after 2 seconds, and every
-  5 seconds until its result, it writes a `protocol agent-progress` record to
-  stderr naming its stage, such as `stage=refresh done=120 total=860`.
-  - While the command waits for another rearview's session cache refresh,
-    the record adds `waiting=refresh-owner`.
+
+#### Viewer
+
+- Copy one block of a message in the viewer. In message navigation, focus a
+  message's blocks (`→`), step between them (`J`/`K`) and copy the focused
+  paragraph, heading, code block, quote, list or table (`y`).
+  - A code block is copied without its fences and a quote without its outer
+    `>` marks; any other block is copied as Markdown.
+  - Focus a list's items (`→` on the list); an item is copied without its
+    bullet or number.
+  - Return the focus one level (`←`): from an item to its list, from a block
+    to its message.
+  - A message that is one paragraph, one heading or one table doesn't have
+    blocks to focus: copying the block would copy the message.
+- Copy a tool call's invocation or its result alone in the viewer.
+  - Focus the invocation (`→` on a call with nothing left to expand), then
+    step to the result and back (`J`/`K`).
+  - Copy the focused part (`y`), whole also when the viewer shows it
+    truncated.
+  - An invocation is copied without the tool's label: a shell call's
+    commands, a written file's content or a read's path.
+- Add a background highlight to the rows in focus (`▌` mark) in message
+  navigation.
+
+#### Refresh and running several rearviews
+
 - Show the session list at once while another rearview refreshes the session
   cache, under `Another rearview is refreshing…`. The list updates when that
   refresh completes.
@@ -143,12 +184,6 @@
   - Message copy and export wait for that refresh, so they include the newest
     messages. If the refresh cannot read the session, export reports
     `Refresh failed: the session could not be read`.
-- Warn when an agent command may miss messages because a session's cached copy
-  is out of date or missing: a `protocol agent-warning stale-cache` record
-  names those sessions' refs and, in `cached-until=`, the earliest time the
-  named sessions' copies end. With more than eight of them left out of the
-  output, it names the ones the output shows and counts the others in
-  `omitted-sessions=`.
 - Parse new and changed sessions in one rearview at a time: while one refreshes
   the session cache, the others read the cache as it is or wait for that
   refresh.
@@ -156,6 +191,25 @@
     reports it in its `stale-cache` warning, `--semantic-search` prints
     `Skipped session <id>: its cached copy is not ready yet.`, and the list's
     search bar counts it as loading.
+
+#### `rearview agent` commands
+
+- Show in each lexical or exact `agent search` and `agent within` hit its
+  matching line with `origin=`. The viewer's next match (`n`) stops on that
+  line. A session's first hit is the session list's matching line, then
+  its other hits by origin. A line in a tool call or its result follows the
+  call's first line: `Edit: …\tests\README.md · +If a failure …`.
+- Show that a slow agent command is still running: after 2 seconds, and every
+  5 seconds until its result, it writes a `protocol agent-progress` record to
+  stderr naming its stage, such as `stage=refresh done=120 total=860`.
+  - While the command waits for another rearview's session cache refresh,
+    the record adds `waiting=refresh-owner`.
+- Warn when an agent command may miss messages because a session's cached copy
+  is out of date or missing: a `protocol agent-warning stale-cache` record
+  names those sessions' refs and, in `cached-until=`, the earliest time the
+  named sessions' copies end. With more than eight of them left out of the
+  output, it names the ones the output shows and counts the others in
+  `omitted-sessions=`.
 - Add `--perf-stats` to every agent command, such as
   `agent read <ref> --perf-stats`. It reports on stderr each stage's time, what
   each agent's load read, each transcript parsed, and the peak memory.
@@ -207,33 +261,11 @@
     `--match` flags, one for each part of the text.
 - Count content hidden by flags in the `agent outline` header, such as
   `hidden-tools=17 hidden-tool-results=15 hidden-thinking=1`.
-- Copy one block of a message in the viewer. In message navigation, focus a
-  message's blocks (`→`), step between them (`J`/`K`) and copy the focused
-  paragraph, heading, code block, quote, list or table (`y`).
-  - A code block is copied without its fences and a quote without its outer
-    `>` marks; any other block is copied as Markdown.
-  - Focus a list's items (`→` on the list); an item is copied without its
-    bullet or number.
-  - Return the focus one level (`←`): from an item to its list, from a block
-    to its message.
-  - A message that is one paragraph, one heading or one table doesn't have
-    blocks to focus: copying the block would copy the message.
-- Copy a tool call's invocation or its result alone in the viewer.
-  - Focus the invocation (`→` on a call with nothing left to expand), then
-    step to the result and back (`J`/`K`).
-  - Copy the focused part (`y`), whole also when the viewer shows it
-    truncated.
-  - An invocation is copied without the tool's label: a shell call's
-    commands, a written file's content or a read's path.
-- Add a background highlight to the rows in focus (`▌` mark) in message
-  navigation.
 
 ### Fixes
 
-#### All agents
+#### Session list
 
-- Fix the list's semantic search with a time window ranking a session by a
-  passage outside the window.
 - Fix the list's lexical search with a time window finding a session by its
   messages outside the window. It now searches the messages inside the
   window, and ranks the session by its last message inside it.
@@ -241,9 +273,6 @@
   window under a result found by its title, summary or project, and in the
   context line for quoted text. The text now comes from the messages inside
   the window.
-- Fix the list's semantic search continuing to use CPU after the user
-  cleared the query, switched to lexical mode or left the list. On Windows it
-  could keep embedding while a resumed session's agent ran.
 - Fix the bar's key hints staying lit for unavailable actions: without a
   selected session, under help, a menu or a popup, at the viewer's `0/0`,
   and for letter keys while the user types a viewer search. Those hints are
@@ -274,9 +303,6 @@
   sub-agent transcripts. The session list missed all three, and the list and
   `agent search` both missed a tool call's body, such as an edit's diff, a
   skill's arguments or a plan.
-- Fix a sub-agent's thinking missing from the viewer, the `Ctrl+O` printout
-  and `--render`. With thinking shown, it now shows under `↳Thinking`, dimmed
-  like the sub-agent's other rows, and the viewer's search (`/`) finds it.
 - Fix one unreadable directory hiding all of an agent's sessions from the list
   and agent commands (Codex, Grok Build, Kimi Code, OMP and Pi). Its cached
   sessions now stay listed and readable, agent commands report the directory
@@ -290,10 +316,6 @@
   session's old name after a rename, and missing the new one, until its
   transcript changed. A Grok Build or Kimi Code session renamed from its
   generated title no longer shows that title beside its new name.
-- Fix the viewer's header showing a session's old name after a rename. It
-  now shows the new name as soon as a rename (`F2`) is done, and when a list
-  refresh (`Ctrl+R`) finds a Codex, Grok Build or Kimi Code session renamed
-  in its agent.
 - Fix an unassigned Ctrl key combination typing its letter into the list's
   query or the viewer's search.
 - Fix open (`Enter` or a click on a row) giving no feedback while the list
@@ -308,8 +330,13 @@
   page down (`Ctrl+D`) not working while the list loads.
 - Fix the selection jumping to the first row when the list finishes
   loading. A row selected while the list loads now stays selected.
-- Fix rearview crashing (`Segmentation fault: 11` on macOS) when the user
-  quits while semantic search loads its model.
+
+#### Viewer
+
+- Fix the viewer's header showing a session's old name after a rename. It
+  now shows the new name as soon as a rename (`F2`) is done, and when a list
+  refresh (`Ctrl+R`) finds a Codex, Grok Build or Kimi Code session renamed
+  in its agent.
 - Fix the viewer not responding to keys after a paste into its search (`/`)
   in a large session: each pasted character searched the whole session. A
   paste now runs one search, in the background, and an edit of the query
@@ -333,6 +360,16 @@
     match, where it used to keep the match's number.
   - During a display key's render, message copy (`y`) and export (`e`) run at
     once; during a refresh's, they wait for the new rows.
+
+#### Semantic search
+
+- Fix the list's semantic search with a time window ranking a session by a
+  passage outside the window.
+- Fix the list's semantic search continuing to use CPU after the user
+  cleared the query, switched to lexical mode or left the list. On Windows it
+  could keep embedding while a resumed session's agent ran.
+- Fix rearview crashing (`Segmentation fault: 11` on macOS) when the user
+  quits while semantic search loads its model.
 - Fix semantic search deleting stored embeddings once 50,000 passages were
   stored. Stored embeddings no longer have a limit.
   - `--generate-semantic-cache` no longer fails on a history of more than
@@ -342,6 +379,12 @@
 - Fix `--generate-semantic-cache` reporting success when it could not store
   its computed embeddings. It now fails and reports how many passages were
   not stored.
+
+#### Session content: all agents
+
+- Fix a sub-agent's thinking missing from the viewer, the `Ctrl+O` printout
+  and `--render`. With thinking shown, it now shows under `↳Thinking`, dimmed
+  like the sub-agent's other rows, and the viewer's search (`/`) finds it.
 - Fix an image missing from a tool result (Claude Code, Codex, Grok Build and
   Kimi Code). It now shows as `[Image: image/png]`, and search finds that
   line.
@@ -350,9 +393,128 @@
 - Fix a write call showing only its header. It now shows the content it
   wrote below the header, and search finds that content.
   - Kimi Code's `Write` in append mode now shows as `Append: notes.md`.
+
+#### Session content: Claude Code
+
+- Fix the list's search matching the caveat before a slash command, `/clear`,
+  the tag names around a slash command's output, and skill text (a skill's
+  file, recorded as a user message when the skill loads). The viewer doesn't
+  show any of them. Search now reads a user message as the viewer shows it.
+  - `agent search` no longer chooses a session for such a match and then
+    doesn't find a hit in it.
+  - A search for the line the viewer shows for skill text, such as
+    `Skill: officecli`, now finds it.
+- Fix `agent read` leaving out skill text, and a prompt that quotes a caveat,
+  output or `/clear` tag. It now prints each as the viewer shows it, and later
+  messages in that session are numbered higher.
+- Fix the viewer and exports showing a prompt that quotes a slash command's
+  tags after other words as that command alone. The prompt now shows as
+  written.
+- Fix a tool search's result showing as JSON. Each tool it found now shows as
+  `[Tool: Read]`, and search finds that line.
+- Fix `agent read`, `agent outline` and `agent within` leaving out a reply
+  before a session's first prompt, such as an API error notice or a
+  background session's opening call. They now print it, and later messages in
+  that session are numbered higher.
+  - `agent search` now prints a hit for a session matched only in such a
+    reply. Before, it counted the session in `matched=` without printing a
+    hit.
+  - The list's message count now includes the reply.
+- Fix a sub-agent's report and a background command's summary showing
+  `&amp;`, `&lt;` and `&gt;` where the agent wrote `&`, `<` and `>`. A search
+  for `->` or `Result<()>` now finds the report.
+- Fix `agent read` merging two Claude sub-agents' replies into one message
+  when they share a reply ID. Every later message was numbered one lower.
+
+#### Session content: Codex
+
+- Fix an `exec` script showing as one escaped JSON string in the viewer and
+  exports (25% of `exec` calls in one example corpus). `agent read` and search
+  print the new headers and bodies too.
+  - A script now shows the tools it calls, then its source with its line
+    breaks: `exec: update_plan, exec_command · yields after 1m · output ≤
+    14,000 tokens`. The last two parts are the settings of the script's
+    `// @exec:` comment.
+  - A script that only polls a running command, or types into it, now shows
+    `exec: poll session 24279 · up to 50s` or
+    `exec: send to session 72867: ^C · up to 10s`. Typed text of several
+    lines shows one row per line.
+  - A script that only updates the plan now shows the explanation and the
+    steps, marked `✓`, `▸` or `·`.
+  - A script that only applies a patch from a variable now shows one edit per
+    file.
+  - Summary mode now counts a script shown as its tools and source under
+    `Ran N scripts`.
+- Fix `update_plan` and `write_stdin` calls made outside `exec` showing as
+  raw JSON. They now show the same plan, poll and typed text under their own
+  names.
+- Fix an `exec` script whose command or path is built from several parts
+  showing the first part as its header. It now shows its tools and source.
+- Fix an `exec` script that runs several shell commands showing the first
+  command alone (about 9% of the `exec` scripts shown by their first call, in
+  one example corpus). Each command now shows on its own `exec:` line in the
+  viewer, exports and `agent read`, above the script's one result, and search
+  finds every command. Summary mode now counts each command in
+  `Ran N shell commands`.
+- Fix the user's answer to a question asked by Codex while it kept working
+  (`request_user_input_async`) missing from the viewer, exports, `agent read`
+  and search. It now shows as the user's message, the question quoted above
+  the answer.
+  - The viewer also shows the answer under the question, with the delay:
+    `Answer │ warm idle · 49s later`.
+  - In a session with answers, later `agent read` message numbers rise by
+    one per answer message.
+- Fix a question to the user, a message from another agent and `sleep`
+  showing as the call's name over raw JSON in the viewer and exports, and as
+  `tool <name> input_keys=…` in `agent read` and search:
+  - A question now shows `request_user_input_async: 2 questions`, then each
+    question and its options. Its result now shows `shown to the user`, not
+    `{"accepted":true}`.
+  - A message from another agent now shows
+    `inter_agent_message: new task from /root · text encrypted by Codex`.
+    The suffix shows when Codex stored the text encrypted; a readable text
+    shows under the header.
+  - A `sleep` call now shows its duration: `sleep: 1m`.
+- Fix `send_message` and `followup_task` showing an empty `Result` row in the
+  viewer.
+- Fix a sub-agent launch without a task name showing as `spawn_agent` over
+  raw JSON. It now shows a header, such as
+  `spawn_agent (explorer) · gpt-5.6-sol (high) · fork`, and the prompt, in the
+  viewer, exports, `agent read` and search. In the viewer its result now
+  shows the sub-agent's nickname.
+- Fix a command's output from an `exec` script showing as one line of JSON
+  with `\r\n` as text, also in a script output Codex truncated.
+  - The viewer, exports and `agent read` now show the output's own lines.
+  - A failed command now shows `Exit code: N` below its output.
+  - A result the script wrapped now shows the script's fields on a line above
+    the output, such as `i: 0 · fulfilled`.
+  - Codex's marker, such as `…1862 tokens truncated…`, now shows on a line of
+    its own.
+  - Lexical search now finds a word at the start of an output line.
+- Fix truncated mode (`tools·trn`) showing none of an `exec` script's output.
+  - The output now opens with one line,
+    `Script completed · Wall time 0.6 seconds`, directly above its first line.
+  - When Codex truncated the output, that line now ends with
+    `· Codex truncated 1,862 of 11,862 tokens`, in place of Codex's warning
+    lines.
+
+#### Session content: Grok Build
+
 - Fix a Grok Build edit showing its diff twice, in the call and in its
   result. The result of an edit or a write now shows Grok Build's message,
   such as `The file notes.md has been updated successfully.`
+
+#### Session content: Kimi Code
+
+- Fix a tool result of several parts showing empty. It now shows its text:
+  the text beside an image, and every part of a result made of several text
+  parts.
+
+#### Session content: OpenCode
+
+- Fix an image or PDF read by a tool missing from the tool's result in an
+  OpenCode 2 session. It now shows as `[Attached image/png: shot.png]` under
+  the tool's text.
 
 #### `rearview agent` commands
 
@@ -433,8 +595,6 @@
   old name after a rename until its transcript changed.
 - Fix `agent within` naming a session without a title or summary differently
   from `agent sessions` and `agent search`.
-- Fix `agent read` merging two Claude sub-agents' replies into one message
-  when they share a reply ID. Every later message was numbered one lower.
 - Fix `agent` commands dropping a second warning of one kind without a ref,
   such as a second agent's `failed to list <agent> sessions` warning or a
   second `ignored` term.
@@ -548,121 +708,29 @@
 - Fix `agent search` and `agent sessions` printing a `skipped` warning for a
   transcript without visible messages, and counting it in `warnings=`.
 
-#### Claude Code
-
-- Fix the list's search matching the caveat before a slash command, `/clear`,
-  the tag names around a slash command's output, and skill text (a skill's
-  file, recorded as a user message when the skill loads). The viewer doesn't
-  show any of them. Search now reads a user message as the viewer shows it.
-  - `agent search` no longer chooses a session for such a match and then
-    doesn't find a hit in it.
-  - A search for the line the viewer shows for skill text, such as
-    `Skill: officecli`, now finds it.
-- Fix `agent read` leaving out skill text, and a prompt that quotes a caveat,
-  output or `/clear` tag. It now prints each as the viewer shows it, and later
-  messages in that session are numbered higher.
-- Fix the viewer and exports showing a prompt that quotes a slash command's
-  tags after other words as that command alone. The prompt now shows as
-  written.
-- Fix a tool search's result showing as JSON. Each tool it found now shows as
-  `[Tool: Read]`, and search finds that line.
-- Fix `agent read`, `agent outline` and `agent within` leaving out a reply
-  before a session's first prompt, such as an API error notice or a
-  background session's opening call. They now print it, and later messages in
-  that session are numbered higher.
-  - `agent search` now prints a hit for a session matched only in such a
-    reply. Before, it counted the session in `matched=` without printing a
-    hit.
-  - The list's message count now includes the reply.
-- Fix a sub-agent's report and a background command's summary showing
-  `&amp;`, `&lt;` and `&gt;` where the agent wrote `&`, `<` and `>`. A search
-  for `->` or `Result<()>` now finds the report.
-
-#### Codex
-
-- Fix an `exec` script showing as one escaped JSON string in the viewer and
-  exports (25% of `exec` calls in one example corpus). `agent read` and search
-  print the new headers and bodies too.
-  - A script now shows the tools it calls, then its source with its line
-    breaks: `exec: update_plan, exec_command · yields after 1m · output ≤
-    14,000 tokens`. The last two parts are the settings of the script's
-    `// @exec:` comment.
-  - A script that only polls a running command, or types into it, now shows
-    `exec: poll session 24279 · up to 50s` or
-    `exec: send to session 72867: ^C · up to 10s`. Typed text of several
-    lines shows one row per line.
-  - A script that only updates the plan now shows the explanation and the
-    steps, marked `✓`, `▸` or `·`.
-  - A script that only applies a patch from a variable now shows one edit per
-    file.
-  - Summary mode now counts a script shown as its tools and source under
-    `Ran N scripts`.
-- Fix `update_plan` and `write_stdin` calls made outside `exec` showing as
-  raw JSON. They now show the same plan, poll and typed text under their own
-  names.
-- Fix an `exec` script whose command or path is built from several parts
-  showing the first part as its header. It now shows its tools and source.
-- Fix an `exec` script that runs several shell commands showing the first
-  command alone (about 9% of the `exec` scripts shown by their first call, in
-  one example corpus). Each command now shows on its own `exec:` line in the
-  viewer, exports and `agent read`, above the script's one result, and search
-  finds every command. Summary mode now counts each command in
-  `Ran N shell commands`.
-- Fix the user's answer to a question asked by Codex while it kept working
-  (`request_user_input_async`) missing from the viewer, exports, `agent read`
-  and search. It now shows as the user's message, the question quoted above
-  the answer.
-  - The viewer also shows the answer under the question, with the delay:
-    `Answer │ warm idle · 49s later`.
-  - In a session with answers, later `agent read` message numbers rise by
-    one per answer message.
-- Fix a question to the user, a message from another agent and `sleep`
-  showing as the call's name over raw JSON in the viewer and exports, and as
-  `tool <name> input_keys=…` in `agent read` and search:
-  - A question now shows `request_user_input_async: 2 questions`, then each
-    question and its options. Its result now shows `shown to the user`, not
-    `{"accepted":true}`.
-  - A message from another agent now shows
-    `inter_agent_message: new task from /root · text encrypted by Codex`.
-    The suffix shows when Codex stored the text encrypted; a readable text
-    shows under the header.
-  - A `sleep` call now shows its duration: `sleep: 1m`.
-- Fix `send_message` and `followup_task` showing an empty `Result` row in the
-  viewer.
-- Fix a sub-agent launch without a task name showing as `spawn_agent` over
-  raw JSON. It now shows a header, such as
-  `spawn_agent (explorer) · gpt-5.6-sol (high) · fork`, and the prompt, in the
-  viewer, exports, `agent read` and search. In the viewer its result now
-  shows the sub-agent's nickname.
-- Fix a command's output from an `exec` script showing as one line of JSON
-  with `\r\n` as text, also in a script output Codex truncated.
-  - The viewer, exports and `agent read` now show the output's own lines.
-  - A failed command now shows `Exit code: N` below its output.
-  - A result the script wrapped now shows the script's fields on a line above
-    the output, such as `i: 0 · fulfilled`.
-  - Codex's marker, such as `…1862 tokens truncated…`, now shows on a line of
-    its own.
-  - Lexical search now finds a word at the start of an output line.
-- Fix truncated mode (`tools·trn`) showing none of an `exec` script's output.
-  - The output now opens with one line,
-    `Script completed · Wall time 0.6 seconds`, directly above its first line.
-  - When Codex truncated the output, that line now ends with
-    `· Codex truncated 1,862 of 11,862 tokens`, in place of Codex's warning
-    lines.
-
-#### Kimi Code
-
-- Fix a tool result of several parts showing empty. It now shows its text:
-  the text beside an image, and every part of a result made of several text
-  parts.
-
-#### OpenCode
-
-- Fix an image or PDF read by a tool missing from the tool's result in an
-  OpenCode 2 session. It now shows as `[Attached image/png: shot.png]` under
-  the tool's text.
-
 ### Changes
+
+#### Upgrading
+
+- The first run after upgrading parses every session once to build the new
+  session cache, then removes the old cache's files. It takes about 1.9x as
+  long as a first run did before, with about 3.4x less memory (on one example
+  corpus).
+- The session cache takes about 1.3x the disk space it did (on one example
+  corpus).
+- The first semantic search after upgrading imports the embeddings stored by
+  earlier versions. It takes about 2x as long as a later one, once (on one
+  example corpus; about 5x with 50,000 embeddings stored).
+- `cargo install` now needs Rust 1.100 or newer.
+
+#### Session list
+
+- The `Ctrl+X` actions menu greys out rename and delete, with the reason, while
+  the list loads or refreshes and while that session's refresh runs. Rename
+  (`F2`) shows the reason. Both stay available while that work waits for
+  another rearview's refresh.
+
+#### Viewer
 
 - The viewer's search (`/`) now takes the session list's query: words, each
   at the start of a word, in any order on one line, and quoted text or a word
@@ -676,6 +744,29 @@
     the `"` in front of the query.
   - Clear search (`Esc`) now clears the search before it leaves message
     navigation.
+- A message whose first block has no rows, such as a result that is a lone
+  code fence, no longer has a blank row above it at the top of a session or
+  after a day label, in the viewer and in `--render`.
+
+#### Caches
+
+- rearview deletes a passage's embedding after 180 days without a semantic
+  search reading it. A later search computes it again.
+- rearview stops when it can't find a directory for the session cache, naming
+  `REARVIEW_CACHE_DIR`. Before, it read sessions without caching them. Agent
+  commands report the same in a `protocol agent-error` record. `update`,
+  `--render`, `--show-dir` and `--clear-semantic-cache` run without one.
+- rearview deletes its session cache and stops when a cache write finds less
+  than 1 GB free on its drive, or the drive full. The message names the free
+  space and reports `The session cache was deleted.` Agent commands report
+  the same in a `protocol agent-error` record.
+  - A cache another rearview has open is left in place, and the message
+    reports it.
+  - Until the drive has room for the deleted cache and 1 GB, later runs stop
+    before parsing any transcript and report how much space to free.
+
+#### `rearview agent` commands
+
 - A semantic `agent within` of a session without a copy in the session
   cache now fails with `semantic-unavailable`, and hybrid prints that
   warning with its lexical hits. Before, it embedded and ranked the session.
@@ -706,37 +797,6 @@
     Before, it was `omitted-records=`.
   - A truncated `agent search` or `agent within` header prints
     `over-budget-lines=`. Before, it was `omitted-lines=`.
-- The first run after upgrading parses every session once to build the new
-  session cache, then removes the old cache's files. It takes about 1.9x as
-  long as a first run did before, with about 3.4x less memory (on one example
-  corpus).
-- The session cache takes about 1.3x the disk space it did (on one example
-  corpus).
-- The first semantic search after upgrading imports the embeddings stored by
-  earlier versions. It takes about 2x as long as a later one, once (on one
-  example corpus; about 5x with 50,000 embeddings stored).
-- rearview deletes a passage's embedding after 180 days without a semantic
-  search reading it. A later search computes it again.
-- rearview stops when it can't find a directory for the session cache, naming
-  `REARVIEW_CACHE_DIR`. Before, it read sessions without caching them. Agent
-  commands report the same in a `protocol agent-error` record. `update`,
-  `--render`, `--show-dir` and `--clear-semantic-cache` run without one.
-- The `Ctrl+X` actions menu greys out rename and delete, with the reason, while
-  the list loads or refreshes and while that session's refresh runs. Rename
-  (`F2`) shows the reason. Both stay available while that work waits for
-  another rearview's refresh.
-- rearview deletes its session cache and stops when a cache write finds less
-  than 1 GB free on its drive, or the drive full. The message names the free
-  space and reports `The session cache was deleted.` Agent commands report
-  the same in a `protocol agent-error` record.
-  - A cache another rearview has open is left in place, and the message
-    reports it.
-  - Until the drive has room for the deleted cache and 1 GB, later runs stop
-    before parsing any transcript and report how much space to free.
-- A message whose first block has no rows, such as a result that is a lone
-  code fence, no longer has a blank row above it at the top of a session or
-  after a day label, in the viewer and in `--render`.
-- `cargo install` now needs Rust 1.100 or newer.
 
 ### Internal: development
 
