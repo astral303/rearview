@@ -458,8 +458,22 @@ likely.
   `### Changes`. `### Changes` holds a behaviour change that is neither a
   fix nor an enhancement, such as a flag's new argument or a one-time cache
   rebuild.
-- Group fixes under `#### All agents`, ``#### `rearview agent` commands``,
-  then one `#### <agent>` heading for each agent.
+- Group fixes under `#### All agents`, then one `#### <agent>` heading for
+  each agent, then ``#### `rearview agent` commands``.
+- For a release with too many entries to scan as one list per class (a
+  judgement call):
+  - Add `### Highlights` above the classes: up to five bullets for the
+    largest changes and upgrade costs, each opening with the bold name of
+    its `####` heading.
+  - Group each class's entries under `####` topic headings, such as
+    `Performance`, `Session list`, `Viewer` and
+    `` `rearview agent` commands ``, in place of the fix headings above. A
+    heading used in several classes keeps its name and its place in the
+    order.
+  - Group fixes to a session's content shown in the viewer, exports,
+    `agent read` or search under `#### Session content: all agents`, then
+    one `#### Session content: <agent>` heading for each agent, before
+    ``#### `rearview agent` commands``.
 - Group work without a user-visible effect under `### Internal: <area>`.
 - A fix starts with the verb and the symptom: "Fix …". A speedup is an
   enhancement, stated as a ratio.
