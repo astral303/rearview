@@ -9,6 +9,9 @@ license = "MIT"
 repository = "https://github.com/astral303/rearview"
 keywords = ["claude-code", "codex", "opencode", "history", "tui"]
 categories = ["command-line-utilities"]
+# `cargo publish` builds the package inside target/package, where mise has not
+# trusted a copied mise.toml: a mise `cc` shim on PATH then fails the link.
+exclude = ["/mise.toml", "/mise.lock", "/mise-tasks/", "/.github/"]
 
 [package.metadata.release]
 allow-branch = ["main"]

@@ -843,6 +843,9 @@
 - Add `mise run release-candidate <version>` to cut a release candidate. It
   commits the version on a `release/<version>` branch and tags it, without
   changing `main` or `CHANGELOG.md`.
+- Fix `cargo publish` failing to link the package when `cc` on `PATH` is a
+  mise shim. The crates.io package no longer includes `mise.toml`,
+  `mise.lock`, `mise-tasks/` or `.github/`.
 
 ## v0.6.1 (2026-10-26)
 
